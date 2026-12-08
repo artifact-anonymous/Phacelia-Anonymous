@@ -1,0 +1,1731 @@
+{
+  "schema_version": 1,
+  "files": {
+    "pyproject.toml": "[tool.poetry]\nname = \"rag-app\"\nversion = \"0.1.0\"\ndescription = \"Your description here\"\nauthors = [\"Jason Liu <jason@jxnl.co>\", \"Ivan Leo <ivanleomk@gmail.com>\"]\n\n[tool.poetry.dependencies]\npython = \"^3.10\"\nopenai = \"^1.1.0\"\npydantic = \"^2.0.2\"\ntyper = \"^0.9.0\"\nlancedb = \"^0.6.1\"\ntqdm = \"^4.66.2\"\nrich = \"^13.6.0\"\npython-frontmatter = \"^1.1.0\"\nduckdb=\"0.10.0\"\nunstructured=\"^0.12.6\"\npandas=\"2.2.1\"\ninstructor=\"^0.6.4\"\ntenacity=\"^8.2.3\"\nscikit-learn = \"^1.3.2\"\n\n\n[tool.poetry.dev-dependencies]\npytest = \"^7.1.2\"\nlancedb = \"^0.6.1\"\n\n[build-system]\nrequires = [\"poetry-core>=1.0.0\"]\nbuild-backend = \"poetry.core.masonry.api\"\n\n[tool.poetry.scripts]\nrag-app = 'rag_app.cli:app'\n",
+    "requirements.txt": "lancedb\ntqdm\nopenai",
+    "README.md": "# Levels of Complexity: RAG Applications\n\nIn summary, this repository serves as a comprehensive guide to understanding and implementing RAG applications across different levels of complexity. Whether you're a beginner eager to learn the basics or an experienced developer looking to deepen your expertise, you'll find valuable insights and practical knowledge to help you on your journey. Let's embark on this exciting exploration together and unlock the full potential of RAG applications.\n\n## Level 1: The Basics\n\nWelcome to the foundational level of RAG applications! Here, we'll start with the basics, laying the groundwork for your journey into the realm of Retrieval-Augmented Generation. This level is designed to introduce you to the core concepts and techniques essential for working with RAG models. By the end of this section, you'll have a solid understanding of how to traverse file systems for text generation, chunk and batch text for processing, and interact with embedding APIs. Let's dive in and explore the exciting capabilities of RAG applications together!\n\n\n1. Recursively traverse the file system to generate text.\n2. Utilize a generator for text chunking.\n3. Employ a generator to batch requests and asynchronously send them to an embedding API.\n4. Store data in LanceDB.\n5. Implement a CLI for querying, embedding questions, yielding text chunks, and generating responses.\n\n### Processing Pipeline\n\n\n```python\nfrom dataclasses import dataclass\nfrom typing import Iterable, List\nimport asyncio\n\nsem = asyncio.Semaphore(10)\n\nclass TextChunk(BaseModel):\n    id: int\n    text: str\n    embedding: np.array\n    filename: str\n    uuid: str = Field(default_factory=uuid.uuid4)\n\ndef flatmap(f, items):\n    for item in items:\n        for subitem in f(item):\n            yield subitem\n\ndef get_texts():\n    for file in files:\n        yield TextChunk(\n            text=file.read(),\n            embedding=None,\n            filename=file.name\n        )\n\ndef chunk_text(items:Iterable[TextChunk], window_size: int, overlap: int=0):\n    for i in range(0, len(items), window_size-overlap):\n        yield TextChunk(\n            text = items[i:i+window_size],\n            embedding = None,\n            filename = items[i].filename\n        )\n\ndef batched(iterable, n=1):\n    l = len(iterable)\n    for ndx in range(0, l, n):\n        yield iterable[ndx:min(ndx + n, l)]\n\ndef embed_batch(chunks: List[TextChunk]) -> List[TextChunk]:\n    texts = [chunk.text for chunk in chunks]\n    resp = embedding_api( # this is just the openai call\n        texts=texts\n    )\n    for chunk, embedding in zip(chunks, resp):\n        chunk.embedding = embedding\n        yield chunks\n\ndef save_batch(chunks: List[TextChunk]):\n    for chunk in chunks:\n        db.insert(chunk)\n\nif __name__ == \"__main__\":\n    # This is the CLI\n    texts = get_texts()\n    chunks = flatmap(chunk_text, texts)\n    batched_chunks = batched(chunks, 10)\n    for chunks in tqdm(batched_chunks):\n        chunk_with_embedding = embed_batch(chunks)\n        save_batch(chunk_with_embedding)\n```\n\n### Search Pipeline\n\n```python\ndef search(question: str) -> List[TextChunk]:\n    embeddings = embedding_api(texts=[question])\n    results = db.search(question)\n    return results\n\nif __name__ == \"__main__\":\n    question = input(\"Ask a question: \")\n    results = search(question)\n    for chunk in results:\n        print(chunk.text)\n```\n\n### Answer Pipeline\n\n```python\ndef answer(question: str, results: List[TextChunk]) -> str:\n    return client.chat.completions.create(\n        model=\"gpt-3.5-turbo\",\n        stream=False,\n        messages=[\n            {\"role\": \"system\", \"content\": \"You are a helpful assistant.\"},\n            {\"role\": \"user\", \"content\": prompt(question, results)}\n        ]\n    )\n\nif __name__ == \"__main__\":\n    question = input(\"Ask a question: \")\n    results = search(question)\n    response = answer(question, results)\n    for chunk in response:\n        print(chunk.text, end=\"\")\n```\n\n## Level 2 Structure RAG Application\n\n## Level 2: Advanced Techniques\n\nHere we delve deeper into the world of Retrieval-Augmented Generation (RAG) applications. This level is designed for those who have grasped the basics and are ready to explore more advanced techniques and optimizations. Here, we focus on enhancing the efficiency and effectiveness of our RAG applications through better asynchronous programming, improved chunking strategies, and robust retry mechanisms in processing pipelines. \n\nIn the search pipeline, we introduce sophisticated methods such as better ranking algorithms, query expansion and rewriting, and executing parallel queries to elevate the quality and relevance of search results. \n\nFurthermore, the answering pipeline is refined to provide more structured and informative responses, including citing specific text chunks and employing a streaming response model for better interaction.\n\n### Processing\n\n1. Better Asyncio\n2. Better Chunking\n3. Better Retries\n\n### Search\n\n1. Better Ranking (Cohere)\n2. Query Expansion / Rewriting\n3. Parallel Queries\n\n```python\nclass SearchQuery(BaseModel):\n    semantic_search: str\n\ndef extract_query(question: str) -> Iterable[SearchQuery]:\n    return client.completions.create(\n        model=\"gpt-3.5-turbo\",\n        messages=[\n            {\n                \"role\": \"system\",\n                \"content\": \"Extract a query\"\n            },\n            {\n                \"role\": \"user\",\n                \"content\": question\n            }\n        ],\n        response_model=Iterable[SearchQuery]\n    )\n\ndef search(search: Iterable[SearchQuery]) -> List[TextChunk]:\n    with LanceDB() as db:\n        results = db.search(search)\n        return results\n\n\ndef rerank(question: str, results: List[TextChunk]) -> List[TextChunk]:\n    return cohere_api(\n        question=question,\n        texts=[chunk.text for chunk in results]\n    )\n\nif __name__ == \"__main__\":\n    question = input(\"Ask a question: \")\n    search_query = extract_query(question)\n    results = search(search_query)\n    ranked_results = rerank(question, results)\n    for chunk in ranked_results:\n        print(chunk.text)\n```\n\n### Answering\n\n1. Citating specific text chunks\n2. Streaming Response Model for better structure.\n\n```python\nclass MultiPartResponse(BaseModel):\n    response: str\n    followups: List[str]\n    sources: List[int]\n\ndef answer(question: str, results: List[TextChunk]) -> Iterable[MultiPartResponse]:\n    return client.chat.completions.create(\n        model=\"gpt-3.5-turbo\",\n        stream=True,\n        response_model=instructor.Partial[MultiPartResponse]\n        messages=[\n            {\"role\": \"system\", \"content\": \"You are a helpful assistant.\"},\n            {\"role\": \"user\", \"content\": prompt(question, results)}\n        ]\n    )\n\nif __name__ == \"__main__\":\n    from rich.console import Console\n\n    question = input(\"Ask a question: \")\n\n    search_query = extract_query(question)\n    results = search(search_query)\n    results = rerank(question, results)\n    response = answer(question, results)\n\n    console = Console()\n    for chunk in response:\n        console.clear()\n        console.print(chunk.dump_model_json())\n```\n\n## Level 3: Observability\n\nAt Level 3, the focus shifts towards the critical practice of observability. This stage emphasizes the importance of implementing comprehensive logging mechanisms to monitor and measure the multifaceted performance of your application. Establishing robust observability allows you to swiftly pinpoint and address any bottlenecks or issues, ensuring optimal functionality. Below, we outline several key types of logs that are instrumental in achieving this goal.\n\n### Expanding on Wide Event Tracking\n\nWide event tracking\n\n- [Do it wide](https://isburmistrov.substack.com/p/all-you-need-is-wide-events-not-metrics?utm_source=tldrwebdev)\n\n### Log how the queries are being rewritten\n\n1. When addressing a complaint we should quickly understand if the query was written correctly\n\n| Query | Rewritten Query | latency | ... |\n| ----- | --------------- | ------- | --- |\n| ...   | ...             | ...     | ... |\n\nexample: once we found that for queries with \"latest\" the dates it was selecting was literally the current date, we were able to quickly fix the issue by including few shot examples that consider latest to be 1 week or more.\n\n1. Training a model\n\nWe can also use all the positive examples to figure out how to train a model that does query expansion better.\n\n### Log the citations\n\nBy logging the citations, we can quickly understand if the model is citing the correct information, what text chunks are popular, review and understand if the model is citing the correct information. and also potentially build a model in the future that can understand what text chunks are more important.\n\n| Query | Rewritten Query | ... | Citations |\n| ----- | --------------- | --- | --------- |\n| ...   | ...             | ... | [1,2,4]   |\n\nThere's a couple ways you can do this. For example, when you cite something, you can include not only what was shown to the language model, but also what was cited. If something was shown as a language model but was not cited, we can include this as part of the dataset.\n\n| Query | Rewritten Query | ... | sources | cited |\n| ----- | --------------- | --- | ------- | ----- |\n| ...   | ...             | ... | [1,2,4] | [1,2] |\n\n### Log mean cosine scores and reranker scores\n\nBy attaching this little metadata, we will be able to very cheaply identify queries that may be performing poorly.\n\n| Query                          | Rewritten Query                | ... | Mean Cosine Score | Reranker Score |\n| ------------------------------ | ------------------------------ | --- | ----------------- | -------------- |\n| What is the capital of France? | What is the capital of France? | ... | 0.9               | 0.8            |\n| Who modified the file last?    | Who modified the file last?    | ... | 0.2               | 0.1            |\n\nHere you might see \"oh clearly i can't answer questions about file modification\" thats not even in my index.\n\n### Log user level metadata for the search\n\nBy including other group information information, we can quickly identify if a certain group is having a bad experience\n\nExamples could be\n\n1. Organization ID\n2. User ID\n3. User Role\n4. Signup Date\n5. Device Type\n6. Geo Location\n7. Language\n\nThis could help you understand a lot of different things about how your application is being used. Maybe people on a different device are asking shorter queries and they are performing poorly. Or maybe when a new organization signed up, the types of questions they were asking were being served poorly by the language model. In the future we'll talk about other metrics, but just by implementing the mean cosine score and the free ranker score, you get these things for free without any additional work.\n\nJust by building up some simple dashboards that are grouped by these attributes and look at the average scores, you can learn a lot. My recommendation is to review these things during stand-up once a week, look at some examples, and figure out what we could do to improve our system. When we see poor scores, we can look at the query and the rewritten query and try to understand what exactly is going on.\n\n### Have Users\n\nBy this point you should definitely be having users. You've already set yourself for success by understanding queries, rewriting them, and monitoring how users are actually using your system. The next couple of steps will be around improving specific metrics and also different ways of doing that.\n\n## Level 4: Evaluations\n\nEvaluations at this stage are crucial for understanding the performance and effectiveness of our systems. Primarily, we are dealing with two distinct systems: the search system and the question answering (QA) system. It's common to see a lot of focus on evaluating the QA system, given its direct interaction with the end-user's queries. However, it's equally important to not overlook the search system. The search system acts as the backbone, fetching relevant information upon which the QA system builds its answers. A comprehensive evaluation strategy should include both systems, assessing them individually and how well they integrate and complement each other in providing accurate, relevant answers to the user's queries.\n\n### Evaluating the Search System\n\nThe aim here is to enhance our focus on key metrics such as precision and recall at various levels (K). With the comprehensive logging of all citation data, we have a solid foundation to employ a language model for an in-depth evaluation of the search system's efficacy.\n\nFor instances where the dataset might be limited, turning to synthetic data is a practical approach. This method involves selecting random text chunks or documents and then prompting a language model to generate questions that these texts could answer. This process is crucial for verifying the search system's ability to accurately identify and retrieve the text chunks responsible for generating these questions.\n\n```python\ndef test():\n    text_chunk = sample_text_chunk()\n    questions = ask_ai(f\"generate questions that could be ansered by {text_chunk.text}\")\n    for question in questions:\n        search_results = search(question)\n\n    return {\n        \"recall@5\": (1 if text_chunk in search_results[:5] else 0),\n        ...\n    }\n\naverage_recall = sum(test() for _ in range(n)) / n\n```\n\nYour code shouldn't actually look like this, but this generally captures the idea that we can synthetically generate questions and use them as part of our evaluation. You can try to be creative. But ultimately it will be a function of how well you can actually write a generation prompt.\n\n### Evaluating the Answering System\n\nThis is a lot trickier, but often times people will use a framework like, I guess, to evaluate the questions. Here I recommend spending some more time building out a data set that actually has answers.\n\n```python\ndef test():\n    text_chunk = sample_text_chunks(n=...)\n    question, answer = ask_ai(f\"generate questions and answers for {text_chunk.text}\")\n\n    ai_answer = rag_app(question)\n    return ask_ai(f\"for the question {question} is the answer {ai_answer} correct given that {answer} is the correct answer?\")\n```\n\n#### Evaluating the Answering System: Feedback\n\nIt's also good to build in feedback mechanisms in order to get better scores. I recommend building a thumbs up, thumbs down rating system rather than a five star rating system. I won't go into details right now, but this is something I strongly recommend.\n\n### The purpose of synethic data\n\nThe purpose of synthetic data is to help you quickly get some metrics out. It will help you build out this evaluation pipeline in hopes that as you get more users and more real questions, you'll be able to understand where we're performing well and where we're performing poorly using the suite of tests that we have. Precision, recall, mean ranking scores, etc.\n\n## Level 5: Understanding Short comings\n\nAt this point you should be able to have a data set that is extremely diverse using both the synthetic data and production data. We should also have a suite of scores that we can use to evaluate the quality of our answers.\n\n| org_id | query | rewritten | answer | recall@k | precision@k | mean ranking score | reranker score | user feedback | citations | sources | ... |\n| ------ | ----- | --------- | ------ | -------- | ----------- | ------------------ | -------------- | ------------- | --------- | ------- | --- |\n| org123 | ...   | ...       | ...    | ...      | ...         | ...                | ...            | ...           | ...       | ...     | ... |\n\nNow we can do a bunch of different things to understand how we're doing by doing exploratory data analysis. We can look at the mean ranking score and reranker score and see if there are any patterns. We can look at the citations and see if there are any patterns. We can look at the user feedback and see if there are any patterns",
+    "rag_app/README.md": "# Introduction\n\nThis is a README detailing how to use `rag-app`, a simple cli which can be used to interact with a local lancedb database. You can install this by running the command\n\n```\npip3 install -e .\n```\n\n\n# Commands\n\n## Querying the Database\n\nWe can use the command `rag-app query db <db path> <db table> <query>` in order to query our database. We use the `text-embedding-3` model with a dimensionality of 256 by default.\n\n```\n>> rag-app query db ./db paul_graham \"What's the biggest challenge facing any startup\"                                                             \n┏━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓\n┃            ┃                                                                                                                            ┃\n┃  Chunk ID  ┃  Result                                                                                                                    ┃\n┃            ┃                                                                                                                            ┃\n┣━━━━━━━━━━━━╋━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫\n┃            ┃                                                                                                                            ┃\n┃  57        ┃  o ideas fit together like two puzzle pieces.  How do you get from starting small to doing something great? By making      ┃\n┃            ┃  successive versions. Great things are almost always made in successive versions. You start with something small and       ┃\n┃            ┃  evolve it, and the final version is both cleverer and more ambitious than anything you could have planned.  It's          ┃\n┃            ┃  particularly useful to make successive versions when you're making something for people — to get an initial version in    ┃\n┃            ┃  front of them quickly, and then evolve it based on their response.  Begin by trying the simplest thing that could         ┃\n┃            ┃  possibly work. Surprisingly often, it does. If it doesn't, this will at least get you started.  Don't try to cram too     ┃\n┃            ┃  much new stuff into any one version. There are names for doing this with the first version (taking too long to ship) and  ┃\n┃            ┃  the second (the second system effect), but these are both merely instances of a more general principle.  An early         ┃\n┃            ┃  version of a new project will sometimes be dismissed as a toy. It's a good sign when people                               ┃\n┃            ┃                                                                                                                            ┃\n┣━━━━━━━━━━━━╋━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫\n┃            ┃                                                                                                                            ┃\n┃  17        ┃  fields where you have to be independent-minded to succeed — where your ideas have to be not just correct, but novel as    ┃\n┃            ┃  well.  This is obviously the case in science. You can't publish papers saying things that other people have already       ┃\n┃            ┃  said. But it's just as true in investing, for example. It's only useful to believe that a company will do well if most    ┃\n┃            ┃  other investors don't; if everyone else thinks the company will do well, then its stock price will already reflect that,  ┃\n┃            ┃  and there's no room to make money.  What else can we learn from these fields? In all of them you have to put in the       ┃\n┃            ┃  initial effort. Superlinear returns seem small at first. At this rate, you find yourself thinking, I'll never get         ┃\n┃            ┃  anywhere. But because the reward curve rises so steeply at the far end, it's worth taking extraordinary measures to get   ┃\n┃            ┃  there.  In the startup world, the name for this principle is \"do things that don't scale.\" If you pay a ridiculous        ┃\n┃            ┃  amount of attention to your tiny initial set of customers, ideally you'll kick off e                                      ┃\n┃            ┃                                                                                                                            ┃\n┣━━━━━━━━━━━━╋━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫\n```\n",
+    "tests/__init__.py": "",
+    "tests/test_models.py": "import pytest\nfrom pydantic import ValidationError\nfrom rag_app.models import DocumentMetadata, Document\n\n\ndef test_document_metadata_valid_date():\n    valid_metadata = {\n        \"date\": \"2024-10\",\n        \"url\": \"https://example.com\",\n        \"title\": \"Test Title\",\n    }\n\n    try:\n        DocumentMetadata(**valid_metadata)\n    except ValidationError as e:\n        pytest.fail(f\"Unexpected ValidationError: {e}\")\n\n\ndef test_document_metadata_invalid_date():\n    invalid_metadata = {\n        \"date\": \"2024-13\",  # Invalid month\n        \"url\": \"https://example.com\",\n        \"title\": \"Test Title\",\n    }\n    with pytest.raises(ValueError) as excinfo:\n        DocumentMetadata(**invalid_metadata)\n    assert \"Date format must be YYYY-MM\" in str(excinfo.value)\n\n\ndef test_document_creation():\n    document_data = {\n        \"id\": \"doc123\",\n        \"content\": \"This is a test document.\",\n        \"filename\": \"test_document.txt\",\n        \"metadata\": {\n            \"date\": \"2024-10\",\n            \"url\": \"https://example.com\",\n            \"title\": \"Test Title\",\n        },\n    }\n    try:\n        Document(**document_data)\n    except ValidationError as e:\n        pytest.fail(f\"Unexpected ValidationError: {e}\")\n\n\ndef test_document_creation_with_invalid_metadata():\n    document_data = {\n        \"id\": \"doc123\",\n        \"content\": \"This is a test document.\",\n        \"filename\": \"test_document.txt\",\n        \"metadata\": {\n            \"date\": \"2024-13\",  # Invalid month\n            \"url\": \"https://example.com\",\n            \"title\": \"Test Title\",\n        },\n    }\n    with pytest.raises(ValueError) as excinfo:\n        Document(**document_data)\n    assert \"Date format must be YYYY-MM\" in str(excinfo.value)\n"
+  },
+  "file_inventory": [
+    ".gitignore",
+    "LICENSE",
+    "README.md",
+    "embed.py",
+    "output-50.jsonl",
+    "output.jsonl",
+    "pyproject.toml",
+    "requirements.txt",
+    "test.py",
+    "data/how-to-do-great-work.md",
+    "data/how-to-start-google.md",
+    "data/how-to-work-hard.md",
+    "data/superlinear-returns.md",
+    "data/weird-languages.md",
+    "rag_app/README.md",
+    "rag_app/__init__.py",
+    "rag_app/cli.py",
+    "rag_app/evaluate.py",
+    "rag_app/generate_synthetic_question.py",
+    "rag_app/ingest.py",
+    "rag_app/models.py",
+    "rag_app/query.py",
+    "rag_app/src/chunking.py",
+    "rag_app/src/metrics.py",
+    "tests/__init__.py",
+    "tests/test_models.py"
+  ],
+  "manifests": {
+    "pyproject.toml": true,
+    "setup.py": false,
+    "setup.cfg": false,
+    "uv.lock": false,
+    "poetry.lock": false,
+    "pdm.lock": false,
+    "Pipfile": false,
+    "Pipfile.lock": false,
+    "hatch.toml": false,
+    "environment.yml": false,
+    "environment.yaml": false,
+    "conda-lock.yml": false,
+    "conda-lock.yaml": false,
+    "pylock.toml": false,
+    "pixi.toml": false,
+    "pixi.lock": false
+  },
+  "pixi_locks": {},
+  "dependency_profiles": {
+    "torch_lock": false
+  },
+  "dependency_inputs": {
+    "files": {
+      "requirements.txt": "lancedb\ntqdm\nopenai",
+      "pyproject.toml": "[tool.poetry]\nname = \"rag-app\"\nversion = \"0.1.0\"\ndescription = \"Your description here\"\nauthors = [\"Jason Liu <jason@jxnl.co>\", \"Ivan Leo <ivanleomk@gmail.com>\"]\n\n[tool.poetry.dependencies]\npython = \"^3.10\"\nopenai = \"^1.1.0\"\npydantic = \"^2.0.2\"\ntyper = \"^0.9.0\"\nlancedb = \"^0.6.1\"\ntqdm = \"^4.66.2\"\nrich = \"^13.6.0\"\npython-frontmatter = \"^1.1.0\"\nduckdb=\"0.10.0\"\nunstructured=\"^0.12.6\"\npandas=\"2.2.1\"\ninstructor=\"^0.6.4\"\ntenacity=\"^8.2.3\"\nscikit-learn = \"^1.3.2\"\n\n\n[tool.poetry.dev-dependencies]\npytest = \"^7.1.2\"\nlancedb = \"^0.6.1\"\n\n[build-system]\nrequires = [\"poetry-core>=1.0.0\"]\nbuild-backend = \"poetry.core.masonry.api\"\n\n[tool.poetry.scripts]\nrag-app = 'rag_app.cli:app'\n"
+    },
+    "unavailable": []
+  },
+  "project": {
+    "name": "rag-app",
+    "build_backend": "poetry.core.masonry.api",
+    "has_build_system": true,
+    "build_requires": [
+      "poetry-core>=1.0.0"
+    ],
+    "native_build_files": {},
+    "native_build_evidence": [],
+    "packaging_test_evidence": [],
+    "native_build_requirements": [],
+    "build_commands": {
+      "requirements": [],
+      "files": {},
+      "gaps": []
+    },
+    "dynamic_version": false,
+    "scm_version": false,
+    "version_source": {
+      "status": "static_or_undeclared",
+      "requires_git": false,
+      "requires_history": false,
+      "requires_tags": false,
+      "declared_scm": false,
+      "consumers": [],
+      "evidence": [],
+      "providers": [],
+      "diagnostics": []
+    },
+    "installable": true,
+    "optional_dependencies": [],
+    "dependency_groups": [],
+    "dependency_group_requirements": {},
+    "tool_dev_dependencies": {},
+    "poetry_groups": [],
+    "pdm_dev_groups": [],
+    "hatch_envs": {},
+    "requirements_files": [
+      "requirements.txt"
+    ],
+    "uv_workspace": false,
+    "dependencies": []
+  },
+  "python": {
+    "requires_python": "^3.10",
+    "requires_python_source": "pyproject.toml:[tool.poetry.dependencies]",
+    "version_hint": null,
+    "ci_versions": [],
+    "recipe_constraints": [],
+    "selected_version": "3.11"
+  },
+  "managers": {
+    "uv": false,
+    "poetry": true,
+    "pdm": false,
+    "pipenv": false,
+    "hatch": false,
+    "pixi": false,
+    "conda": false,
+    "pip": true
+  },
+  "tests": {
+    "ci_reporting_environment": {
+      "complete": true,
+      "scan_complete": true,
+      "inventory_complete": true,
+      "incomplete_files": [],
+      "streamed_data_files": [],
+      "python_invocation_files": [],
+      "budgets": {
+        "source_bytes": 31844,
+        "source_limit_bytes": 16000000,
+        "source_file_limit_bytes": 1000000,
+        "resource_bytes": 0,
+        "resource_limit_bytes": 64000000,
+        "classification_bytes": 5651
+      },
+      "parse_diagnostics": [],
+      "dynamic_environment_files": [],
+      "references": {
+        "COVERALLS_REPO_TOKEN": [],
+        "GITHUB_TOKEN": []
+      },
+      "python_imports": [
+        {
+          "file": "embed.py",
+          "line": 1,
+          "module": "os",
+          "names": []
+        },
+        {
+          "file": "embed.py",
+          "line": 2,
+          "module": "pathlib",
+          "names": [
+            "Path"
+          ]
+        },
+        {
+          "file": "embed.py",
+          "line": 3,
+          "module": "tqdm",
+          "names": [
+            "tqdm"
+          ]
+        },
+        {
+          "file": "embed.py",
+          "line": 4,
+          "module": "lancedb",
+          "names": [
+            "connect"
+          ]
+        },
+        {
+          "file": "embed.py",
+          "line": 5,
+          "module": "pydantic",
+          "names": [
+            "BaseModel"
+          ]
+        },
+        {
+          "file": "embed.py",
+          "line": 6,
+          "module": "lancedb.pydantic",
+          "names": [
+            "LanceModel",
+            "Vector"
+          ]
+        },
+        {
+          "file": "embed.py",
+          "line": 7,
+          "module": "lancedb.embeddings",
+          "names": [
+            "get_registry"
+          ]
+        },
+        {
+          "file": "embed.py",
+          "line": 8,
+          "module": "typing",
+          "names": [
+            "Iterable"
+          ]
+        },
+        {
+          "file": "test.py",
+          "line": 2,
+          "module": "lancedb",
+          "names": [
+            "connect"
+          ]
+        },
+        {
+          "file": "test.py",
+          "line": 3,
+          "module": "duckdb",
+          "names": []
+        },
+        {
+          "file": "rag_app/cli.py",
+          "line": 1,
+          "module": "typer",
+          "names": []
+        },
+        {
+          "file": "rag_app/cli.py",
+          "line": 2,
+          "module": "rag_app.query",
+          "names": []
+        },
+        {
+          "file": "rag_app/cli.py",
+          "line": 3,
+          "module": "rag_app.ingest",
+          "names": []
+        },
+        {
+          "file": "rag_app/cli.py",
+          "line": 4,
+          "module": "rag_app.generate_synthetic_question",
+          "names": []
+        },
+        {
+          "file": "rag_app/cli.py",
+          "line": 5,
+          "module": "rag_app.evaluate",
+          "names": []
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 1,
+          "module": "typer",
+          "names": []
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 2,
+          "module": "pathlib",
+          "names": [
+            "Path"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 3,
+          "module": "json",
+          "names": []
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 4,
+          "module": "duckdb",
+          "names": []
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 5,
+          "module": "rag_app.models",
+          "names": [
+            "EvaluationDataItem",
+            "KeywordExtractionResponse"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 6,
+          "module": "lancedb",
+          "names": [
+            "connect"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 7,
+          "module": "typing",
+          "names": [
+            "List",
+            "Union"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 8,
+          "module": "openai",
+          "names": [
+            "AsyncOpenAI"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 9,
+          "module": "pandas",
+          "names": []
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 10,
+          "module": "pydantic",
+          "names": [
+            "BaseModel"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 11,
+          "module": "tqdm.asyncio",
+          "names": [
+            "tqdm_asyncio"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 12,
+          "module": "rag_app.src.chunking",
+          "names": [
+            "batch_items"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 13,
+          "module": "tenacity",
+          "names": [
+            "retry",
+            "stop_after_attempt",
+            "wait_fixed"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 14,
+          "module": "asyncio",
+          "names": [
+            "run"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 15,
+          "module": "rag_app.models",
+          "names": [
+            "TextChunk"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 16,
+          "module": "rag_app.src.metrics",
+          "names": [
+            "calculate_mrr",
+            "calculate_ndcg",
+            "slice_predictions_decorator"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 21,
+          "module": "rich.console",
+          "names": [
+            "Console"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 22,
+          "module": "collections",
+          "names": [
+            "OrderedDict"
+          ]
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 23,
+          "module": "instructor",
+          "names": []
+        },
+        {
+          "file": "rag_app/evaluate.py",
+          "line": 24,
+          "module": "rich.table",
+          "names": [
+            "Table"
+          ]
+        },
+        {
+          "file": "rag_app/generate_synthetic_question.py",
+          "line": 1,
+          "module": "typer",
+          "names": []
+        },
+        {
+          "file": "rag_app/generate_synthetic_question.py",
+          "line": 2,
+          "module": "pathlib",
+          "names": [
+            "Path"
+          ]
+        },
+        {
+          "file": "rag_app/generate_synthetic_question.py",
+          "line": 3,
+          "module": "rag_app.src.chunking",
+          "names": [
+            "read_files",
+            "chunk_text"
+          ]
+        },
+        {
+          "file": "rag_app/generate_synthetic_question.py",
+          "line": 4,
+          "module": "instructor",
+          "names": [
+            "patch"
+          ]
+        },
+        {
+          "file": "rag_app/generate_synthetic_question.py",
+          "line": 5,
+          "module": "openai",
+          "names": [
+            "AsyncOpenAI"
+          ]
+        },
+        {
+          "file": "rag_app/generate_synthetic_question.py",
+          "line": 6,
+          "module": "tqdm.asyncio",
+          "names": [
+            "tqdm_asyncio"
+          ]
+        },
+        {
+          "file": "rag_app/generate_synthetic_question.py",
+          "line": 7,
+          "module": "asyncio",
+          "names": [
+            "run"
+          ]
+        },
+        {
+          "file": "rag_app/generate_synthetic_question.py",
+          "line": 8,
+          "module": "rag_app.models",
+          "names": [
+            "TextChunk",
+            "EvaluationDataItem",
+            "QuestionAnswerPair"
+          ]
+        },
+        {
+          "file": "rag_app/generate_synthetic_question.py",
+          "line": 9,
+          "module": "typing",
+          "names": [
+            "List"
+          ]
+        },
+        {
+          "file": "rag_app/generate_synthetic_question.py",
+          "line": 10,
+          "module": "tenacity",
+          "names": [
+            "retry",
+            "stop_after_attempt",
+            "wait_fixed"
+          ]
+        },
+        {
+          "file": "rag_app/ingest.py",
+          "line": 1,
+          "module": "typer",
+          "names": []
+        },
+        {
+          "file": "rag_app/ingest.py",
+          "line": 2,
+          "module": "lancedb",
+          "names": [
+            "connect"
+          ]
+        },
+        {
+          "file": "rag_app/ingest.py",
+          "line": 3,
+          "module": "rag_app.models",
+          "names": [
+            "TextChunk",
+            "Document"
+          ]
+        },
+        {
+          "file": "rag_app/ingest.py",
+          "line": 4,
+          "module": "pathlib",
+          "names": [
+            "Path"
+          ]
+        },
+        {
+          "file": "rag_app/ingest.py",
+          "line": 5,
+          "module": "tqdm",
+          "names": [
+            "tqdm"
+          ]
+        },
+        {
+          "file": "rag_app/ingest.py",
+          "line": 6,
+          "module": "rich",
+          "names": [
+            "print"
+          ]
+        },
+        {
+          "file": "rag_app/ingest.py",
+          "line": 7,
+          "module": "rag_app.src.chunking",
+          "names": [
+            "read_files",
+            "batch_items",
+            "chunk_text"
+          ]
+        },
+        {
+          "file": "rag_app/models.py",
+          "line": 1,
+          "module": "datetime",
+          "names": [
+            "datetime"
+          ]
+        },
+        {
+          "file": "rag_app/models.py",
+          "line": 2,
+          "module": "typing",
+          "names": [
+            "List"
+          ]
+        },
+        {
+          "file": "rag_app/models.py",
+          "line": 3,
+          "module": "pydantic",
+          "names": [
+            "field_validator"
+          ]
+        },
+        {
+          "file": "rag_app/models.py",
+          "line": 4,
+          "module": "lancedb.embeddings",
+          "names": [
+            "get_registry"
+          ]
+        },
+        {
+          "file": "rag_app/models.py",
+          "line": 5,
+          "module": "lancedb.pydantic",
+          "names": [
+            "LanceModel",
+            "Vector"
+          ]
+        },
+        {
+          "file": "rag_app/models.py",
+          "line": 6,
+          "module": "pydantic",
+          "names": [
+            "BaseModel",
+            "Field"
+          ]
+        },
+        {
+          "file": "rag_app/query.py",
+          "line": 1,
+          "module": "openai",
+          "names": []
+        },
+        {
+          "file": "rag_app/query.py",
+          "line": 2,
+          "module": "rag_app.models",
+          "names": [
+            "TextChunk"
+          ]
+        },
+        {
+          "file": "rag_app/query.py",
+          "line": 3,
+          "module": "lancedb",
+          "names": [
+            "connect"
+          ]
+        },
+        {
+          "file": "rag_app/query.py",
+          "line": 4,
+          "module": "typing",
+          "names": [
+            "List"
+          ]
+        },
+        {
+          "file": "rag_app/query.py",
+          "line": 5,
+          "module": "pathlib",
+          "names": [
+            "Path"
+          ]
+        },
+        {
+          "file": "rag_app/query.py",
+          "line": 6,
+          "module": "rich.console",
+          "names": [
+            "Console"
+          ]
+        },
+        {
+          "file": "rag_app/query.py",
+          "line": 7,
+          "module": "rich.table",
+          "names": [
+            "Table"
+          ]
+        },
+        {
+          "file": "rag_app/query.py",
+          "line": 8,
+          "module": "rich",
+          "names": [
+            "box"
+          ]
+        },
+        {
+          "file": "rag_app/query.py",
+          "line": 9,
+          "module": "duckdb",
+          "names": []
+        },
+        {
+          "file": "rag_app/query.py",
+          "line": 10,
+          "module": "typer",
+          "names": []
+        },
+        {
+          "file": "rag_app/src/chunking.py",
+          "line": 1,
+          "module": "frontmatter",
+          "names": []
+        },
+        {
+          "file": "rag_app/src/chunking.py",
+          "line": 2,
+          "module": "hashlib",
+          "names": []
+        },
+        {
+          "file": "rag_app/src/chunking.py",
+          "line": 3,
+          "module": "datetime",
+          "names": [
+            "datetime"
+          ]
+        },
+        {
+          "file": "rag_app/src/chunking.py",
+          "line": 4,
+          "module": "unstructured.partition.text",
+          "names": [
+            "partition_text"
+          ]
+        },
+        {
+          "file": "rag_app/src/chunking.py",
+          "line": 5,
+          "module": "rag_app.models",
+          "names": [
+            "Document"
+          ]
+        },
+        {
+          "file": "rag_app/src/chunking.py",
+          "line": 6,
+          "module": "typing",
+          "names": [
+            "Iterable"
+          ]
+        },
+        {
+          "file": "rag_app/src/chunking.py",
+          "line": 7,
+          "module": "pathlib",
+          "names": [
+            "Path"
+          ]
+        },
+        {
+          "file": "rag_app/src/chunking.py",
+          "line": 8,
+          "module": "typing",
+          "names": [
+            "List",
+            "TypeVar",
+            "Iterable"
+          ]
+        },
+        {
+          "file": "rag_app/src/metrics.py",
+          "line": 1,
+          "module": "sklearn.metrics",
+          "names": [
+            "ndcg_score"
+          ]
+        },
+        {
+          "file": "rag_app/src/metrics.py",
+          "line": 2,
+          "module": "numpy",
+          "names": []
+        },
+        {
+          "file": "tests/test_models.py",
+          "line": 1,
+          "module": "pytest",
+          "names": []
+        },
+        {
+          "file": "tests/test_models.py",
+          "line": 2,
+          "module": "pydantic",
+          "names": [
+            "ValidationError"
+          ]
+        },
+        {
+          "file": "tests/test_models.py",
+          "line": 3,
+          "module": "rag_app.models",
+          "names": [
+            "DocumentMetadata",
+            "Document"
+          ]
+        }
+      ],
+      "dynamic_import_files": [],
+      "import_scope": "static_repository_imports_not_execution_or_installed_state",
+      "omission_vetoes": {
+        "COVERALLS_REPO_TOKEN": [],
+        "GITHUB_TOKEN": []
+      },
+      "value_usage": {},
+      "implicit_github_consumers": []
+    },
+    "ci_environment_usage": {},
+    "runner": "pytest",
+    "runner_evidence": [],
+    "runner_ambiguous": false,
+    "service_evidence": [
+      {
+        "file": "README.md",
+        "line": 227,
+        "text": "- [Do it wide](https://isburmistrov.substack.com/p/all-you-need-is-wide-events-not-metrics?utm_source=tldrwebdev)"
+      },
+      {
+        "file": "tests/test_models.py",
+        "line": 9,
+        "text": "\"url\": \"https://example.com\","
+      },
+      {
+        "file": "tests/test_models.py",
+        "line": 22,
+        "text": "\"url\": \"https://example.com\","
+      },
+      {
+        "file": "tests/test_models.py",
+        "line": 37,
+        "text": "\"url\": \"https://example.com\","
+      },
+      {
+        "file": "tests/test_models.py",
+        "line": 54,
+        "text": "\"url\": \"https://example.com\","
+      }
+    ],
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "local_import_candidates": [
+      "embed",
+      "rag_app",
+      "test"
+    ],
+    "service_files": {
+      "tests/test_models.py": "import pytest\nfrom pydantic import ValidationError\nfrom rag_app.models import DocumentMetadata, Document\n\n\ndef test_document_metadata_valid_date():\n    valid_metadata = {\n        \"date\": \"2024-10\",\n        \"url\": \"https://example.com\",\n        \"title\": \"Test Title\",\n    }\n\n    try:\n        DocumentMetadata(**valid_metadata)\n    except ValidationError as e:\n        pytest.fail(f\"Unexpected ValidationError: {e}\")\n\n\ndef test_document_metadata_invalid_date():\n    invalid_metadata = {\n        \"date\": \"2024-13\",  # Invalid month\n        \"url\": \"https://example.com\",\n        \"title\": \"Test Title\",\n    }\n    with pytest.raises(ValueError) as excinfo:\n        DocumentMetadata(**invalid_metadata)\n    assert \"Date format must be YYYY-MM\" in str(excinfo.value)\n\n\ndef test_document_creation():\n    document_data = {\n        \"id\": \"doc123\",\n        \"content\": \"This is a test document.\",\n        \"filename\": \"test_document.txt\",\n        \"metadata\": {\n            \"date\": \"2024-10\",\n            \"url\": \"https://example.com\",\n            \"title\": \"Test Title\",\n        },\n    }\n    try:\n        Document(**document_data)\n    except ValidationError as e:\n        pytest.fail(f\"Unexpected ValidationError: {e}\")\n\n\ndef test_document_creation_with_invalid_metadata():\n    document_data = {\n        \"id\": \"doc123\",\n        \"content\": \"This is a test document.\",\n        \"filename\": \"test_document.txt\",\n        \"metadata\": {\n            \"date\": \"2024-13\",  # Invalid month\n            \"url\": \"https://example.com\",\n            \"title\": \"Test Title\",\n        },\n    }\n    with pytest.raises(ValueError) as excinfo:\n        Document(**document_data)\n    assert \"Date format must be YYYY-MM\" in str(excinfo.value)\n"
+    },
+    "runtime_files": {
+      "pyproject.toml": "[tool.poetry]\nname = \"rag-app\"\nversion = \"0.1.0\"\ndescription = \"Your description here\"\nauthors = [\"Jason Liu <jason@jxnl.co>\", \"Ivan Leo <ivanleomk@gmail.com>\"]\n\n[tool.poetry.dependencies]\npython = \"^3.10\"\nopenai = \"^1.1.0\"\npydantic = \"^2.0.2\"\ntyper = \"^0.9.0\"\nlancedb = \"^0.6.1\"\ntqdm = \"^4.66.2\"\nrich = \"^13.6.0\"\npython-frontmatter = \"^1.1.0\"\nduckdb=\"0.10.0\"\nunstructured=\"^0.12.6\"\npandas=\"2.2.1\"\ninstructor=\"^0.6.4\"\ntenacity=\"^8.2.3\"\nscikit-learn = \"^1.3.2\"\n\n\n[tool.poetry.dev-dependencies]\npytest = \"^7.1.2\"\nlancedb = \"^0.6.1\"\n\n[build-system]\nrequires = [\"poetry-core>=1.0.0\"]\nbuild-backend = \"poetry.core.masonry.api\"\n\n[tool.poetry.scripts]\nrag-app = 'rag_app.cli:app'\n"
+    },
+    "documentation_files": {
+      "README.md": "# Levels of Complexity: RAG Applications\n\nIn summary, this repository serves as a comprehensive guide to understanding and implementing RAG applications across different levels of complexity. Whether you're a beginner eager to learn the basics or an experienced developer looking to deepen your expertise, you'll find valuable insights and practical knowledge to help you on your journey. Let's embark on this exciting exploration together and unlock the full potential of RAG applications.\n\n## Level 1: The Basics\n\nWelcome to the foundational level of RAG applications! Here, we'll start with the basics, laying the groundwork for your journey into the realm of Retrieval-Augmented Generation. This level is designed to introduce you to the core concepts and techniques essential for working with RAG models. By the end of this section, you'll have a solid understanding of how to traverse file systems for text generation, chunk and batch text for processing, and interact with embedding APIs. Let's dive in and explore the exciting capabilities of RAG applications together!\n\n\n1. Recursively traverse the file system to generate text.\n2. Utilize a generator for text chunking.\n3. Employ a generator to batch requests and asynchronously send them to an embedding API.\n4. Store data in LanceDB.\n5. Implement a CLI for querying, embedding questions, yielding text chunks, and generating responses.\n\n### Processing Pipeline\n\n\n```python\nfrom dataclasses import dataclass\nfrom typing import Iterable, List\nimport asyncio\n\nsem = asyncio.Semaphore(10)\n\nclass TextChunk(BaseModel):\n    id: int\n    text: str\n    embedding: np.array\n    filename: str\n    uuid: str = Field(default_factory=uuid.uuid4)\n\ndef flatmap(f, items):\n    for item in items:\n        for subitem in f(item):\n            yield subitem\n\ndef get_texts():\n    for file in files:\n        yield TextChunk(\n            text=file.read(),\n            embedding=None,\n            filename=file.name\n        )\n\ndef chunk_text(items:Iterable[TextChunk], window_size: int, overlap: int=0):\n    for i in range(0, len(items), window_size-overlap):\n        yield TextChunk(\n            text = items[i:i+window_size],\n            embedding = None,\n            filename = items[i].filename\n        )\n\ndef batched(iterable, n=1):\n    l = len(iterable)\n    for ndx in range(0, l, n):\n        yield iterable[ndx:min(ndx + n, l)]\n\ndef embed_batch(chunks: List[TextChunk]) -> List[TextChunk]:\n    texts = [chunk.text for chunk in chunks]\n    resp = embedding_api( # this is just the openai call\n        texts=texts\n    )\n    for chunk, embedding in zip(chunks, resp):\n        chunk.embedding = embedding\n        yield chunks\n\ndef save_batch(chunks: List[TextChunk]):\n    for chunk in chunks:\n        db.insert(chunk)\n\nif __name__ == \"__main__\":\n    # This is the CLI\n    texts = get_texts()\n    chunks = flatmap(chunk_text, texts)\n    batched_chunks = batched(chunks, 10)\n    for chunks in tqdm(batched_chunks):\n        chunk_with_embedding = embed_batch(chunks)\n        save_batch(chunk_with_embedding)\n```\n\n### Search Pipeline\n\n```python\ndef search(question: str) -> List[TextChunk]:\n    embeddings = embedding_api(texts=[question])\n    results = db.search(question)\n    return results\n\nif __name__ == \"__main__\":\n    question = input(\"Ask a question: \")\n    results = search(question)\n    for chunk in results:\n        print(chunk.text)\n```\n\n### Answer Pipeline\n\n```python\ndef answer(question: str, results: List[TextChunk]) -> str:\n    return client.chat.completions.create(\n        model=\"gpt-3.5-turbo\",\n        stream=False,\n        messages=[\n            {\"role\": \"system\", \"content\": \"You are a helpful assistant.\"},\n            {\"role\": \"user\", \"content\": prompt(question, results)}\n        ]\n    )\n\nif __name__ == \"__main__\":\n    question = input(\"Ask a question: \")\n    results = search(question)\n    response = answer(question, results)\n    for chunk in response:\n        print(chunk.text, end=\"\")\n```\n\n## Level 2 Structure RAG Application\n\n## Level 2: Advanced Techniques\n\nHere we delve deeper into the world of Retrieval-Augmented Generation (RAG) applications. This level is designed for those who have grasped the basics and are ready to explore more advanced techniques and optimizations. Here, we focus on enhancing the efficiency and effectiveness of our RAG applications through better asynchronous programming, improved chunking strategies, and robust retry mechanisms in processing pipelines. \n\nIn the search pipeline, we introduce sophisticated methods such as better ranking algorithms, query expansion and rewriting, and executing parallel queries to elevate the quality and relevance of search results. \n\nFurthermore, the answering pipeline is refined to provide more structured and informative responses, including citing specific text chunks and employing a streaming response model for better interaction.\n\n### Processing\n\n1. Better Asyncio\n2. Better Chunking\n3. Better Retries\n\n### Search\n\n1. Better Ranking (Cohere)\n2. Query Expansion / Rewriting\n3. Parallel Queries\n\n```python\nclass SearchQuery(BaseModel):\n    semantic_search: str\n\ndef extract_query(question: str) -> Iterable[SearchQuery]:\n    return client.completions.create(\n        model=\"gpt-3.5-turbo\",\n        messages=[\n            {\n                \"role\": \"system\",\n                \"content\": \"Extract a query\"\n            },\n            {\n                \"role\": \"user\",\n                \"content\": question\n            }\n        ],\n        response_model=Iterable[SearchQuery]\n    )\n\ndef search(search: Iterable[SearchQuery]) -> List[TextChunk]:\n    with LanceDB() as db:\n        results = db.search(search)\n        return results\n\n\ndef rerank(question: str, results: List[TextChunk]) -> List[TextChunk]:\n    return cohere_api(\n        question=question,\n        texts=[chunk.text for chunk in results]\n    )\n\nif __name__ == \"__main__\":\n    question = input(\"Ask a question: \")\n    search_query = extract_query(question)\n    results = search(search_query)\n    ranked_results = rerank(question, results)\n    for chunk in ranked_results:\n        print(chunk.text)\n```\n\n### Answering\n\n1. Citating specific text chunks\n2. Streaming Response Model for better structure.\n\n```python\nclass MultiPartResponse(BaseModel):\n    response: str\n    followups: List[str]\n    sources: List[int]\n\ndef answer(question: str, results: List[TextChunk]) -> Iterable[MultiPartResponse]:\n    return client.chat.completions.create(\n        model=\"gpt-3.5-turbo\",\n        stream=True,\n        response_model=instructor.Partial[MultiPartResponse]\n        messages=[\n            {\"role\": \"system\", \"content\": \"You are a helpful assistant.\"},\n            {\"role\": \"user\", \"content\": prompt(question, results)}\n        ]\n    )\n\nif __name__ == \"__main__\":\n    from rich.console import Console\n\n    question = input(\"Ask a question: \")\n\n    search_query = extract_query(question)\n    results = search(search_query)\n    results = rerank(question, results)\n    response = answer(question, results)\n\n    console = Console()\n    for chunk in response:\n        console.clear()\n        console.print(chunk.dump_model_json())\n```\n\n## Level 3: Observability\n\nAt Level 3, the focus shifts towards the critical practice of observability. This stage emphasizes the importance of implementing comprehensive logging mechanisms to monitor and measure the multifaceted performance of your application. Establishing robust observability allows you to swiftly pinpoint and address any bottlenecks or issues, ensuring optimal functionality. Below, we outline several key types of logs that are instrumental in achieving this goal.\n\n### Expanding on Wide Event Tracking\n\nWide event tracking\n\n- [Do it wide](https://isburmistrov.substack.com/p/all-you-need-is-wide-events-not-metrics?utm_source=tldrwebdev)\n\n### Log how the queries are being rewritten\n\n1. When addressing a complaint we should quickly understand if the query was written correctly\n\n| Query | Rewritten Query | latency | ... |\n| ----- | --------------- | ------- | --- |\n| ...   | ...             | ...     | ... |\n\nexample: once we found that for queries with \"latest\" the dates it was selecting was literally the current date, we were able to quickly fix the issue by including few shot examples that consider latest to be 1 week or more.\n\n1. Training a model\n\nWe can also use all the positive examples to figure out how to train a model that does query expansion better.\n\n### Log the citations\n\nBy logging the citations, we can quickly understand if the model is citing the correct information, what text chunks are popular, review and understand if the model is citing the correct information. and also potentially build a model in the future that can understand what text chunks are more important.\n\n| Query | Rewritten Query | ... | Citations |\n| ----- | --------------- | --- | --------- |\n| ...   | ...             | ... | [1,2,4]   |\n\nThere's a couple ways you can do this. For example, when you cite something, you can include not only what was shown to the language model, but also what was cited. If something was shown as a language model but was not cited, we can include this as part of the dataset.\n\n| Query | Rewritten Query | ... | sources | cited |\n| ----- | --------------- | --- | ------- | ----- |\n| ...   | ...             | ... | [1,2,4] | [1,2] |\n\n### Log mean cosine scores and reranker scores\n\nBy attaching this little metadata, we will be able to very cheaply identify queries that may be performing poorly.\n\n| Query                          | Rewritten Query                | ... | Mean Cosine Score | Reranker Score |\n| ------------------------------ | ------------------------------ | --- | ----------------- | -------------- |\n| What is the capital of France? | What is the capital of France? | ... | 0.9               | 0.8            |\n| Who modified the file last?    | Who modified the file last?    | ... | 0.2               | 0.1            |\n\nHere you might see \"oh clearly i can't answer questions about file modification\" thats not even in my index.\n\n### Log user level metadata for the search\n\nBy including other group information information, we can quickly identify if a certain group is having a bad experience\n\nExamples could be\n\n1. Organization ID\n2. User ID\n3. User Role\n4. Signup Date\n5. Device Type\n6. Geo Location\n7. Language\n\nThis could help you understand a lot of different things about how your application is being used. Maybe people on a different device are asking shorter queries and they are performing poorly. Or maybe when a new organization signed up, the types of questions they were asking were being served poorly by the language model. In the future we'll talk about other metrics, but just by implementing the mean cosine score and the free ranker score, you get these things for free without any additional work.\n\nJust by building up some simple dashboards that are grouped by these attributes and look at the average scores, you can learn a lot. My recommendation is to review these things during stand-up once a week, look at some examples, and figure out what we could do to improve our system. When we see poor scores, we can look at the query and the rewritten query and try to understand what exactly is going on.\n\n### Have Users\n\nBy this point you should definitely be having users. You've already set yourself for success by understanding queries, rewriting them, and monitoring how users are actually using your system. The next couple of steps will be around improving specific metrics and also different ways of doing that.\n\n## Level 4: Evaluations\n\nEvaluations at this stage are crucial for understanding the performance and effectiveness of our systems. Primarily, we are dealing with two distinct systems: the search system and the question answering (QA) system. It's common to see a lot of focus on evaluating the QA system, given its direct interaction with the end-user's queries. However, it's equally important to not overlook the search system. The search system acts as the backbone, fetching relevant information upon which the QA system builds its answers. A comprehensive evaluation strategy should include both systems, assessing them individually and how well they integrate and complement each other in providing accurate, relevant answers to the user's queries.\n\n### Evaluating the Search System\n\nThe aim here is to enhance our focus on key metrics such as precision and recall at various levels (K). With the comprehensive logging of all citation data, we have a solid foundation to employ a language model for an in-depth evaluation of the search system's efficacy.\n\nFor instances where the dataset might be limited, turning to synthetic data is a practical approach. This method involves selecting random text chunks or documents and then prompting a language model to generate questions that these texts could answer. This process is crucial for verifying the search system's ability to accurately identify and retrieve the text chunks responsible for generating these questions.\n\n```python\ndef test():\n    text_chunk = sample_text_chunk()\n    questions = ask_ai(f\"generate questions that could be ansered by {text_chunk.text}\")\n    for question in questions:\n        search_results = search(question)\n\n    return {\n        \"recall@5\": (1 if text_chunk in search_results[:5] else 0),\n        ...\n    }\n\naverage_recall = sum(test() for _ in range(n)) / n\n```\n\nYour code shouldn't actually look like this, but this generally captures the idea that we can synthetically generate questions and use them as part of our evaluation. You can try to be creative. But ultimately it will be a function of how well you can actually write a generation prompt.\n\n### Evaluating the Answering System\n\nThis is a lot trickier, but often times people will use a framework like, I guess, to evaluate the questions. Here I recommend spending some more time building out a data set that actually has answers.\n\n```python\ndef test():\n    text_chunk = sample_text_chunks(n=...)\n    question, answer = ask_ai(f\"generate questions and answers for {text_chunk.text}\")\n\n    ai_answer = rag_app(question)\n    return ask_ai(f\"for the question {question} is the answer {ai_answer} correct given that {answer} is the correct answer?\")\n```\n\n#### Evaluating the Answering System: Feedback\n\nIt's also good to build in feedback mechanisms in order to get better scores. I recommend building a thumbs up, thumbs down rating system rather than a five star rating system. I won't go into details right now, but this is something I strongly recommend.\n\n### The purpose of synethic data\n\nThe purpose of synthetic data is to help you quickly get some metrics out. It will help you build out this evaluation pipeline in hopes that as you get more users and more real questions, you'll be able to understand where we're performing well and where we're performing poorly using the suite of tests that we have. Precision, recall, mean ranking scores, etc.\n\n## Level 5: Understanding Short comings\n\nAt this point you should be able to have a data set that is extremely diverse using both the synthetic data and production data. We should also have a suite of scores that we can use to evaluate the quality of our answers.\n\n| org_id | query | rewritten | answer | recall@k | precision@k | mean ranking score | reranker score | user feedback | citations | sources | ... |\n| ------ | ----- | --------- | ------ | -------- | ----------- | ------------------ | -------------- | ------------- | --------- | ------- | --- |\n| org123 | ...   | ...       | ...    | ...      | ...         | ...                | ...            | ...           | ...       | ...     | ... |\n\nNow we can do a bunch of different things to understand how we're doing by doing exploratory data analysis. We can look at the mean ranking score and reranker score and see if there are any patterns. We can look at the citations and see if there are any patterns. We can look at the user feedback and see if there are any patterns. We can look at the sources and see if there are any patterns. We can look at the queries and see if there are any patterns.\n\n### Clustering Queries\n\nWe can use clustering to understand if there are any patterns in the queries. We can use clustering to understand if there are any patterns in the citations. We can use clustering to understand if there are any patterns in the sources. We can use clustering to understand if there are any patterns in the user feedback.\n\nWe'll go into more depth later, but the general idea is we can also introduce cluster topics. I find that there's usually two different kinds of clutches that we detect.\n\n1. Topics\n2. Capabilities\n\nTopics are captured by the nature of the text chunks and the queries. Capabilities are captured by the nature of the sources or additional metadata that we have.\n\nCapabilites could be more like:\n\n1. Questions that ask about document metadata \"who modified the file last\"\n2. Quyestions that require summarzation of a document \"what are the main points of this document\"\n3. Questions that required timeline information \"what happened in the last 3 months\"\n4. Questions that compare and contrast \"what are the differences between these two documents\"\n\nThere are all things you'll likely find as you cluster and explore the datasets.\n\n### Upcoming Topics\n\nAs we continue to explore the depths of RAG applications, the following areas will be addressed in subsequent levels, each designed to enhance the complexity and functionality of your RAG systems:\n\n\n#### Level 6: Advanced Data Handling\n\n- Finding Segments and Routing: Techniques for identifying and directing data segments efficiently.\n- Processing Tables: Strategies for interpreting and manipulating tabular data.\n- Processing Images: Methods for incorporating image data into RAG applications.\n\n#### Level 7: Query Enhancement\n\n- Building Up Timeline Queries: Crafting queries that span across different timeframes for dynamic data analysis.\n- Adding Additional Metadata: Leveraging metadata to enrich query context and improve response accuracy.\n\n#### Level 8: Summarization Techniques\n\n- Summarization and Summary Indices: Developing concise summaries from extensive datasets to aid quick insights.\n\n#### Level 9: Outcome Modeling\n\n- Modeling Business Outcomes: Applying RAG techniques to predict and model business outcomes, facilitating strategic decision-making.\n"
+    },
+    "local_service_urls": [],
+    "service_requirements": [],
+    "static_imports": {
+      "rag_app": 15,
+      "lancedb": 9,
+      "typing": 7,
+      "pathlib": 6,
+      "rich": 6,
+      "pydantic": 5,
+      "typer": 5,
+      "tqdm": 4,
+      "duckdb": 3,
+      "openai": 3,
+      "tenacity": 2,
+      "asyncio": 2,
+      "instructor": 2,
+      "datetime": 2,
+      "pytest": 1,
+      "os": 1,
+      "json": 1,
+      "pandas": 1,
+      "collections": 1,
+      "frontmatter": 1,
+      "hashlib": 1,
+      "unstructured": 1,
+      "sklearn": 1,
+      "numpy": 1
+    },
+    "external_commands": {},
+    "sampled_source_files": 13,
+    "total_source_files": 13,
+    "limitations": "Static import hints are sampled; optional, conditional, dynamic and platform imports require runtime interpretation.",
+    "remote_workflows": {},
+    "remote_actions": {},
+    "entry_candidate_discovery": {
+      "discovered": 0,
+      "returned": 0,
+      "truncated": false,
+      "discovery_truncated": false,
+      "omitted_candidates": [],
+      "continuation": "Call test_entry_recipes with a larger limit to inspect further discovered candidates."
+    },
+    "selected_entry": {},
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": null,
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    }
+  },
+  "coverage": {
+    "text_chars": 23039,
+    "text_budget": 100000,
+    "truncated_files": [
+      "README.md"
+    ],
+    "skipped_large_or_unreadable": [],
+    "file_inventory_complete": true,
+    "untraversed_paths": [
+      ".git"
+    ]
+  },
+  "diagnostics": [],
+  "source_assets": {
+    "git_lfs": []
+  },
+  "hypothesis": {
+    "python": {
+      "requires_python": "^3.10",
+      "version_hint": null,
+      "ci_versions": []
+    },
+    "manager_candidates": [
+      {
+        "name": "poetry",
+        "confidence": "medium",
+        "reason": "repository configuration"
+      },
+      {
+        "name": "pip",
+        "confidence": "fallback",
+        "reason": "universal Python fallback"
+      }
+    ],
+    "installable_project": true,
+    "requirements_files": [
+      "requirements.txt"
+    ],
+    "test": {
+      "runner": "pytest",
+      "roots": [
+        "tests"
+      ],
+      "runner_evidence": []
+    },
+    "principle": "Prefer repository-authored constraints first; use runtime failures to revise only the uncertain parts."
+  },
+  "requirement_graph": {
+    "schema_version": 1,
+    "nodes": [
+      {
+        "id": "interpreter:python",
+        "kind": "interpreter",
+        "value": "^3.10",
+        "source": "pyproject.toml:[tool.poetry.dependencies]",
+        "confidence": "explicit",
+        "required_by": [
+          "project"
+        ]
+      },
+      {
+        "id": "manager:poetry",
+        "kind": "package_manager",
+        "value": "poetry",
+        "source": "repository manifest/lock",
+        "confidence": "derived",
+        "required_by": [
+          "provisioning"
+        ]
+      }
+    ]
+  },
+  "source": {
+    "repository": "https://github.com/jxnl/n-levels-of-rag.git",
+    "requested_version": "2ce110",
+    "commit": "2ce1106b0163d11fcf7959187b42f0d3a67fbe05",
+    "commit_time_utc": "2024-04-04T15:40:49Z",
+    "warnings": [
+      "Shallow exact-ref checkout: unrecognized history-dependent version sources may need additional Git metadata."
+    ],
+    "submodules": {
+      "initialized": false,
+      "recursive": false,
+      "requested": false,
+      "source": "none"
+    },
+    "git_history": {
+      "complete": false,
+      "tags_complete": false,
+      "scm_required": false,
+      "version_source": {
+        "status": "static_or_undeclared",
+        "requires_git": false,
+        "requires_history": false,
+        "requires_tags": false,
+        "declared_scm": false,
+        "consumers": [],
+        "evidence": [],
+        "providers": [],
+        "diagnostics": []
+      },
+      "ci_requirements": {
+        "complete": false,
+        "tags": false,
+        "submodules": false,
+        "recursive_submodules": false,
+        "sources": []
+      },
+      "acquisition": {
+        "status": "not_needed",
+        "mandatory": false,
+        "commit": "2ce1106b0163d11fcf7959187b42f0d3a67fbe05",
+        "requested_complete": false,
+        "requested_tags": false
+      }
+    },
+    "host_architecture": "arm64",
+    "target_platform_source": "default_amd64",
+    "target_platform_detail": "No explicit target architecture requirement; default=linux/amd64; host architecture=arm64.",
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": null,
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    },
+    "ci_semantic_gaps": [],
+    "required_setup_gaps": [],
+    "recipe_resolution": {
+      "status": "default_discovery_pending",
+      "selected": {},
+      "scope_changes_during_repair": false,
+      "test_scope_coverage": {},
+      "test_scope_members": [],
+      "controller_resolutions": [],
+      "gap_classifications": [],
+      "remaining_gaps": []
+    },
+    "dependency_profile": {},
+    "dns_selection": {
+      "mode": "auto",
+      "source": "host_dns_configuration",
+      "hostnames": [
+        "pypi.org"
+      ],
+      "target_source": "package_index_control",
+      "selected": [
+        "202.120.80.2"
+      ],
+      "attempts": [
+        {
+          "server": "198.18.0.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-535b4f7e6a9c2061.invalid",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "198.18.0.19",
+                    "is_global": false,
+                    "synthetic_range": true
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "198.18.0.19",
+                        "is_global": false,
+                        "synthetic_range": true
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-535b4f7e6a9c2061.invalid",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "not_attempted",
+                "answers": []
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "not_attempted",
+                "answers": []
+              }
+            ],
+            "findings": [
+              "synthetic_address"
+            ],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "198.18.0.2"
+            ],
+            "duration_seconds": 0.006,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-02T15:33:51.288767083Z",
+              "FinishedAt": "2026-12-02T15:33:53.824776126Z"
+            },
+            "container_image_id": "sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-jxnl/logs/run.log",
+            "controller_command": "dns-auto-1-1"
+          }
+        },
+        {
+          "server": "202.120.80.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-41bcc2dfe4a379a8.invalid",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "151.101.128.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.64.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.192.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.0.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "151.101.128.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.64.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.192.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.0.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-41bcc2dfe4a379a8.invalid",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "2a04:4e42:200::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:600::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:400::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "2a04:4e42:200::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:600::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:400::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "findings": [],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "202.120.80.2"
+            ],
+            "duration_seconds": 0.031,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-02T15:33:54.055419834Z",
+              "FinishedAt": "2026-12-02T15:33:54.691929501Z"
+            },
+            "container_image_id": "sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-jxnl/logs/run.log",
+            "controller_command": "dns-auto-2-1"
+          },
+          "https_control": {
+            "status": "verified",
+            "hostname": "pypi.org",
+            "attempts": [
+              {
+                "http_status": 200
+              },
+              {
+                "http_status": 200
+              },
+              {
+                "http_status": 200
+              }
+            ],
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-02T15:33:54.924343335Z",
+              "FinishedAt": "2026-12-02T15:33:58.87706542Z"
+            },
+            "container_image_id": "sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-jxnl/logs/run.log",
+            "controller_command": "dns-https-2"
+          }
+        }
+      ],
+      "scope": "test_container_dns_preflight",
+      "retry_policy": {
+        "scope": "transient_queries_in_same_probe",
+        "query_attempts": 3,
+        "query_timeouts_seconds": [
+          0.75,
+          1.5,
+          3.0
+        ],
+        "total_seconds": 60
+      },
+      "causality": "DNS checks do not prove application connectivity or passing tests",
+      "candidates": [
+        "198.18.0.2",
+        "202.120.80.2",
+        "202.120.81.2"
+      ],
+      "probe_provenance": {
+        "runtime_id": "688ce91767b9427aad1331bee117cb54",
+        "version": "0.21.314",
+        "source": "execution/runtime_probe.py",
+        "sha256": "6565b70ef2b02978b8897b62ae0b6d85af39f7bd66ecd9680b4250762a2dc3ba",
+        "bytes": 1027365,
+        "origin": "package_import_snapshot"
+      },
+      "status": "verified"
+    },
+    "runtime_contract": {
+      "schema_version": 7,
+      "platform": "linux/amd64",
+      "github_api_auth": {
+        "enabled": true,
+        "host": "api.github.com",
+        "mechanism": "netrc"
+      },
+      "huggingface_auth": {
+        "enabled": true,
+        "host": "huggingface.co",
+        "mechanism": "hf_token_environment_and_tmpfs_file"
+      },
+      "policy": {
+        "test_network": "bridge",
+        "memory": "12g",
+        "cpus": 12.0,
+        "pids_limit": 2048,
+        "test_timeout": 3600,
+        "collection_timeout": 1200,
+        "test_dns": [
+          "202.120.80.2"
+        ],
+        "native_setup_timeout": 1200,
+        "inventory_environment_mib": 8,
+        "inventory_total_mib": 64
+      },
+      "test_timeout_policy": {
+        "version": 6,
+        "default_seconds": 300,
+        "scope_resolution": {
+          "operation": "library_enforced_not_a_test_total",
+          "test": "explicit_controller_cap_then_repository_contract_then_fallback",
+          "suite": "original_shared_hard_deadline_including_continuations",
+          "declared_operations_without_test_total": "defer_default_test_watchdog_to_suite",
+          "unresolved_declarations": "retain_fallback_and_report_gap"
+        },
+        "extended_seconds": 1000,
+        "initial_extensions_per_test": 1,
+        "evidence": [
+          "test_process_data_file_progress",
+          "test_thread_computation_progress",
+          "test_http_response_body_progress"
+        ],
+        "http_transfer": {
+          "evidence": "test_http_response_body_progress",
+          "renewal_seconds": 120,
+          "maximum_test_seconds": 3600,
+          "minimum_bytes_per_sample": 65536,
+          "requires_matching_owner_and_response": true,
+          "bounded_by_suite": true
+        },
+        "sample_interval_seconds": 5.0,
+        "recent_window_seconds": 15.0,
+        "minimum_bytes": 65536,
+        "computation_history_seconds": 60.0,
+        "computation_min_cpu_ratio": 0.1,
+        "computation_min_locations": 3,
+        "computation_max_samples": 32,
+        "computation_progress_retention_seconds": 15.0,
+        "maximum_extended_tests": 100,
+        "outer_deadlines_retained": true
+      },
+      "service_runtime_compatibility_policy": {
+        "schema_version": 1,
+        "enabled": true,
+        "max_retries_per_service": 1,
+        "deadline": "remaining_original_service_startup_budget",
+        "policies": [
+          {
+            "id": "erlang_jit_single_mapping_v1",
+            "runtime": "erlang",
+            "env": {
+              "ERL_AFLAGS": "+JMsingle true"
+            },
+            "reason": "Erlang native terminal driver failed under ARM64-to-AMD64 execution; try the upstream single-mapping JIT compatibility option once.",
+            "sources": [
+              "https://www.erlang.org/doc/apps/erts/erl_cmd.html",
+              "https://github.com/erlang/otp/issues/10355"
+            ],
+            "effect": "Use single-mapped RWX memory for service JIT code instead of dual W/X mappings. Container privileges, selected image/platform and test scope remain unchanged."
+          }
+        ]
+      },
+      "test": {
+        "python": "/opt/venv/bin/python",
+        "cwd": ".",
+        "roots": [
+          "tests"
+        ],
+        "imports": [],
+        "runner": "pytest",
+        "per_test_timeout": 300,
+        "env": {},
+        "services": []
+      }
+    },
+    "ci_recipe_evidence_sha256": "05b2670d389d15cfd6adef86b15c24ddbe1076ee52099d6fc64e921f10a9a3ef",
+    "source_symlinks": {
+      "policy": "preserve-no-follow-v1",
+      "count": 0,
+      "links": [],
+      "external_targets_read": false,
+      "blocking": false
+    },
+    "builder_runtime": {
+      "version": "0.21.314",
+      "runtime_id": "688ce91767b9427aad1331bee117cb54",
+      "process_id": 66397,
+      "source_sha256": "761d172b1dd96e8fe2a6732c9052f1277562d342a4d25c5e890086a3160fa4da",
+      "source_hash_scope": "package_import_snapshot",
+      "probe_sha256": "6565b70ef2b02978b8897b62ae0b6d85af39f7bd66ecd9680b4250762a2dc3ba",
+      "probe_hash_scope": "package_import_snapshot; delivered harness hashes are recorded separately",
+      "loaded_code_sha256": "297e177f6ddad589a97a66665812993eb2962e76cd110e5382c1555f7d1b80a0",
+      "loaded_source_state": "matches_startup_snapshot",
+      "module_execution_count": 348,
+      "disk_source_sha256": "8bb8aac7b32c5788e21302cdbf5191e02ab21d89a6ca93baf8bb2eb13576e9c4",
+      "disk_version": "0.21.314",
+      "disk_changed_since_startup": true,
+      "disk_changed_files": [
+        "analysis/ci.py",
+        "analysis/entry_contract.py",
+        "analysis/poe_intent.py",
+        "planning/dependency_profiles.py"
+      ],
+      "module_loading_policy": "immutable_package_snapshot",
+      "acceptance_policy": "three-layers-passing-v2",
+      "validation_hostname": "repo-env-validation"
+    },
+    "base_image": "python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+    "platform": "linux/amd64",
+    "dockerfile_format": 6,
+    "provisioning_policy": {
+      "user": "0:0",
+      "exploration_no_new_privileges": true,
+      "scope": "bootstrap_installation_and_constructed_image",
+      "owner": "controller"
+    },
+    "plan_sha256": "2a945cdb79342adbf3b334b661995df1978758748fdfdfcea02ea23c908b3c1b",
+    "dockerfile_sha256": "8098a4db57708483dad44d987d9b2f6da7591d7e4922e555476a678044269f3a",
+    "source_manifest_sha256": "c75572eca9732bee6b0de9d96dfaaeafff23e1f57becc41446df6e62a7bf8bff",
+    "harness_delivery": "controller_temporary_copy",
+    "runtime_contract_sha256": "924c8e368d53f6a9142f48d5338614d4a3a70b5efe202ee53f128ac4b68ab75b",
+    "github_api_auth_configured": true,
+    "approved_wheel_recipes": {},
+    "resolved_manifest_sha256": "e91ba8c3f93808549fc0bfec43b438b0fc81e907cd42019861d8873d3536b08c",
+    "frozen_input_sha256": {
+      "ci-recipe-evidence.json": "fadc37d7b7262b5813a70010af124abbd74dab556630e3c67d3eae29fc6edf42",
+      "project-constraints.txt": "42593a7b369d0200dac8edd79d1219e8850716c3957c2fa2420000eca7403eaa",
+      "wheels/poetry_core-2.5.0-py3-none-any.whl": "98ee465b66f7e14bb9fbe68fb5e00d0cff184f036993ec94610ae4b5612f3add"
+    },
+    "frozen_wheel_recipes": {
+      "83c3aad04ab02e98e08504feeffe4db63a54c88170fbc08c9751a2f778d70ceb": "mkdir -p /opt/env-agent-wheels",
+      "941a9a6e580396889b224c0791e9a1a05f28dc9e25361195f361f83e9faf7059": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'poetry-core>=1.0.0'"
+    },
+    "frozen_wheel_restores": {},
+    "frozen_local_archives": [],
+    "frozen_installation_scopes": [
+      {
+        "step": "bootstrap-pip",
+        "python": null,
+        "constrained": false,
+        "reason": "unsupported_installation"
+      },
+      {
+        "step": "bootstrap-poetry",
+        "python": null,
+        "constrained": false,
+        "reason": "unsupported_installation"
+      },
+      {
+        "step": "install-project",
+        "python": "/opt/venv/bin/python",
+        "constrained": false,
+        "reason": "later_installation_environment_not_proven"
+      },
+      {
+        "step": "repair-dependencies-2195428e7d2c",
+        "python": null,
+        "constrained": false,
+        "reason": "unsupported_installation"
+      },
+      {
+        "step": "controller-tool-keypath-poetry",
+        "python": null,
+        "constrained": false,
+        "reason": "unsupported_installation"
+      }
+    ],
+    "frozen_index_restorations": {
+      "restore-frozen-index-5b16736a308b2a8b": {
+        "step": {
+          "id": "restore-frozen-index-5b16736a308b2a8b",
+          "command": "/opt/tools/pip/bin/python -m pip --python /opt/tools/poetry/bin/python install --no-input --no-deps anyio===4.16.0 backports-tarfile===1.2.0 build===1.6.1 cachecontrol===0.14.4 certifi===2026.11.20 cffi===2.1.1 charset-normalizer===3.5.3 cleo===2.1.0 crashtest===0.4.1 cryptography===51.0.0 distlib===0.4.4 dulwich===0.22.8 fastjsonschema===2.22.3 filelock===3.32.7 findpython===0.6.3 h11===0.16.0 httpcore===1.0.9 httpx===0.29.0 idna===3.20 importlib-metadata===10.2.0 installer===0.7.0 jaraco-classes===3.4.0 jaraco-context===6.1.2 jaraco-functools===4.6.0 jeepney===0.9.0 keyring===25.7.0 lazy-importer===0.1.0 more-itertools===11.2.1 msgpack===1.2.4 packaging===26.4 pbs-installer===2025.12.17 pip===24.0 pkginfo===1.13.3 platformdirs===4.14.9 poetry===2.1.2 poetry-core===2.1.2 pycparser===3.12 pyproject-hooks===1.3.3 rapidfuzz===3.14.7 requests===2.34.2 requests-toolbelt===1.0.0 secretstorage===3.5.0 setuptools===79.0.1 shellingham===1.5.4 tomlkit===0.15.3 trove-classifiers===2026.9.21.13 typing-extensions===4.16.0 urllib3===2.8.0 virtualenv===20.39.1 zipp===4.1.2 zstandard===0.25.0 && /opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --no-deps aiohappyeyeballs===2.7.1 aiohttp===3.14.5 aiosignal===1.4.0 annotated-types===0.8.0 anyio===4.14.2 attrs===26.1.0 backoff===2.2.1 beautifulsoup4===4.12.3 cachetools===8.0.5 certifi===2024.2.2 chardet===5.2.0 charset-normalizer===3.3.2 click===8.1.7 dataclasses-json===0.6.4 dataclasses-json-speakeasy===0.5.11 decorator===5.3.2 deprecation===2.1.0 distro===1.9.0 docstring-parser===0.15 duckdb===0.10.0 emoji===2.10.1 filetype===1.2.0 frozenlist===1.8.0 h11===0.16.0 httpcore===1.0.9 httpx===0.29.0 idna===3.6 iniconfig===2.3.1 instructor===0.6.8 joblib===1.3.2 jsonpath-python===1.0.6 lancedb===0.14.0 langdetect===1.0.9 lxml===5.1.0 markdown-it-py===4.3.0 marshmallow===3.20.2 mdurl===0.1.2 multidict===7.2.1 mypy-extensions===1.0.0 nltk===3.8.1 numpy===1.26.4 openai===1.39.0 overrides===7.7.0 packaging===23.2 pandas===2.2.1 pip===24.0 pluggy===1.7.0 propcache===0.5.4 py===1.11.0 pyarrow===15.0.2 pydantic===2.9.2 pydantic-core===2.23.4 pygments===2.21.0 pylance===0.18.2 pytest===7.4.4 python-dateutil===2.8.2 python-frontmatter===1.3.0 python-iso639===2024.2.7 python-magic===0.4.27 pytz===2026.6 pyyaml===6.0.4 rapidfuzz===3.6.1 regex===2023.12.25 requests===2.31.0 retry===0.9.2 rich===13.9.4 scikit-learn===1.8.0 scipy===1.17.1 setuptools===79.0.1 six===1.16.0 sniffio===1.3.1 soupsieve===2.5 tabulate===0.9.0 tenacity===8.5.0 threadpoolctl===3.8.0 tqdm===4.66.2 typer===0.9.4 typing-extensions===4.9.0 typing-inspect===0.9.0 tzdata===2026.6 unstructured===0.12.6 unstructured-client===0.18.0 urllib3===1.26.18 wrapt===1.16.0 yarl===1.25.1 && /opt/tools/pip/bin/python -m pip --python /opt/tools/pip/bin/python install --no-input --no-deps pip===25.1.1 setuptools===79.0.1",
+          "cwd": ".",
+          "env": {
+            "PIP_REQUIREMENT": "",
+            "PIP_EDITABLE": "",
+            "PIP_CONSTRAINT": ""
+          }
+        },
+        "sha256": "d3caacd129ca83c03807d2328f3762db573ce2ad728083da6076eeea1f3e6e35"
+      }
+    },
+    "frozen_index_coverage": [
+      {
+        "python": "/opt/tools/poetry/bin/python",
+        "restored": true,
+        "excluded_non_index_packages": [],
+        "packages": 51,
+        "policy": "exact_versions_no_dependency_solve",
+        "step": "restore-frozen-index-5b16736a308b2a8b"
+      },
+      {
+        "python": "/opt/venv/bin/python",
+        "restored": true,
+        "excluded_non_index_packages": [],
+        "packages": 85,
+        "policy": "exact_versions_no_dependency_solve",
+        "step": "restore-frozen-index-5b16736a308b2a8b"
+      },
+      {
+        "python": "/opt/tools/pip/bin/python",
+        "restored": true,
+        "excluded_non_index_packages": [],
+        "packages": 2,
+        "policy": "exact_versions_no_dependency_solve",
+        "step": "restore-frozen-index-5b16736a308b2a8b"
+      }
+    ],
+    "dependency_guarantee": "scoped_constraints_final_index_restoration_and_hashed_build_wheels_with_full_inventory_comparison",
+    "test_baseline_sha256": "5151bd6e828174b712f9a364e3ff618c58030262f920e254328261aeabb04890"
+  },
+  "tool_versions": {},
+  "controller": {
+    "requested_python": null,
+    "requested_platform": null,
+    "host_architecture": "arm64",
+    "builder_mode": "temporary_container_checkpointed",
+    "test_network": "bridge",
+    "dependency_profile": "auto",
+    "vcs_prerequisites": {
+      "requirements": [],
+      "deferred": [
+        {
+          "step_id": "repair-dependencies-2195428e7d2c",
+          "source": "repair-dependencies-2195428e7d2c",
+          "reason": "unknown installer option: --report"
+        }
+      ]
+    },
+    "repository_services_enabled": true,
+    "managed_debian_transport": true,
+    "native_build_prerequisites": {
+      "policy": "source-capable-installation-v1",
+      "baseline": [
+        "build-essential",
+        "patch",
+        "pkg-config"
+      ],
+      "packages": [
+        "build-essential",
+        "patch",
+        "pkg-config"
+      ],
+      "consumers": [
+        {
+          "step": "bootstrap-pip",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "bootstrap-poetry",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "install-project",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "prepare-build-wheels",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "repair-dependencies-2195428e7d2c",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        }
+      ],
+      "build_commands": [],
+      "scope": "System build capabilities for direct and transitive source builds; not repository dependency declarations or proof of build success."
+    },
+    "target_platform": "linux/amd64",
+    "target_platform_source": "default_amd64",
+    "target_platform_detail": "No explicit target architecture requirement; default=linux/amd64; host architecture=arm64.",
+    "runtime_capabilities": {
+      "plan_field": "test.runtime_capabilities",
+      "repair_field": "test_updates.runtime_capabilities",
+      "allowed": [
+        "SETUID",
+        "SETGID"
+      ],
+      "default": [],
+      "scope": "Explicit opt-in for container-local uid/gid transitions required by real installed programs, for example sudo. Supply repository or runtime evidence and retain the original commands. These capabilities do not install sudo or configure a supervisor.",
+      "policy": "The controller retains cap-drop ALL, no-new-privileges, private PID namespaces, existing network policy and no host mounts; adds only the listed capabilities to fresh project validation containers. No privileged mode or other capabilities are supported.",
+      "verification": "Configuration is a hypothesis. The original commands and tests must execute successfully in Builder and fresh Evaluator; no stubs or synthetic success."
+    },
+    "process_session": {
+      "supported": {
+        "login_identity": "current_user"
+      },
+      "plan_field": "test.process_session",
+      "repair_field": "test_updates.process_session",
+      "scope": "Initialize the real Linux process login identity before unchanged tests; available to Builder and clean Evaluator. Does not replace Python APIs or stdin.",
+      "verification": "Runtime reports the observed loginuid/getlogin result; configuration alone is not success."
+    },
+    "service_requirements": {
+      "status": "unknown",
+      "configured_services": [],
+      "observations": [],
+      "runtime_verified": false,
+      "instruction": "No detected/configured services does not mean no service requirements. Inspect the selected tests and fixture lifecycle. Propose missing service support when evidence warrants it, or explain how the existing test setup provides it. Unknown alone does not block execution; validate any proposal with the original tests."
+    },
+    "runtime_repair_enabled": true
+  },
+  "artifact_source_hints": [],
+  "artifact_source_cache": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/.artifact-sources",
+  "artifact_run_history": "/Users/bin/Desktop/auto-env-agent-evaluate/runs"
+}
