@@ -1,0 +1,1919 @@
+{
+  "schema_version": 1,
+  "files": {
+    "setup.py": "from setuptools import setup, find_packages\n\n# Read requirements.txt and use it for the install_requires parameter\nwith open(\"./requirements.txt\") as f:\n    required = f.read().splitlines()\n\nsetup(\n    name=\"fast-fit\",\n    version=\"1.2.1\",\n    description=\"Fast and effective approach for few shot with many classes\",\n    long_description=open(\"README.md\").read(),\n    long_description_content_type=\"text/markdown\",\n    url=\"https://github.com/IBM/fastfit\",\n    author=\"Elron Bandel & Asaf Yehudai\",\n    author_email=\"elron.bandel@ibm.com\",\n    license=\"Apache 2.0\",\n    classifiers=[\n        \"Development Status :: 4 - Beta\",\n        \"Intended Audience :: Developers\",\n        \"Topic :: Text Processing\",\n        \"Topic :: Scientific/Engineering :: Artificial Intelligence\",\n        \"License :: OSI Approved :: Apache Software License\",\n        \"Programming Language :: Python :: 3\",\n        \"Programming Language :: Python :: 3.7\",\n        \"Programming Language :: Python :: 3.8\",\n        \"Programming Language :: Python :: 3.9\",\n    ],\n    keywords=\"text classification machine learning NLP\",\n    packages=find_packages(\n        exclude=[\n            \"contrib\",\n            \"docs\",\n            \"tests*\",\n            \"exp*\",\n            \"figures\",\n            \"logs\",\n            \"scripts\",\n            \"tmp\",\n        ]\n    ),\n    install_requires=required,\n    extras_require={\n        \"dev\": [\"check-manifest\", \"pytest\"],\n        \"test\": [\"coverage\"],\n    },\n    entry_points={\n        \"console_scripts\": [\n            \"train_fastfit=fastfit.train:main\",\n        ],\n    },\n    project_urls={\n        \"Source\": \"https://github.com/IBM/fastfit/\",\n    },\n)\n",
+    "requirements.txt": "torch\ntransformers[torch]\nscikit-learn\ndatasets\nevaluate",
+    ".github/workflows/library_tests.yml": "name: Test Library Code\n\non:\n  push:\n    branches: [ main ]\n  pull_request:\n    branches: [ main ]\n\njobs:\n  run-full-tests-suit:\n\n    runs-on: ubuntu-latest\n    env:\n      OS: ubuntu-latest\n\n    steps:\n    - uses: actions/checkout@v4\n\n    - uses: actions/setup-python@v5\n      with:\n        python-version: '3.8'\n        cache: 'pip' # caching pip dependencies\n    - run: pip install -r requirements.txt\n    - run: pip install -e .\n    - run: pip install coverage[toml]\n\n    - name: Run Tests\n      run:  coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"\n\n    - name: Upload Coverage to Codecov\n      uses: codecov/codecov-action@v2",
+    ".github/workflows/release.yml": "name: Upload Python Package to PyPI when a Release is Created\n\non:\n  release:\n    types: [created]\n\njobs:\n  pypi-publish:\n    name: Publish release to PyPI\n    runs-on: ubuntu-latest\n    environment:\n      name: release\n      url: https://pypi.org/p/fast-fit\n    permissions:\n      id-token: write\n    steps:\n      - uses: actions/checkout@v4\n      - name: Set up Python\n        uses: actions/setup-python@v4\n        with:\n          python-version: \"3.x\"\n      - name: Install dependencies\n        run: |\n          python -m pip install --upgrade pip\n          pip install setuptools wheel\n      - name: Build package\n        run: |\n          python setup.py sdist bdist_wheel  # Could also be python -m build\n      - name: Publish package distributions to PyPI\n        uses: pypa/gh-action-pypi-publish@release/v1",
+    "README.md": "![fastfit_banner_white](https://github.com/IBM/fastfit/assets/23455264/a4de0a5e-b43a-462b-b1f2-9509ec873e76)\n\nFastFit, a method, and a Python package design to provide fast and accurate few-shot classification, especially for scenarios with many semantically similar classes. FastFit utilizes a novel approach integrating batch contrastive learning and token-level similarity score.  Compared to existing few-shot learning packages, such as SetFit, Transformers, or few-shot prompting of large language models via API calls, FastFit significantly improves multi-class classification performance in speed and accuracy across FewMany, our newly curated English benchmark, and Multilingual datasets. FastFit demonstrates a 3-20x improvement in training speed, completing training in just a few seconds.\n\n## Running the Training Script\n\nOur package provides a convenient command-line tool `train_fastfit` to train text classification models. This tool comes with a variety of configurable parameters to customize your training process.\n\n### Prerequisites\n\nBefore running the training script, ensure you have Python installed along with our package and its dependencies. If you haven't already installed our package, you can do so using pip:\n\n```bash\npip install fast-fit\n```\n\n### Usage\n\nTo run the training script with custom configurations, use the `train_fastfit` command followed by the necessary arguments similar to huggingface training args with few additions relevant for fast-fit.\n\n### Example Command\n\nHere's an example of how to use the `run_train` command with specific settings:\n\n```bash\ntrain_fastfit \\\n    --model_name_or_path \"sentence-transformers/paraphrase-mpnet-base-v2\" \\\n    --train_file $TRAIN_FILE \\\n    --validation_file $VALIDATION_FILE \\\n    --output_dir ./tmp/try \\\n    --overwrite_output_dir \\\n    --report_to none \\\n    --label_column_name label\\\n    --text_column_name text \\\n    --num_train_epochs 40 \\\n    --dataloader_drop_last true \\\n    --per_device_train_batch_size 32 \\\n    --per_device_eval_batch_size 64 \\\n    --evaluation_strategy steps \\\n    --max_text_length 128 \\\n    --logging_steps 100 \\\n    --dataloader_drop_last=False \\\n    --num_repeats 4 \\\n    --save_strategy no \\\n    --optim adafactor \\\n    --clf_loss_factor 0.1 \\\n    --do_train \\\n    --fp16 \\\n    --projection_dim 128\n```\n\n### Output\n\nUpon execution, `train_fastfit` will start the training process based on your parameters and output the results, including logs and model checkpoints, to the designated directory.\n\n## Training with python\nYou can simply run it with your python\n\n```python\nfrom datasets import load_dataset\nfrom fastfit import FastFitTrainer, sample_dataset\n\n# Load a dataset from the Hugging Face Hub\ndataset = load_dataset(\"FastFit/banking_77\")\ndataset[\"validation\"] = dataset[\"test\"]\n\n# Down sample the train data for 5-shot training\ndataset[\"train\"] = sample_dataset(dataset[\"train\"], label_column=\"label\", num_samples_per_label=5)\n\ntrainer = FastFitTrainer(\n    model_name_or_path=\"sentence-transformers/paraphrase-mpnet-base-v2\",\n    label_column_name=\"label\",\n    text_column_name=\"text\",\n    num_train_epochs=40,\n    per_device_train_batch_size=32,\n    per_device_eval_batch_size=64,\n    max_text_length=128,\n    dataloader_drop_last=False,\n    num_repeats=4,\n    optim=\"adafactor\",\n    clf_loss_factor=0.1,\n    fp16=True,\n    dataset=dataset,\n)\n\nmodel = trainer.train()\nresults = trainer.evaluate()\n\nprint(\"Accuracy: {:.1f}\".format(results[\"eval_accuracy\"] * 100))\n```\n\nThen the model can be saved:\n```python\nmodel.save_pretrained(\"fast-fit\")\n```\nThen you can use the model for inference\n```python\nfrom fastfit import FastFit\nfrom transformers import AutoTokenizer, pipeline\n\nmodel = FastFit.from_pretrained(\"fast-fit\")\ntokenizer = AutoTokenizer.from_pretrained(\"sentence-transformers/paraphrase-mpnet-base-v2\")\nclassifier = pipeline(\"text-classification\", model=model, tokenizer=tokenizer)\n\nprint(classifier(\"I love this package!\"))\n```\n\n## All avialble parameters:\n**Optional Arguments:**\n\n- `-h, --help`: Show this help message and exit.\n- `--num_repeats NUM_REPEATS`: The number of times to repeat the queries and docs in every batch. (default: 1)\n- `--proj_dim PROJ_DIM`: The dimension of the projection layer. (default: 128)\n- `--clf_loss_factor CLF_LOSS_FACTOR`: The factor to scale the classification loss. (default: 0.1)\n- `--pretrain_mode [PRETRAIN_MODE]`: Whether to do pre-training. (default: False)\n- `--inference_type INFERENCE_TYPE`: The inference type to be used. (default: sim)\n- `--rep_tokens REP_TOKENS`: The tokens to use for representation when calculating the similarity in training and inference. (default: all)\n- `--length_norm [LENGTH_NORM]`: Whether to normalize by length while considering pad (default: False)\n- `--mlm_factor MLM_FACTOR`: The factor to scale the MLM loss. (default: 0.0)\n- `--mask_prob MASK_PROB`: The probability of masking a token. (default: 0.0)\n- `--model_name_or_path MODEL_NAME_OR_PATH`: Path to pretrained model or model identifier from huggingface.co/models (default: None)\n- `--config_name CONFIG_NAME`: Pretrained config name or path if not the same as model_name (default: None)\n- `--tokenizer_name TOKENIZER_NAME`: Pretrained tokenizer name or path if not the same as model_name (default: None)\n- `--cache_dir CACHE_DIR`: Where do you want to store the pretrained models downloaded from huggingface.co (default: None)\n- `--use_fast_tokenizer [USE_FAST_TOKENIZER]`: Whether to use one of the fast tokenizer (backed by the tokenizers library) or not. (default: True)\n- `--no_use_fast_tokenizer`: Whether to use one of the fast tokenizer (backed by the tokenizers library) or not. (default: False)\n- `--model_revision MODEL_REVISION`: The specific model version to use (can be a branch name, tag name, or commit id). (default: main)\n- `--use_auth_token [USE_AUTH_TOKEN]`: Will use the token generated when running `transformers-cli login` (necessary to use this script with private models). (default: False)\n- `--ignore_mismatched_sizes [IGNORE_MISMATCHED_SIZES]`: Will enable to load a pretrained model whose head dimensions are different. (default: False)\n- `--load_from_FastFit [LOAD_FROM_FASTFIT]`: Will load the model from the trained model directory. (default: False)\n- `--task_name TASK_NAME`: The name of the task to train on: custom (default: None)\n- `--metric_name METRIC_NAME`: The name of the task to train on: custom (default: accuracy)\n- `--dataset_name DATASET_NAME`: The name of the dataset to use (via the datasets library). (default: None)\n- `--dataset_config_name DATASET_CONFIG_NAME`: The configuration name of the dataset to use (via the datasets library). (default: None)\n- `--max_seq_length MAX_SEQ_LENGTH`: The maximum total input sequence length after tokenization. Sequences longer than this will be truncated, sequences shorter will be padded. (default: 128)\n- `--overwrite_cache [OVERWRITE_CACHE]`: Overwrite the cached preprocessed datasets or not. (default: False)\n- `--pad_to_max_length [PAD_TO_MAX_LENGTH]`: Whether to pad all samples to `max_seq_length`. If False, will pad the samples dynamically when batching to the maximum length in the batch. (default: True)\n- `--no_pad_to_max_length`: Whether to pad all samples to `max_seq_length`. If False, will pad the samples dynamically when batching to the maximum length in the batch. (default: False)\n- `--max_train_samples MAX_TRAIN_SAMPLES`: For debugging purposes or quicker training, truncate the number of training examples to this value if set. (default: None)\n- `--max_eval_samples MAX_EVAL_SAMPLES`: For debugging purposes or quicker training, truncate the number of evaluation examples to this value if set. (default: None)\n- `--max_predict_samples MAX_PREDICT_SAMPLES`: For debugging purposes or quicker training, truncate the number of prediction examples to this value if set. (default: None)\n- `--train_file TRAIN_FILE`: A csv or a json file containing the training data. (default: None)\n- `--validation_file VALIDATION_FILE`: A csv or a json file containing the validation data. (default: None)\n- `--test_file TEST_FILE`: A csv or a json file containing the test data. (default: None)\n- `--custom_goal_acc CUSTOM_GOAL_ACC`: If set, save the model every this number of steps. (default: None)\n- `--text_column_name TEXT_COLUMN_NAME`: The name of the column in the datasets containing the full texts (for summarization). (default: None)\n- `--label_column_name LABEL_COLUMN_NAME`: The name of the column in the datasets containing the labels. (default: None)\n- `--max_text_length MAX_TEXT_LENGTH`: The maximum total input sequence length after tokenization for text. (default: 32)\n- `--max_label_length MAX_LABEL_LENGTH`: The maximum total input sequence length after tokenization for label. (default: 32)\n- `--pre_train [PRE_TRAIN]`: The path to the pretrained model. (default: False)\n- `--added_tokens_per_label ADDED_TOKENS_PER_LABEL`: The number of added tokens to add to every class. (default: None)\n- `--added_tokens_mask_factor ADDED_TOKENS_MASK_FACTOR`: How much of the added tokens should be consisted of mask tokens embedding. (default: 0.0)\n- `--added_tokens_tfidf_factor ADDED_TOKENS_TFIDF_FACTOR`: How much of the added tokens should be consisted of tfidf tokens embedding. (default: 0.0)\n- `--pad_query_with_mask [PAD_QUERY_WITH_MASK]`: Whether to pad the query with the mask token. (default: False)\n- `--pad_doc_with_mask [PAD_DOC_WITH_MASK]`: Whether to pad the docs with the mask token. (default: False)\n- `--doc_mapper DOC_MAPPER`: The source for mapping docs to augmented docs (default: None)\n- `--doc_mapper_type DOC_MAPPER_TYPE`: The type of doc mapper (default: file)\n- `--output_dir OUTPUT_DIR`: The output directory where the model predictions and checkpoints will be written. (default: None)\n- `--overwrite_output_dir [OVERWRITE_OUTPUT_DIR]`: Overwrite the content of the output directory. Use this to continue training if output_dir points to a checkpoint directory. (default: False)\n- `--do_train [DO_TRAIN]`: Whether to run training. (default: False)\n- `--do_eval [DO_EVAL]`: Whether to run eval on the dev set. (default: False)\n- `--do_predict [DO_PREDICT]`: Whether to run predictions on the test set. (default: False)\n- `--evaluation_strategy {no,steps,epoch}`: The evaluation strategy to use. (default: no)\n- `--prediction_loss_only [PREDICTION_LOSS_ONLY]`: When performing evaluation and predictions, only returns the loss. (default: False)\n- `--per_device_train_batch_size PER_DEVICE_TRAIN_BATCH_SIZE`: Batch size per GPU/TPU core/CPU for training. (default: 8)\n- `--per_device_eval_batch_size PER_DEVICE_EVAL_BATCH_SIZE`: Batch size per GPU/TPU core/CPU for evaluation. (default: 8)\n- `--per_gpu_train_batch_size PER_GPU_TRAIN_BATCH_SIZE`: Deprecated, the use of `--per_device_train_batch_size` is preferred. Batch size per GPU/TPU core/CPU for training. (default: None)\n- `--per_gpu_eval_batch_size PER_GPU_EVAL_BATCH_SIZE`: Deprecated, the use of `--per_device_eval_batch_size` is preferred. Batch size per GPU/TPU core/CPU for evaluation. (default: None)\n- `--gradient_accumulation_steps GRADIENT_ACCUMULATION_STEPS`: Number of updates steps to accumulate before performing a backward/update pass. (default: 1)\n- `--eval_accumulation_steps EVAL_ACCUMULATION_STEPS`: Number of predictions steps to accumulate before moving the tensors to the CPU. (default: None)\n- `--eval_delay EVAL_DELAY`: Number of epochs or steps to wait for before the first evaluation can be performed, depending on the evaluation_strategy. (default: 0)\n- `--learning_rate LEARNING_RATE`: The initial learning rate for AdamW. (default: 5e-05)\n- `--weight_decay WEIGHT_DECAY`: Weight decay for AdamW if we apply some. (default: 0.0)\n- `--adam_beta1 ADAM_BETA1`: Beta1 for AdamW optimizer (default: 0.9)\n- `--adam_beta2 ADAM_BETA2`: Beta2 for AdamW optimizer (default: 0.999)\n- `--adam_epsilon ADAM_EPSILON`: Epsilon for AdamW optimizer. (default: 1e-08)\n- `--max_grad_norm MAX_GRAD_NORM`: Max gradient norm. (default: 1.0)\n- `--num_train_epochs NUM_TRAIN_EPOCHS`: Total number of training epochs to perform. (default: 3.0)\n- `--max_steps MAX_STEPS`: If > 0: set the total number of training steps to perform. Override num_train_epochs. (default: -1)\n- `--lr_scheduler_type {linear,cosine,cosine_with_restarts,polynomial,constant,constant_with_warmup}`: The scheduler type to use. (default: linear)\n- `--warmup_ratio WARMUP_RATIO`: Linear warmup over warmup_ratio fraction of total steps. (default: 0.0)\n- `--warmup_steps WARMUP_STEPS`: Linear warmup over warmup_steps. (default: 0)\n- `--log_level {debug,info,warning,error,critical,passive}`: Logger log level to use on the main node. Possible choices are the log levels as strings: 'debug', 'info', 'warning', 'error', and 'critical', plus a 'passive' level which doesn't set anything and lets the application set the level. Defaults to 'passive'. (default: passive)\n- `--log_level_replica {debug,info,warning,error,critical,passive}`: Logger log level to use on replica nodes. Same choices and defaults as `log_level` (default: passive)\n- `--log_on_each_node [LOG_ON_EACH_NODE]`: When doing a multinode distributed training, whether to log once per node or just once on the main node. (default: True)\n- `--no_log_on_each_node`: When doing a multinode distributed training, whether to log once per node or just once on the main node. (default: False)\n- `--logging_dir LOGGING_DIR`: Tensorboard log dir. (default: None)\n- `--logging_strategy {no,steps,epoch}`: The logging strategy to use. (default: steps)\n- `--logging_first_step [LOGGING_FIRST_STEP]`: Log the first global_step (default: False)\n- `--logging_steps LOGGING_STEPS`: Log every X updates steps. (default: 500)\n- `--logging_nan_inf_filter [LOGGING_NAN_INF_FILTER]`: Filter nan and inf losses for logging. (default: True)\n- `--no_logging_nan_inf_filter`: Filter nan and inf losses for logging. (default: False)\n- `--save_strategy {no,steps,epoch}`: The checkpoint save strategy to use. (default: steps)\n- `--save_steps SAVE_STEPS`: Save checkpoint every X updates steps. (default: 500)\n\n",
+    "tests/test_full_train.py": "import unittest\nfrom datasets import load_dataset\nfrom fastfit import FastFitTrainer, sample_dataset\n\nclass TestFullTrain(unittest.TestCase):\n\n    def setUp(self):\n        # Load the dataset\n        self.dataset = load_dataset(\"FastFit/claim_stance_55\")\n        self.dataset[\"validation\"] = self.dataset[\"test\"]\n\n        # Down sample the train data for 5-shot training\n        self.dataset[\"train\"] = sample_dataset(\n            self.dataset[\"train\"], label_column=\"label\", num_samples_per_label=5\n        )\n\n        # Setup the trainer\n        self.trainer = FastFitTrainer(\n            model_name_or_path=\"sentence-transformers/paraphrase-mpnet-base-v2\",\n            label_column_name=\"label\",\n            text_column_name=\"text\",\n            num_train_epochs=40,\n            max_steps=10,\n            per_device_train_batch_size=32,\n            per_device_eval_batch_size=64,\n            max_text_length=32,\n            dataloader_drop_last=False,\n            num_repeats=4,\n            optim=\"adafactor\",\n            clf_loss_factor=0.1,\n            dataset=self.dataset,\n        )\n\n    def test_full_train(self):\n        # Train the model\n        model = self.trainer.train()\n\n        # Evaluate the model\n        results = self.trainer.evaluate()\n\n        # Check if eval_accuracy is between 82% and 84%\n        accuracy = results['eval_accuracy']\n        self.assertTrue(0.82 <= accuracy <= 0.84,\n                        f\"The evaluation accuracy {accuracy*100:.2f}% is not within the expected range of 82% to 84%.\")\n\nif __name__ == \"__main__\":\n    unittest.main()\n",
+    "tests/test_inference_pipeline.py": "import unittest\nfrom datasets import load_dataset\nfrom fastfit import FastFitTrainer, FastFit, sample_dataset\nfrom transformers import AutoTokenizer, pipeline\n\nclass TestInferencePipeline(unittest.TestCase):\n\n    def setUp(self):\n        # Load the dataset\n        self.dataset = load_dataset(\"FastFit/claim_stance_55\")\n        self.dataset[\"validation\"] = self.dataset[\"test\"]\n\n        # Down sample the train data for 5-shot training\n        self.dataset[\"train\"] = sample_dataset(\n            self.dataset[\"train\"], label_column=\"label\", num_samples_per_label=5\n        )\n\n        self.model_name = \"sentence-transformers/paraphrase-mpnet-base-v2\"\n\n        model = FastFitTrainer(\n            model_name_or_path=self.model_name,\n            label_column_name=\"label\",\n            text_column_name=\"text\",\n            num_train_epochs=40,\n            max_steps=1,\n            per_device_train_batch_size=32,\n            per_device_eval_batch_size=64,\n            max_text_length=32,\n            dataloader_drop_last=False,\n            num_repeats=4,\n            optim=\"adafactor\",\n            clf_loss_factor=0.1,\n            dataset=self.dataset,\n        ).export_model()\n        tokenizer = AutoTokenizer.from_pretrained(self.model_name)\n        self.classifier = pipeline(\"text-classification\", model=model, tokenizer=tokenizer)\n\n    def test_inference_pipeline_simple(self):\n        result = self.classifier(self.dataset[\"validation\"][\"text\"][0])[0]\n        self.assertEqual(result[\"label\"], 'year round schooling')\n\n    def test_inference_pipeline_with_top_k(self):\n        results = self.classifier(self.dataset[\"validation\"][\"text\"][0], top_k=3)\n        labels = [result[\"label\"] for result in results]\n        targets = ['year round schooling', 'physical education', 'raising the school leaving age to 18']\n        self.assertEqual(labels, targets)\n\n    def test_inference_pipeline_with_batch(self):\n        print(self.classifier(self.dataset[\"validation\"][\"text\"], batch_size=64))"
+  },
+  "file_inventory": [
+    ".gitignore",
+    "LICENSE",
+    "README.md",
+    "requirements.txt",
+    "setup.py",
+    ".github/workflows/library_tests.yml",
+    ".github/workflows/release.yml",
+    "fastfit/__init__.py",
+    "fastfit/modeling.py",
+    "fastfit/train.py",
+    "fastfit/utils.py",
+    "tests/test_full_train.py",
+    "tests/test_inference_pipeline.py"
+  ],
+  "manifests": {
+    "pyproject.toml": false,
+    "setup.py": true,
+    "setup.cfg": false,
+    "uv.lock": false,
+    "poetry.lock": false,
+    "pdm.lock": false,
+    "Pipfile": false,
+    "Pipfile.lock": false,
+    "hatch.toml": false,
+    "environment.yml": false,
+    "environment.yaml": false,
+    "conda-lock.yml": false,
+    "conda-lock.yaml": false,
+    "pylock.toml": false,
+    "pixi.toml": false,
+    "pixi.lock": false
+  },
+  "pixi_locks": {},
+  "dependency_profiles": {
+    "torch_lock": false
+  },
+  "dependency_inputs": {
+    "files": {
+      "requirements.txt": "torch\ntransformers[torch]\nscikit-learn\ndatasets\nevaluate",
+      "setup.py": "from setuptools import setup, find_packages\n\n# Read requirements.txt and use it for the install_requires parameter\nwith open(\"./requirements.txt\") as f:\n    required = f.read().splitlines()\n\nsetup(\n    name=\"fast-fit\",\n    version=\"1.2.1\",\n    description=\"Fast and effective approach for few shot with many classes\",\n    long_description=open(\"README.md\").read(),\n    long_description_content_type=\"text/markdown\",\n    url=\"https://github.com/IBM/fastfit\",\n    author=\"Elron Bandel & Asaf Yehudai\",\n    author_email=\"elron.bandel@ibm.com\",\n    license=\"Apache 2.0\",\n    classifiers=[\n        \"Development Status :: 4 - Beta\",\n        \"Intended Audience :: Developers\",\n        \"Topic :: Text Processing\",\n        \"Topic :: Scientific/Engineering :: Artificial Intelligence\",\n        \"License :: OSI Approved :: Apache Software License\",\n        \"Programming Language :: Python :: 3\",\n        \"Programming Language :: Python :: 3.7\",\n        \"Programming Language :: Python :: 3.8\",\n        \"Programming Language :: Python :: 3.9\",\n    ],\n    keywords=\"text classification machine learning NLP\",\n    packages=find_packages(\n        exclude=[\n            \"contrib\",\n            \"docs\",\n            \"tests*\",\n            \"exp*\",\n            \"figures\",\n            \"logs\",\n            \"scripts\",\n            \"tmp\",\n        ]\n    ),\n    install_requires=required,\n    extras_require={\n        \"dev\": [\"check-manifest\", \"pytest\"],\n        \"test\": [\"coverage\"],\n    },\n    entry_points={\n        \"console_scripts\": [\n            \"train_fastfit=fastfit.train:main\",\n        ],\n    },\n    project_urls={\n        \"Source\": \"https://github.com/IBM/fastfit/\",\n    },\n)\n"
+    },
+    "unavailable": []
+  },
+  "project": {
+    "name": "fast-fit",
+    "build_backend": null,
+    "has_build_system": false,
+    "build_requires": [],
+    "native_build_files": {},
+    "native_build_evidence": [],
+    "packaging_test_evidence": [],
+    "native_build_requirements": [],
+    "build_commands": {
+      "requirements": [],
+      "files": {
+        "setup.py": "from setuptools import setup, find_packages\n\n# Read requirements.txt and use it for the install_requires parameter\nwith open(\"./requirements.txt\") as f:\n    required = f.read().splitlines()\n\nsetup(\n    name=\"fast-fit\",\n    version=\"1.2.1\",\n    description=\"Fast and effective approach for few shot with many classes\",\n    long_description=open(\"README.md\").read(),\n    long_description_content_type=\"text/markdown\",\n    url=\"https://github.com/IBM/fastfit\",\n    author=\"Elron Bandel & Asaf Yehudai\",\n    author_email=\"elron.bandel@ibm.com\",\n    license=\"Apache 2.0\",\n    classifiers=[\n        \"Development Status :: 4 - Beta\",\n        \"Intended Audience :: Developers\",\n        \"Topic :: Text Processing\",\n        \"Topic :: Scientific/Engineering :: Artificial Intelligence\",\n        \"License :: OSI Approved :: Apache Software License\",\n        \"Programming Language :: Python :: 3\",\n        \"Programming Language :: Python :: 3.7\",\n        \"Programming Language :: Python :: 3.8\",\n        \"Programming Language :: Python :: 3.9\",\n    ],\n    keywords=\"text classification machine learning NLP\",\n    packages=find_packages(\n        exclude=[\n            \"contrib\",\n            \"docs\",\n            \"tests*\",\n            \"exp*\",\n            \"figures\",\n            \"logs\",\n            \"scripts\",\n            \"tmp\",\n        ]\n    ),\n    install_requires=required,\n    extras_require={\n        \"dev\": [\"check-manifest\", \"pytest\"],\n        \"test\": [\"coverage\"],\n    },\n    entry_points={\n        \"console_scripts\": [\n            \"train_fastfit=fastfit.train:main\",\n        ],\n    },\n    project_urls={\n        \"Source\": \"https://github.com/IBM/fastfit/\",\n    },\n)\n"
+      },
+      "gaps": []
+    },
+    "dynamic_version": false,
+    "scm_version": false,
+    "version_source": {
+      "status": "static_or_undeclared",
+      "requires_git": false,
+      "requires_history": false,
+      "requires_tags": false,
+      "declared_scm": false,
+      "consumers": [
+        {
+          "file": "setup.py",
+          "line": 9,
+          "kind": "setup.version",
+          "literal": true
+        }
+      ],
+      "evidence": [],
+      "providers": [],
+      "diagnostics": []
+    },
+    "installable": true,
+    "optional_dependencies": [
+      "dev",
+      "test"
+    ],
+    "dependency_groups": [],
+    "dependency_group_requirements": {},
+    "tool_dev_dependencies": {},
+    "poetry_groups": [],
+    "pdm_dev_groups": [],
+    "hatch_envs": {},
+    "requirements_files": [
+      "requirements.txt"
+    ],
+    "uv_workspace": false,
+    "dependencies": []
+  },
+  "python": {
+    "requires_python": null,
+    "requires_python_source": null,
+    "version_hint": null,
+    "ci_versions": [
+      "3.8"
+    ],
+    "recipe_constraints": [],
+    "selected_version": "3.8"
+  },
+  "managers": {
+    "uv": false,
+    "poetry": false,
+    "pdm": false,
+    "pipenv": false,
+    "hatch": false,
+    "pixi": false,
+    "conda": false,
+    "pip": true
+  },
+  "tests": {
+    "ci_reporting_environment": {
+      "complete": true,
+      "scan_complete": true,
+      "inventory_complete": true,
+      "incomplete_files": [],
+      "streamed_data_files": [],
+      "python_invocation_files": [
+        "setup.py"
+      ],
+      "budgets": {
+        "source_bytes": 93149,
+        "source_limit_bytes": 16000000,
+        "source_file_limit_bytes": 1000000,
+        "resource_bytes": 0,
+        "resource_limit_bytes": 64000000,
+        "classification_bytes": 1592
+      },
+      "parse_diagnostics": [],
+      "dynamic_environment_files": [],
+      "references": {
+        "COVERALLS_REPO_TOKEN": [],
+        "GITHUB_TOKEN": []
+      },
+      "python_imports": [
+        {
+          "file": "setup.py",
+          "line": 1,
+          "module": "setuptools",
+          "names": [
+            "setup",
+            "find_packages"
+          ]
+        },
+        {
+          "file": "fastfit/modeling.py",
+          "line": 1,
+          "module": "copy",
+          "names": []
+        },
+        {
+          "file": "fastfit/modeling.py",
+          "line": 3,
+          "module": "typing",
+          "names": [
+            "Optional"
+          ]
+        },
+        {
+          "file": "fastfit/modeling.py",
+          "line": 4,
+          "module": "torch.autograd",
+          "names": [
+            "Variable"
+          ]
+        },
+        {
+          "file": "fastfit/modeling.py",
+          "line": 5,
+          "module": "dataclasses",
+          "names": [
+            "dataclass",
+            "field"
+          ]
+        },
+        {
+          "file": "fastfit/modeling.py",
+          "line": 7,
+          "module": "torch",
+          "names": []
+        },
+        {
+          "file": "fastfit/modeling.py",
+          "line": 8,
+          "module": "torch.nn",
+          "names": []
+        },
+        {
+          "file": "fastfit/modeling.py",
+          "line": 10,
+          "module": "transformers",
+          "names": [
+            "AutoModel",
+            "AutoConfig",
+            "AutoTokenizer",
+            "PreTrainedModel",
+            "AutoModelForMaskedLM"
+          ]
+        },
+        {
+          "file": "fastfit/modeling.py",
+          "line": 17,
+          "module": "transformers.modeling_outputs",
+          "names": [
+            "SequenceClassifierOutput"
+          ]
+        },
+        {
+          "file": "fastfit/modeling.py",
+          "line": 19,
+          "module": "transformers.configuration_utils",
+          "names": [
+            "PretrainedConfig"
+          ]
+        },
+        {
+          "file": "fastfit/modeling.py",
+          "line": 20,
+          "module": "transformers.utils",
+          "names": [
+            "logging"
+          ]
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 1,
+          "module": "logging",
+          "names": []
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 2,
+          "module": "os",
+          "names": []
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 3,
+          "module": "random",
+          "names": []
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 4,
+          "module": "sys",
+          "names": []
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 5,
+          "module": "json",
+          "names": []
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 6,
+          "module": "math",
+          "names": []
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 7,
+          "module": "tempfile",
+          "names": []
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 8,
+          "module": "uuid",
+          "names": []
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 10,
+          "module": "dataclasses",
+          "names": [
+            "dataclass",
+            "field"
+          ]
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 11,
+          "module": "collections",
+          "names": [
+            "Counter",
+            "defaultdict"
+          ]
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 12,
+          "module": "typing",
+          "names": [
+            "Optional"
+          ]
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 14,
+          "module": "torch",
+          "names": []
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 15,
+          "module": "datasets",
+          "names": []
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 16,
+          "module": "numpy",
+          "names": []
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 17,
+          "module": "datasets",
+          "names": [
+            "load_dataset"
+          ]
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 18,
+          "module": "evaluate",
+          "names": [
+            "load"
+          ]
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 20,
+          "module": "transformers",
+          "names": []
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 21,
+          "module": "transformers",
+          "names": [
+            "AutoConfig",
+            "AutoTokenizer",
+            "DataCollatorWithPadding",
+            "EvalPrediction",
+            "HfArgumentParser",
+            "Trainer",
+            "TrainingArguments",
+            "default_data_collator",
+            "set_seed"
+          ]
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 32,
+          "module": "transformers.trainer_utils",
+          "names": [
+            "get_last_checkpoint"
+          ]
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 33,
+          "module": "transformers.utils.versions",
+          "names": [
+            "require_version"
+          ]
+        },
+        {
+          "file": "fastfit/train.py",
+          "line": 35,
+          "module": "transformers.integrations",
+          "names": [
+            "INTEGRATION_TO_CALLBACK"
+          ]
+        },
+        {
+          "file": "fastfit/utils.py",
+          "line": 1,
+          "module": "datasets",
+          "names": [
+            "Dataset"
+          ]
+        },
+        {
+          "file": "tests/test_full_train.py",
+          "line": 1,
+          "module": "unittest",
+          "names": []
+        },
+        {
+          "file": "tests/test_full_train.py",
+          "line": 2,
+          "module": "datasets",
+          "names": [
+            "load_dataset"
+          ]
+        },
+        {
+          "file": "tests/test_full_train.py",
+          "line": 3,
+          "module": "fastfit",
+          "names": [
+            "FastFitTrainer",
+            "sample_dataset"
+          ]
+        },
+        {
+          "file": "tests/test_inference_pipeline.py",
+          "line": 1,
+          "module": "unittest",
+          "names": []
+        },
+        {
+          "file": "tests/test_inference_pipeline.py",
+          "line": 2,
+          "module": "datasets",
+          "names": [
+            "load_dataset"
+          ]
+        },
+        {
+          "file": "tests/test_inference_pipeline.py",
+          "line": 3,
+          "module": "fastfit",
+          "names": [
+            "FastFitTrainer",
+            "FastFit",
+            "sample_dataset"
+          ]
+        },
+        {
+          "file": "tests/test_inference_pipeline.py",
+          "line": 4,
+          "module": "transformers",
+          "names": [
+            "AutoTokenizer",
+            "pipeline"
+          ]
+        }
+      ],
+      "dynamic_import_files": [],
+      "import_scope": "static_repository_imports_not_execution_or_installed_state",
+      "omission_vetoes": {
+        "COVERALLS_REPO_TOKEN": [],
+        "GITHUB_TOKEN": []
+      },
+      "value_usage": {},
+      "implicit_github_consumers": []
+    },
+    "ci_environment_usage": {},
+    "runner": "unittest",
+    "runner_evidence": [
+      {
+        "file": ".github/workflows/library_tests.yml",
+        "line": 28,
+        "runner": "unittest"
+      }
+    ],
+    "runner_ambiguous": false,
+    "service_evidence": [
+      {
+        "file": "setup.py",
+        "line": 13,
+        "text": "url=\"https://github.com/IBM/fastfit\","
+      },
+      {
+        "file": "setup.py",
+        "line": 52,
+        "text": "\"Source\": \"https://github.com/IBM/fastfit/\","
+      },
+      {
+        "file": ".github/workflows/release.yml",
+        "line": 13,
+        "text": "url: https://pypi.org/p/fast-fit"
+      },
+      {
+        "file": "README.md",
+        "line": 1,
+        "text": "![fastfit_banner_white](https://github.com/IBM/fastfit/assets/23455264/a4de0a5e-b43a-462b-b1f2-9509ec873e76)"
+      },
+      {
+        "file": "fastfit/modeling.py",
+        "line": 26,
+        "text": "\"\"\"Supervised Contrastive Learning: https://arxiv.org/pdf/2004.11362.pdf."
+      },
+      {
+        "file": "fastfit/modeling.py",
+        "line": 38,
+        "text": "https://arxiv.org/pdf/2002.05709.pdf"
+      }
+    ],
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "local_import_candidates": [
+      "fastfit"
+    ],
+    "service_files": {
+      ".github/workflows/release.yml": "name: Upload Python Package to PyPI when a Release is Created\n\non:\n  release:\n    types: [created]\n\njobs:\n  pypi-publish:\n    name: Publish release to PyPI\n    runs-on: ubuntu-latest\n    environment:\n      name: release\n      url: https://pypi.org/p/fast-fit\n    permissions:\n      id-token: write\n    steps:\n      - uses: actions/checkout@v4\n      - name: Set up Python\n        uses: actions/setup-python@v4\n        with:\n          python-version: \"3.x\"\n      - name: Install dependencies\n        run: |\n          python -m pip install --upgrade pip\n          pip install setuptools wheel\n      - name: Build package\n        run: |\n          python setup.py sdist bdist_wheel  # Could also be python -m build\n      - name: Publish package distributions to PyPI\n        uses: pypa/gh-action-pypi-publish@release/v1",
+      "fastfit/modeling.py": "import copy\n\nfrom typing import Optional\nfrom torch.autograd import Variable\nfrom dataclasses import dataclass, field\n\nimport torch\nimport torch.nn as nn\n\nfrom transformers import (\n    AutoModel,\n    AutoConfig,\n    AutoTokenizer,\n    PreTrainedModel,\n    AutoModelForMaskedLM,\n)\nfrom transformers.modeling_outputs import SequenceClassifierOutput\n\nfrom transformers.configuration_utils import PretrainedConfig\nfrom transformers.utils import logging\n\nlogger = logging.get_logger(__name__)\n\n\nclass SupConLoss(nn.Module):\n    \"\"\"Supervised Contrastive Learning: https://arxiv.org/pdf/2004.11362.pdf.\n    It also supports the unsupervised contrastive loss in SimCLR\"\"\"\n\n    def __init__(self, temperature=0.07, contrast_mode=\"all\", base_temperature=0.07):\n        super(SupConLoss, self).__init__()\n        self.temperature = temperature\n        self.contrast_mode = contrast_mode\n        self.base_temperature = base_temperature\n\n    def forward(self, features, labels=None, mask=None, sim=None):\n        \"\"\"Compute loss for model. If both `labels` and `mask` are None,\n        it degenerates to SimCLR unsupervised loss:\n        https://arxiv.org/pdf/2002.05709.pdf\n        Args:\n            features: hidden vector of shape [bsz, n_views, ...].\n            labels: ground truth of shape [bsz].\n            mask: contrastive mask of shape [bsz, bsz], mask_{i,j}=1 if sample j\n                has the same class as sample i. Can be asymmetric.\n        Returns:\n            A loss scalar.\n        \"\"\"\n        device = torch.device(\"cuda\") if features.is_cuda else torch.device(\"cpu\")\n\n        if len(features.shape) < 3:\n            raise ValueError(\n                \"`features` needs to be [bsz, n_views, ...],\"\n                \"at least 3 dimensions are required\"\n            )\n        if len(features.shape) > 3:\n            features = features.view(features.shape[0], features.shape[1], -1)\n\n        batch_size = features.shape[0]\n        if labels is not None and mask is not None:\n            raise ValueError(\"Cannot define both `labels` and `mask`\")\n        elif labels is None and mask is None:\n            mask = torch.eye(batch_size, dtype=torch.float32).to(device)\n        elif labels is not None:\n            labels = labels.contiguous().view(-1, 1)\n            if labels.shape[0] != batch_size:\n                raise ValueError(\"Num of labels does not match num of features\")\n            mask = torch.eq(labels, labels.T).float().to(device)\n        else:\n            mask = mask.float().to(device)\n\n        contrast_count = features.shape[1]\n        contrast_feature = torch.cat(torch.unbind(features, dim=1), dim=0)\n        if self.contrast_mode == \"one\":\n            anchor_feature = features[:, 0]\n            anchor_count = 1\n        elif self.contrast_mode == \"all\":\n            anchor_feature = contrast_feature\n            anchor_count = contrast_count\n        else:\n            raise ValueError(\"Unknown mode: {}\".format(self.contrast_mode))\n\n        # compute logits\n        if sim is None:\n            anchor_dot_contrast = torch.div(\n                torch.matmul(anchor_feature, contrast_feature.T), self.temperature\n            )\n        else:\n            anchor_dot_contrast = sim / self.temperature\n\n        # for numerical stability\n        logits_max, _ = torch.max(anchor_dot_contrast, dim=1, keepdim=True)\n        logits = anchor_dot_contrast - logits_max.detach()\n\n        # tile mask\n        mask = mask.repeat(anchor_count, contrast_count)\n        # mask-out self-contrast cases\n        logits_mask = torch.scatter(\n            torch.ones_like(mask),\n            1,\n            torch.arange(batch_size * anchor_count).view(-1, 1).to(device),\n            0,\n        )\n        mask = mask * logits_mask\n\n        # compute log_prob\n        exp_logits = torch.exp(logits) * logits_mask\n        # log_prob = logits - torch.log(exp_logits.sum(1, keepdim=True))\n        log_prob = logits - torch.log(exp_logits.sum(1, keepdim=True) + 1e-6)\n\n        # compute mean of log-likelihood over positive\n        mean_log_prob_pos = (mask * log_prob).sum(1) / (mask.sum(1) + 1e-6)\n\n        # loss\n        loss = -(self.temperature / self.base_temperature) * mean_log_prob_pos\n        loss = loss.view(anchor_count, batch_size).mean()\n\n        return loss\n\n\ndef set_dropout(model, dropout):\n    def _set_dropout(module, dropout):\n        if isinstance(module, torch.nn.modules.dropout.Dropout):\n            module.p = dropout\n        else:\n            if hasattr(module, \"dropout\") and isinstance(module.dropout, float):\n                module.dropout = dropout\n            if hasattr(module, \"activation_dropout\") and isinstance(\n                module.activation_dropout, float\n            ):\n                module.activation_dropout = dropout\n\n    _set_dropout(model, dropout)\n    for module in model.modules():\n        _set_dropout(module, dropout)\n\n\n@dataclass\nclass ConfigArguments:\n    num_repeats: Optional[int] = field(\n        default=1,\n        metadata={\n            \"help\": \"The number of times to repeat the queries and docs in every batch.\"\n        },\n    )\n    proj_dim: Optional[int] = field(\n        default=128, metadata={\"help\": \"The dimension of the projection layer.\"}\n    )\n    clf_loss_factor: Optional[float] = field(\n        default=0.1, metadata={\"help\": \"The factor to scale the classification loss.\"}\n    )\n    pretrain_mode: Optional[bool] = field(\n        default=False, metadata={\"help\": \"Whether to do pre-training.\"}\n    )\n    inference_type: Optional[str] = field(\n        default=\"sim\", metadata={\"help\": \"The inference type to be used.\"}\n    )\n    inference_direction: Optional[str] = field(\n        default=\"doc\", metadata={\"help\": \"The inference direction to be used from doc/query/both.\"}\n    )\n    rep_tokens: Optional[str] = field(\n        default=\"all\",\n        metadata={\n            \"help\": \"The tokens to use for representation when calculating the similarity in training and inference.\"\n        },\n    )\n    length_norm: Optional[bool] =",
+      "fastfit/train.py": "import logging\nimport os\nimport random\nimport sys\nimport json\nimport math\nimport tempfile\nimport uuid\n\nfrom dataclasses import dataclass, field\nfrom collections import Counter, defaultdict\nfrom typing import Optional\n\nimport torch\nimport datasets\nimport numpy as np\nfrom datasets import load_dataset\nfrom evaluate import load\n\nimport transformers\nfrom transformers import (\n    AutoConfig,\n    AutoTokenizer,\n    DataCollatorWithPadding,\n    EvalPrediction,\n    HfArgumentParser,\n    Trainer,\n    TrainingArguments,\n    default_data_collator,\n    set_seed,\n)\nfrom transformers.trainer_utils import get_last_checkpoint\nfrom transformers.utils.versions import require_version\n\nfrom transformers.integrations import INTEGRATION_TO_CALLBACK\nfrom .modeling import ConfigArguments\nfrom .modeling import FastFitTrainable, FastFit, FastFitConfig\n\nINTEGRATION_TO_CALLBACK[\"clearml\"] = INTEGRATION_TO_CALLBACK[\"tensorboard\"]\n\nrequire_version(\n    \"datasets>=1.8.0\",\n    \"To fix: pip install -r examples/pytorch/text-classification/requirements.txt\",\n)\n\ntask_to_keys = {\"custom\": None}\n\nlogger = logging.getLogger(__name__)\n\n\n@dataclass\nclass DataTrainingArguments:\n    \"\"\"\n    Arguments pertaining to what data we are going to input our model for training and eval.\n\n    Using `HfArgumentParser` we can turn this class\n    into argparse arguments to be able to specify them on\n    the command line.\n    \"\"\"\n\n    task_name: Optional[str] = field(\n        default=None,\n        metadata={\n            \"help\": \"The name of the task to train on: \"\n            + \", \".join(task_to_keys.keys())\n        },\n    )\n    metric_name: Optional[str] = field(\n        default=\"accuracy\",\n        metadata={\n            \"help\": \"The name of the task to train on: \"\n            + \", \".join(task_to_keys.keys())\n        },\n    )\n    dataset_name: Optional[str] = field(\n        default=None,\n        metadata={\"help\": \"The name of the dataset to use (via the datasets library).\"},\n    )\n    dataset_config_name: Optional[str] = field(\n        default=None,\n        metadata={\n            \"help\": \"The configuration name of the dataset to use (via the datasets library).\"\n        },\n    )\n    max_seq_length: int = field(\n        default=128,\n        metadata={\n            \"help\": (\n                \"The maximum total input sequence length after tokenization. Sequences longer \"\n                \"than this will be truncated, sequences shorter will be padded.\"\n            )\n        },\n    )\n    overwrite_cache: bool = field(\n        default=False,\n        metadata={\"help\": \"Overwrite the cached preprocessed datasets or not.\"},\n    )\n    pad_to_max_length: bool = field(\n        default=True,\n        metadata={\n            \"help\": (\n                \"Whether to pad all samples to `max_seq_length`. \"\n                \"If False, will pad the samples dynamically when batching to the maximum length in the batch.\"\n            )\n        },\n    )\n    max_train_samples: Optional[int] = field(\n        default=None,\n        metadata={\n            \"help\": (\n                \"For debugging purposes or quicker training, truncate the number of training examples to this \"\n                \"value if set.\"\n            )\n        },\n    )\n    max_eval_samples: Optional[int] = field(\n        default=None,\n        metadata={\n            \"help\": (\n                \"For debugging purposes or quicker training, truncate the number of evaluation examples to this \"\n                \"value if set.\"\n            )\n        },\n    )\n    max_predict_samples: Optional[int] = field(\n        default=None,\n        metadata={\n            \"help\": (\n                \"For debugging purposes or quicker training, truncate the number of prediction examples to this \"\n                \"value if set.\"\n            )\n        },\n    )\n    train_file: Optional[str] = field(\n        default=None,\n        metadata={\"help\": \"A csv or a json file containing the training data.\"},\n    )\n    validation_file: Optional[str] = field(\n        default=None,\n        metadata={\"help\": \"A csv or a json file containing the validation data.\"},\n    )\n    test_file: Optional[str] = field(\n        default=None,\n        metadata={\"help\": \"A csv or a json file containing the test data.\"},\n    )\n    custom_goal_acc: Optional[float] = field(\n        default=None,\n        metadata={\"help\": \"If set, save the model every this number of steps.\"},\n    )\n    text_column_name: Optional[str] = field(\n        default=None,\n        metadata={\n            \"help\": \"The name of the column in the datasets containing the full texts (for summarization).\"\n        },\n    )\n    label_column_name: Optional[str] = field(\n        default=None,\n        metadata={\n            \"help\": \"The name of the column in the datasets containing the labels.\"\n        },\n    )\n    max_text_length: Optional[int] = field(\n        default=32,\n        metadata={\n            \"help\": \"The maximum total input sequence length after tokenization for text.\"\n        },\n    )\n    max_label_length: Optional[int] = field(\n        default=32,\n        metadata={\n            \"help\": \"The maximum total input sequence length after tokenization for label.\"\n        },\n    )\n    pre_train: Optional[bool] = field(\n        default=False, metadata={\"help\": \"The path to the pretrained model.\"}\n    )\n    added_tokens_per_label: Optional[int] = field(\n        default=None,\n        metadata={\"help\": \"The number of added tokens to add to every class.\"},\n    )\n    added_tokens_mask_factor: Optional[float] = field(\n        default=0.0,\n        metadata={\n            \"help\": \"How much of the added tokens should be consisted of mask tokens embedding.\"\n        },\n    )\n    added_tokens_tfidf_factor: Optional[float] = field(\n        default=0.0,\n        metadata={\n            \"help\": \"How much of the added tokens should be consisted of tfidf tokens embedding.\"\n        },\n    )\n    pad_query_with_mask: Optional[bool] = field(\n        default=False,\n        metadata={\"help\": \"Whether to pad the query with the mask t",
+      "setup.py": "from setuptools import setup, find_packages\n\n# Read requirements.txt and use it for the install_requires parameter\nwith open(\"./requirements.txt\") as f:\n    required = f.read().splitlines()\n\nsetup(\n    name=\"fast-fit\",\n    version=\"1.2.1\",\n    description=\"Fast and effective approach for few shot with many classes\",\n    long_description=open(\"README.md\").read(),\n    long_description_content_type=\"text/markdown\",\n    url=\"https://github.com/IBM/fastfit\",\n    author=\"Elron Bandel & Asaf Yehudai\",\n    author_email=\"elron.bandel@ibm.com\",\n    license=\"Apache 2.0\",\n    classifiers=[\n        \"Development Status :: 4 - Beta\",\n        \"Intended Audience :: Developers\",\n        \"Topic :: Text Processing\",\n        \"Topic :: Scientific/Engineering :: Artificial Intelligence\",\n        \"License :: OSI Approved :: Apache Software License\",\n        \"Programming Language :: Python :: 3\",\n        \"Programming Language :: Python :: 3.7\",\n        \"Programming Language :: Python :: 3.8\",\n        \"Programming Language :: Python :: 3.9\",\n    ],\n    keywords=\"text classification machine learning NLP\",\n    packages=find_packages(\n        exclude=[\n            \"contrib\",\n            \"docs\",\n            \"tests*\",\n            \"exp*\",\n            \"figures\",\n            \"logs\",\n            \"scripts\",\n            \"tmp\",\n        ]\n    ),\n    install_requires=required,\n    extras_require={\n        \"dev\": [\"check-manifest\", \"pytest\"],\n        \"test\": [\"coverage\"],\n    },\n    entry_points={\n        \"console_scripts\": [\n            \"train_fastfit=fastfit.train:main\",\n        ],\n    },\n    project_urls={\n        \"Source\": \"https://github.com/IBM/fastfit/\",\n    },\n)\n"
+    },
+    "runtime_files": {
+      ".github/workflows/library_tests.yml": "name: Test Library Code\n\non:\n  push:\n    branches: [ main ]\n  pull_request:\n    branches: [ main ]\n\njobs:\n  run-full-tests-suit:\n\n    runs-on: ubuntu-latest\n    env:\n      OS: ubuntu-latest\n\n    steps:\n    - uses: actions/checkout@v4\n\n    - uses: actions/setup-python@v5\n      with:\n        python-version: '3.8'\n        cache: 'pip' # caching pip dependencies\n    - run: pip install -r requirements.txt\n    - run: pip install -e .\n    - run: pip install coverage[toml]\n\n    - name: Run Tests\n      run:  coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"\n\n    - name: Upload Coverage to Codecov\n      uses: codecov/codecov-action@v2",
+      ".github/workflows/release.yml": "name: Upload Python Package to PyPI when a Release is Created\n\non:\n  release:\n    types: [created]\n\njobs:\n  pypi-publish:\n    name: Publish release to PyPI\n    runs-on: ubuntu-latest\n    environment:\n      name: release\n      url: https://pypi.org/p/fast-fit\n    permissions:\n      id-token: write\n    steps:\n      - uses: actions/checkout@v4\n      - name: Set up Python\n        uses: actions/setup-python@v4\n        with:\n          python-version: \"3.x\"\n      - name: Install dependencies\n        run: |\n          python -m pip install --upgrade pip\n          pip install setuptools wheel\n      - name: Build package\n        run: |\n          python setup.py sdist bdist_wheel  # Could also be python -m build\n      - name: Publish package distributions to PyPI\n        uses: pypa/gh-action-pypi-publish@release/v1",
+      "setup.py": "from setuptools import setup, find_packages\n\n# Read requirements.txt and use it for the install_requires parameter\nwith open(\"./requirements.txt\") as f:\n    required = f.read().splitlines()\n\nsetup(\n    name=\"fast-fit\",\n    version=\"1.2.1\",\n    description=\"Fast and effective approach for few shot with many classes\",\n    long_description=open(\"README.md\").read(),\n    long_description_content_type=\"text/markdown\",\n    url=\"https://github.com/IBM/fastfit\",\n    author=\"Elron Bandel & Asaf Yehudai\",\n    author_email=\"elron.bandel@ibm.com\",\n    license=\"Apache 2.0\",\n    classifiers=[\n        \"Development Status :: 4 - Beta\",\n        \"Intended Audience :: Developers\",\n        \"Topic :: Text Processing\",\n        \"Topic :: Scientific/Engineering :: Artificial Intelligence\",\n        \"License :: OSI Approved :: Apache Software License\",\n        \"Programming Language :: Python :: 3\",\n        \"Programming Language :: Python :: 3.7\",\n        \"Programming Language :: Python :: 3.8\",\n        \"Programming Language :: Python :: 3.9\",\n    ],\n    keywords=\"text classification machine learning NLP\",\n    packages=find_packages(\n        exclude=[\n            \"contrib\",\n            \"docs\",\n            \"tests*\",\n            \"exp*\",\n            \"figures\",\n            \"logs\",\n            \"scripts\",\n            \"tmp\",\n        ]\n    ),\n    install_requires=required,\n    extras_require={\n        \"dev\": [\"check-manifest\", \"pytest\"],\n        \"test\": [\"coverage\"],\n    },\n    entry_points={\n        \"console_scripts\": [\n            \"train_fastfit=fastfit.train:main\",\n        ],\n    },\n    project_urls={\n        \"Source\": \"https://github.com/IBM/fastfit/\",\n    },\n)\n"
+    },
+    "documentation_files": {
+      "README.md": "![fastfit_banner_white](https://github.com/IBM/fastfit/assets/23455264/a4de0a5e-b43a-462b-b1f2-9509ec873e76)\n\nFastFit, a method, and a Python package design to provide fast and accurate few-shot classification, especially for scenarios with many semantically similar classes. FastFit utilizes a novel approach integrating batch contrastive learning and token-level similarity score.  Compared to existing few-shot learning packages, such as SetFit, Transformers, or few-shot prompting of large language models via API calls, FastFit significantly improves multi-class classification performance in speed and accuracy across FewMany, our newly curated English benchmark, and Multilingual datasets. FastFit demonstrates a 3-20x improvement in training speed, completing training in just a few seconds.\n\n## Running the Training Script\n\nOur package provides a convenient command-line tool `train_fastfit` to train text classification models. This tool comes with a variety of configurable parameters to customize your training process.\n\n### Prerequisites\n\nBefore running the training script, ensure you have Python installed along with our package and its dependencies. If you haven't already installed our package, you can do so using pip:\n\n```bash\npip install fast-fit\n```\n\n### Usage\n\nTo run the training script with custom configurations, use the `train_fastfit` command followed by the necessary arguments similar to huggingface training args with few additions relevant for fast-fit.\n\n### Example Command\n\nHere's an example of how to use the `run_train` command with specific settings:\n\n```bash\ntrain_fastfit \\\n    --model_name_or_path \"sentence-transformers/paraphrase-mpnet-base-v2\" \\\n    --train_file $TRAIN_FILE \\\n    --validation_file $VALIDATION_FILE \\\n    --output_dir ./tmp/try \\\n    --overwrite_output_dir \\\n    --report_to none \\\n    --label_column_name label\\\n    --text_column_name text \\\n    --num_train_epochs 40 \\\n    --dataloader_drop_last true \\\n    --per_device_train_batch_size 32 \\\n    --per_device_eval_batch_size 64 \\\n    --evaluation_strategy steps \\\n    --max_text_length 128 \\\n    --logging_steps 100 \\\n    --dataloader_drop_last=False \\\n    --num_repeats 4 \\\n    --save_strategy no \\\n    --optim adafactor \\\n    --clf_loss_factor 0.1 \\\n    --do_train \\\n    --fp16 \\\n    --projection_dim 128\n```\n\n### Output\n\nUpon execution, `train_fastfit` will start the training process based on your parameters and output the results, including logs and model checkpoints, to the designated directory.\n\n## Training with python\nYou can simply run it with your python\n\n```python\nfrom datasets import load_dataset\nfrom fastfit import FastFitTrainer, sample_dataset\n\n# Load a dataset from the Hugging Face Hub\ndataset = load_dataset(\"FastFit/banking_77\")\ndataset[\"validation\"] = dataset[\"test\"]\n\n# Down sample the train data for 5-shot training\ndataset[\"train\"] = sample_dataset(dataset[\"train\"], label_column=\"label\", num_samples_per_label=5)\n\ntrainer = FastFitTrainer(\n    model_name_or_path=\"sentence-transformers/paraphrase-mpnet-base-v2\",\n    label_column_name=\"label\",\n    text_column_name=\"text\",\n    num_train_epochs=40,\n    per_device_train_batch_size=32,\n    per_device_eval_batch_size=64,\n    max_text_length=128,\n    dataloader_drop_last=False,\n    num_repeats=4,\n    optim=\"adafactor\",\n    clf_loss_factor=0.1,\n    fp16=True,\n    dataset=dataset,\n)\n\nmodel = trainer.train()\nresults = trainer.evaluate()\n\nprint(\"Accuracy: {:.1f}\".format(results[\"eval_accuracy\"] * 100))\n```\n\nThen the model can be saved:\n```python\nmodel.save_pretrained(\"fast-fit\")\n```\nThen you can use the model for inference\n```python\nfrom fastfit import FastFit\nfrom transformers import AutoTokenizer, pipeline\n\nmodel = FastFit.from_pretrained(\"fast-fit\")\ntokenizer = AutoTokenizer.from_pretrained(\"sentence-transformers/paraphrase-mpnet-base-v2\")\nclassifier = pipeline(\"text-classification\", model=model, tokenizer=tokenizer)\n\nprint(classifier(\"I love this package!\"))\n```\n\n## All avialble parameters:\n**Optional Arguments:**\n\n- `-h, --help`: Show this help message and exit.\n- `--num_repeats NUM_REPEATS`: The number of times to repeat the queries and docs in every batch. (default: 1)\n- `--proj_dim PROJ_DIM`: The dimension of the projection layer. (default: 128)\n- `--clf_loss_factor CLF_LOSS_FACTOR`: The factor to scale the classification loss. (default: 0.1)\n- `--pretrain_mode [PRETRAIN_MODE]`: Whether to do pre-training. (default: False)\n- `--inference_type INFERENCE_TYPE`: The inference type to be used. (default: sim)\n- `--rep_tokens REP_TOKENS`: The tokens to use for representation when calculating the similarity in training and inference. (default: all)\n- `--length_norm [LENGTH_NORM]`: Whether to normalize by length while considering pad (default: False)\n- `--mlm_factor MLM_FACTOR`: The factor to scale the MLM loss. (default: 0.0)\n- `--mask_prob MASK_PROB`: The probability of masking a token. (default: 0.0)\n- `--model_name_or_path MODEL_NAME_OR_PATH`: Path to pretrained model or model identifier from huggingface.co/models (default: None)\n- `--config_name CONFIG_NAME`: Pretrained config name or path if not the same as model_name (default: None)\n- `--tokenizer_name TOKENIZER_NAME`: Pretrained tokenizer name or path if not the same as model_name (default: None)\n- `--cache_dir CACHE_DIR`: Where do you want to store the pretrained models downloaded from huggingface.co (default: None)\n- `--use_fast_tokenizer [USE_FAST_TOKENIZER]`: Whether to use one of the fast tokenizer (backed by the tokenizers library) or not. (default: True)\n- `--no_use_fast_tokenizer`: Whether to use one of the fast tokenizer (backed by the tokenizers library) or not. (default: False)\n- `--model_revision MODEL_REVISION`: The specific model version to use (can be a branch name, tag name, or commit id). (default: main)\n- `--use_auth_token [USE_AUTH_TOKEN]`: Will use the token generated when running `transformers-cli login` (necessary to use this script with private models). (default: False)\n- `--ignore_mismatched_sizes [IGNORE_MISMATCHED_SIZES]`: Will enable to load a pretrained model whose head dimensions are different. (default: False)\n- `--load_from_FastFit [LOAD_FROM_FASTFIT]`: Will load the model from the trained model directory. (default: False)\n- `--task_name TASK_NAME`: The name of the task to train on: custom (default: None)\n- `--metric_name METRIC_NAME`: The name of the task to train on: custom (default: accuracy)\n- `--dataset_name DATASET_NAME`: The name of the dataset to use (via the datasets library). (default: None)\n- `--dataset_config_name DATASET_CONFIG_NAME`: The configuration name of the dataset to use (via the datasets library). (default: None)\n- `--max_seq_length MAX_SEQ_LENGTH`: The maximum total input sequence length after tokenization. Sequences longer than this will be truncated, sequences shorter will be padded. (default: 128)\n- `--overwrite_cache [OVERWRITE_CACHE]`: Overwrite the cached preprocessed datasets or not. (default: False)\n- `--pad_to_max_length [PAD_TO_MAX_LENGTH]`: Whether to pad all samples to `max_seq_length`. If False, will pad the samples dynamically when batching to the maximum length in the batch. (default: True)\n- `--no_pad_to_max_length`: Whether to pad all samples to `max_seq_length`. If False, will pad the samples dynamically when batching to the maximum length in the batch. (default: False)\n- `--max_train_samples MAX_TRAIN_SAMPLES`: For debugging purposes or quicker training, truncate the number of training examples to this value if set. (default: None)\n- `--max_eval_samples MAX_EVAL_SAMPLES`: For debugging purposes or quicker training, truncate the number of evaluation examples to this value if set. (default: None)\n- `--max_predict_samples MAX_PREDICT_SAMPLES`: For debugging purposes or quicker training, truncate the number of prediction examples to this value if set. (default: None)\n- `--train_file TRAIN_FILE`: A csv or a json file containing the training data. (default: None)\n- `--validation_file VALIDATION_FILE`: A csv or a json file containing the validation data. (default: None)\n- `--test_file TEST_FILE`: A csv or a json file containing the test data. (default: None)\n- `--custom_goal_acc CUSTOM_GOAL_ACC`: If set, save the model every this number of steps. (default: None)\n- `--text_column_name TEXT_COLUMN_NAME`: The name of the column in the datasets containing the full texts (for summarization). (default: None)\n- `--label_column_name LABEL_COLUMN_NAME`: The name of the column in the datasets containing the labels. (default: None)\n- `--max_text_length MAX_TEXT_LENGTH`: The maximum total input sequence length after tokenization for text. (default: 32)\n- `--max_label_length MAX_LABEL_LENGTH`: The maximum total input sequence length after tokenization for label. (default: 32)\n- `--pre_train [PRE_TRAIN]`: The path to the pretrained model. (default: False)\n- `--added_tokens_per_label ADDED_TOKENS_PER_LABEL`: The number of added tokens to add to every class. (default: None)\n- `--added_tokens_mask_factor ADDED_TOKENS_MASK_FACTOR`: How much of the added tokens should be consisted of mask tokens embedding. (default: 0.0)\n- `--added_tokens_tfidf_factor ADDED_TOKENS_TFIDF_FACTOR`: How much of the added tokens should be consisted of tfidf tokens embedding. (default: 0.0)\n- `--pad_query_with_mask [PAD_QUERY_WITH_MASK]`: Whether to pad the query with the mask token. (default: False)\n- `--pad_doc_with_mask [PAD_DOC_WITH_MASK]`: Whether to pad the docs with the mask token. (default: False)\n- `--doc_mapper DOC_MAPPER`: The source for mapping docs to augmented docs (default: None)\n- `--doc_mapper_type DOC_MAPPER_TYPE`: The type of doc mapper (default: file)\n- `--output_dir OUTPUT_DIR`: The output directory where the model predictions and checkpoints will be written. (default: None)\n- `--overwrite_output_dir [OVERWRITE_OUTPUT_DIR]`: Overwrite the content of the output directory. Use this to continue training if output_dir points to a checkpoint directory. (default: False)\n- `--do_train [DO_TRAIN]`: Whether to run training. (default: False)\n- `--do_eval [DO_EVAL]`: Whether to run eval on the dev set. (default: False)\n- `--do_predict [DO_PREDICT]`: Whether to run predictions on the test set. (default: False)\n- `--evaluation_strategy {no,steps,epoch}`: The evaluation strategy to use. (default: no)\n- `--prediction_loss_only [PREDICTION_LOSS_ONLY]`: When performing evaluation and predictions, only returns the loss. (default: False)\n- `--per_device_train_batch_size PER_DEVICE_TRAIN_BATCH_SIZE`: Batch size per GPU/TPU core/CPU for training. (default: 8)\n- `--per_device_eval_batch_size PER_DEVICE_EVAL_BATCH_SIZE`: Batch size per GPU/TPU core/CPU for evaluation. (default: 8)\n- `--per_gpu_train_batch_size PER_GPU_TRAIN_BATCH_SIZE`: Deprecated, the use of `--per_device_train_batch_size` is preferred. Batch size per GPU/TPU core/CPU for training. (default: None)\n- `--per_gpu_eval_batch_size PER_GPU_EVAL_BATCH_SIZE`: Deprecated, the use of `--per_device_eval_batch_size` is preferred. Batch size per GPU/TPU core/CPU for evaluation. (default: None)\n- `--gradient_accumulation_steps GRADIENT_ACCUMULATION_STEPS`: Number of updates steps to accumulate before performing a backward/update pass. (default: 1)\n- `--eval_accumulation_steps EVAL_ACCUMULATION_STEPS`: Number of predictions steps to accumulate before moving the tensors to the CPU. (default: None)\n- `--eval_delay EVAL_DELAY`: Number of epochs or steps to wait for before the first evaluation can be performed, depending on the evaluation_strategy. (default: 0)\n- `--learning_rate LEARNING_RATE`: The initial learning rate for AdamW. (default: 5e-05)\n- `--weight_decay WEIGHT_DECAY`: Weight decay for AdamW if we apply some. (default: 0.0)\n- `--adam_beta1 ADAM_BETA1`: Beta1 for AdamW optimizer (default: 0.9)\n- `--adam_beta2 ADAM_BETA2`: Beta2 for AdamW optimizer (default: 0.999)\n- `--adam_epsilon ADAM_EPSILON`: Epsilon for AdamW optimizer. (default: 1e-08)\n- `--max_grad_norm MAX_GRAD_NORM`: Max gradient norm. (default: 1.0)\n- `--num_train_epochs NUM_TRAIN_EPOCHS`: Total number of training epochs to perform. (default: 3.0)\n- `--max_steps MAX_STEPS`: If > 0: set the total number of training steps to perform. Override num_train_epochs. (default: -1)\n- `--lr_scheduler_type {linear,cosine,cosine_with_restarts,polynomial,constant,constant_with_warmup}`: The scheduler type to use. (default: linear)\n- `--warmup_ratio WARMUP_RATIO`: Linear warmup over warmup_ratio fraction of total steps. (default: 0.0)\n- `--warmup_steps WARMUP_STEPS`: Linear warmup over warmup_steps. (default: 0)\n- `--log_level {debug,info,warning,error,critical,passive}`: Logger log level to use on the main node. Possible choices are the log levels as strings: 'debug', 'info', 'warning', 'error', and 'critical', plus a 'passive' level which doesn't set anything and lets the application set the level. Defaults to 'passive'. (default: passive)\n- `--log_level_replica {debug,info,warning,error,critical,passive}`: Logger log level to use on replica nodes. Same choices and defaults as `log_level` (default: passive)\n- `--log_on_each_node [LOG_ON_EACH_NODE]`: When doing a multinode distributed training, whether to log once per node or just once on the main node. (default: True)\n- `--no_log_on_each_node`: When doing a multinode distributed training, whether to log once per node or just once on the main node. (default: False)\n- `--logging_dir LOGGING_DIR`: Tensorboard log dir. (default: None)\n- `--logging_strategy {no,steps,epoch}`: The logging strategy to use. (default: steps)\n- `--logging_first_step [LOGGING_FIRST_STEP]`: Log the first global_step (default: False)\n- `--logging_steps LOGGING_STEPS`: Log every X updates steps. (default: 500)\n- `--logging_nan_inf_filter [LOGGING_NAN_INF_FILTER]`: Filter nan and inf losses for logging. (default: True)\n- `--no_logging_nan_inf_filter`: Filter nan and inf losses for logging. (default: False)\n- `--save_strategy {no,steps,epoch}`: The checkpoint save strategy to use. (default: steps)\n- `--save_steps SAVE_STEPS`: Save checkpoint every X updates steps. (default: 500)\n\n"
+    },
+    "local_service_urls": [],
+    "service_requirements": [],
+    "static_imports": {
+      "transformers": 10,
+      "datasets": 5,
+      "torch": 4,
+      "unittest": 2,
+      "fastfit": 2,
+      "typing": 2,
+      "dataclasses": 2,
+      "copy": 1,
+      "logging": 1,
+      "os": 1,
+      "random": 1,
+      "sys": 1,
+      "json": 1,
+      "math": 1,
+      "tempfile": 1,
+      "uuid": 1,
+      "collections": 1,
+      "numpy": 1,
+      "evaluate": 1,
+      "setuptools": 1
+    },
+    "external_commands": {},
+    "sampled_source_files": 7,
+    "total_source_files": 7,
+    "limitations": "Static import hints are sampled; optional, conditional, dynamic and platform imports require runtime interpretation.",
+    "remote_workflows": {},
+    "remote_actions": {},
+    "entry_candidate_discovery": {
+      "discovered": 1,
+      "returned": 1,
+      "truncated": false,
+      "discovery_truncated": false,
+      "omitted_candidates": [],
+      "continuation": "Call test_entry_recipes with a larger limit to inspect further discovered candidates."
+    },
+    "selected_entry": {
+      "source": "github_actions",
+      "provider_context": {},
+      "invocation_scope": {
+        "kind": "ordinary_changes",
+        "source_file": ".github/workflows/library_tests.yml",
+        "triggers": {
+          "push": {
+            "branches": [
+              "main"
+            ]
+          },
+          "pull_request": {
+            "branches": [
+              "main"
+            ]
+          }
+        },
+        "job_condition": null,
+        "condition_resolved": true,
+        "ordinary_events": [
+          "push",
+          "pull_request"
+        ],
+        "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+      },
+      "event_context": {
+        "file": ".github/workflows/library_tests.yml",
+        "possible_events": [
+          "pull_request",
+          "push"
+        ],
+        "binding": "declared_root_triggers"
+      },
+      "file": ".github/workflows/library_tests.yml",
+      "job": "run-full-tests-suit",
+      "runs_on": "ubuntu-latest",
+      "container": null,
+      "post_validation": [],
+      "post_validation_evidence": [],
+      "discovered_test_steps": [
+        {
+          "ci_step_index": 6,
+          "name": "Run Tests",
+          "command": "coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"",
+          "validation_command": "coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"",
+          "cwd": ".",
+          "source": {
+            "file": ".github/workflows/library_tests.yml",
+            "definition_step_index": 6,
+            "call_chain": [],
+            "original_run": "coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"",
+            "original_uses": ""
+          },
+          "execution": {
+            "kind": "native_python",
+            "blockers": []
+          }
+        }
+      ],
+      "runs_on_candidates": [],
+      "runner": "unittest",
+      "command": "bash -eo pipefail -c 'coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"'",
+      "required_setup_gaps": [],
+      "original_command": "coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"",
+      "citation_file": ".github/workflows/library_tests.yml",
+      "citation_commands": [
+        "coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\""
+      ],
+      "command_source": {
+        "file": ".github/workflows/library_tests.yml",
+        "definition_step_index": 6,
+        "call_chain": [],
+        "original_run": "coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"",
+        "original_uses": ""
+      },
+      "source_command": "coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"",
+      "matrix_values": {},
+      "allow_failure": false,
+      "env": {
+        "OS": "ubuntu-latest",
+        "CI": "true",
+        "GITHUB_ACTIONS": "true"
+      },
+      "unresolved_env": [],
+      "compose": [],
+      "install_commands": [
+        "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt",
+        "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+        "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install coverage[toml]"
+      ],
+      "install_steps": [
+        {
+          "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt",
+          "cwd": ".",
+          "env": {
+            "OS": "ubuntu-latest",
+            "CI": "true",
+            "GITHUB_ACTIONS": "true"
+          },
+          "ci_step_index": 3
+        },
+        {
+          "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+          "cwd": ".",
+          "env": {
+            "OS": "ubuntu-latest",
+            "CI": "true",
+            "GITHUB_ACTIONS": "true"
+          },
+          "ci_step_index": 4
+        },
+        {
+          "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install coverage[toml]",
+          "cwd": ".",
+          "env": {
+            "OS": "ubuntu-latest",
+            "CI": "true",
+            "GITHUB_ACTIONS": "true"
+          },
+          "ci_step_index": 5
+        }
+      ],
+      "manager_bootstraps": {},
+      "system_packages": [],
+      "project_preparation": [],
+      "preparation_packages": [],
+      "setup_actions": [
+        "actions/checkout@v4",
+        "actions/setup-python@v5"
+      ],
+      "source_requirements": {},
+      "python_runtime": {
+        "version": "3.8",
+        "architecture": "",
+        "file": ".github/workflows/library_tests.yml",
+        "ci_step_index": 2,
+        "source": "actions/setup-python"
+      },
+      "controller_resolutions": [
+        {
+          "gap": "unmodeled_action:actions/checkout@v4#step-1",
+          "kind": "controller_satisfied",
+          "resource": "source-checkout",
+          "checkout_path": ".",
+          "repository": "https://github.com/IBM/fastfit.git",
+          "commit": "3966113090ec7e8732be3bb48ca6b775d6c203c9",
+          "ref_binding": {
+            "mode": "default_source",
+            "inputs": {
+              "repository": "${{ github.repository }}",
+              "ref": "${{ github.sha }}"
+            },
+            "repository": "https://github.com/IBM/fastfit.git",
+            "commit": "3966113090ec7e8732be3bb48ca6b775d6c203c9",
+            "requested_version": "396611",
+            "selectors": [],
+            "event_ref_equality_verified": false
+          },
+          "file": ".github/workflows/library_tests.yml",
+          "source_evidence": "actions/checkout@v4",
+          "rationale": "Replay the acquired fixed revision under the recorded source binding; historical event refs are not asserted equal. Verified source assets are retained; non-root destinations are materialized in an isolated CI workspace."
+        }
+      ],
+      "setup_order": {
+        "unmodeled_action:actions/checkout@v4#step-1": 1,
+        "unmodeled_action:actions/setup-python@v5#step-2": 2
+      },
+      "setup_gap_evidence": {
+        "unmodeled_action:actions/checkout@v4#step-1": {
+          "file": ".github/workflows/library_tests.yml",
+          "definition_step_index": 1,
+          "call_chain": [],
+          "original_run": "",
+          "original_uses": "actions/checkout@v4",
+          "ci_step_index": 1,
+          "cwd": ".",
+          "uses": "actions/checkout@v4",
+          "with": {},
+          "needs": []
+        },
+        "unmodeled_action:actions/setup-python@v5#step-2": {
+          "file": ".github/workflows/library_tests.yml",
+          "definition_step_index": 2,
+          "call_chain": [],
+          "original_run": "",
+          "original_uses": "actions/setup-python@v5",
+          "ci_step_index": 2,
+          "cwd": ".",
+          "uses": "actions/setup-python@v5",
+          "with": {
+            "python-version": "3.8",
+            "cache": "pip"
+          },
+          "needs": []
+        }
+      },
+      "ancillary_steps": [
+        {
+          "phase": "post_validation",
+          "kind": "external_coverage_publication",
+          "uses": "codecov/codecov-action@v2",
+          "reason": "Publishes built artifacts or previously measured coverage to an external service; not a repository test entry. Local validation remains mandatory.",
+          "source": {
+            "file": ".github/workflows/library_tests.yml",
+            "definition_step_index": 7,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "codecov/codecov-action@v2"
+          },
+          "ci_step_index": 7
+        }
+      ],
+      "services": {},
+      "runtime_services": [],
+      "service_checks": {},
+      "cwd": ".",
+      "semantic_gaps": [],
+      "test_intent": "confirmed",
+      "runtime_observation_required": true,
+      "observation_reason": "Source-authored test task requires native Python session observation.",
+      "assessment": {
+        "structural_blockers": [],
+        "eligible": true,
+        "preparation_classifications": [],
+        "preparation_blockers": [],
+        "preparation_unknowns": [],
+        "selectable": true
+      },
+      "candidate_id": "entry-1",
+      "preflight": {
+        "remaining_gaps": [],
+        "blockers": [],
+        "initial_plan_gaps": [],
+        "execution_sha256": "2fe4993a2c2216e3549696b5905b287d56ff712d1856e27f017f19c12b432aac"
+      }
+    },
+    "entry_locked": true,
+    "entry_resolution_pending": false,
+    "unselected_ci_recipes": [],
+    "runtime_variants": {
+      "selected_candidate_id": "entry-1",
+      "recipe_sha256": "58d71ac7b92fef0a8899830f02bb4209a8278749830d100f82b4ffc7eace1cc2",
+      "variants": [
+        {
+          "version": "3.8",
+          "candidate_id": "entry-1",
+          "execution_sha256": "2fe4993a2c2216e3549696b5905b287d56ff712d1856e27f017f19c12b432aac"
+        }
+      ]
+    },
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "bash -eo pipefail -c 'coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"'",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    }
+  },
+  "coverage": {
+    "text_chars": 20833,
+    "text_budget": 100000,
+    "truncated_files": [],
+    "skipped_large_or_unreadable": [],
+    "file_inventory_complete": true,
+    "untraversed_paths": [
+      ".git"
+    ]
+  },
+  "diagnostics": [],
+  "source_assets": {
+    "git_lfs": []
+  },
+  "hypothesis": {
+    "python": {
+      "requires_python": null,
+      "version_hint": null,
+      "ci_versions": [
+        "3.8"
+      ]
+    },
+    "manager_candidates": [
+      {
+        "name": "pip",
+        "confidence": "fallback",
+        "reason": "universal Python fallback"
+      }
+    ],
+    "installable_project": true,
+    "requirements_files": [
+      "requirements.txt"
+    ],
+    "test": {
+      "runner": "unittest",
+      "roots": [
+        "tests"
+      ],
+      "runner_evidence": [
+        {
+          "file": ".github/workflows/library_tests.yml",
+          "line": 28,
+          "runner": "unittest"
+        }
+      ]
+    },
+    "principle": "Prefer repository-authored constraints first; use runtime failures to revise only the uncertain parts."
+  },
+  "requirement_graph": {
+    "schema_version": 1,
+    "nodes": [
+      {
+        "id": "validation:run-full-tests-suit",
+        "kind": "validation",
+        "value": "coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"",
+        "source": ".github/workflows/library_tests.yml",
+        "confidence": "explicit",
+        "required_by": [
+          "ready_verdict"
+        ]
+      }
+    ]
+  },
+  "source": {
+    "repository": "https://github.com/IBM/fastfit.git",
+    "requested_version": "396611",
+    "commit": "3966113090ec7e8732be3bb48ca6b775d6c203c9",
+    "commit_time_utc": "2024-10-06T08:34:57Z",
+    "warnings": [
+      "Shallow exact-ref checkout: unrecognized history-dependent version sources may need additional Git metadata."
+    ],
+    "submodules": {
+      "initialized": false,
+      "recursive": false,
+      "requested": false,
+      "source": "none"
+    },
+    "git_history": {
+      "complete": false,
+      "tags_complete": false,
+      "scm_required": false,
+      "version_source": {
+        "status": "static_or_undeclared",
+        "requires_git": false,
+        "requires_history": false,
+        "requires_tags": false,
+        "declared_scm": false,
+        "consumers": [
+          {
+            "file": "setup.py",
+            "line": 9,
+            "kind": "setup.version",
+            "literal": true
+          }
+        ],
+        "evidence": [],
+        "providers": [],
+        "diagnostics": []
+      },
+      "ci_requirements": {
+        "complete": false,
+        "tags": false,
+        "submodules": false,
+        "recursive_submodules": false,
+        "sources": []
+      },
+      "acquisition": {
+        "status": "not_needed",
+        "mandatory": false,
+        "commit": "3966113090ec7e8732be3bb48ca6b775d6c203c9",
+        "requested_complete": false,
+        "requested_tags": false
+      }
+    },
+    "host_architecture": "arm64",
+    "target_platform_source": "github_actions",
+    "target_platform_detail": ".github/workflows/library_tests.yml:run-full-tests-suit runs-on='ubuntu-latest'",
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "bash -eo pipefail -c 'coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"'",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    },
+    "ci_semantic_gaps": [],
+    "required_setup_gaps": [],
+    "recipe_resolution": {
+      "status": "resolved",
+      "selected": {
+        "source": "github_actions",
+        "file": ".github/workflows/library_tests.yml",
+        "job": "run-full-tests-suit",
+        "command": "bash -eo pipefail -c 'coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"'",
+        "cwd": ".",
+        "matrix_values": {},
+        "python_runtime": {
+          "version": "3.8",
+          "architecture": "",
+          "file": ".github/workflows/library_tests.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "invocation_scope": {
+          "kind": "ordinary_changes",
+          "source_file": ".github/workflows/library_tests.yml",
+          "triggers": {
+            "push": {
+              "branches": [
+                "main"
+              ]
+            },
+            "pull_request": {
+              "branches": [
+                "main"
+              ]
+            }
+          },
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [
+            "push",
+            "pull_request"
+          ],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "event_context": {
+          "file": ".github/workflows/library_tests.yml",
+          "possible_events": [
+            "pull_request",
+            "push"
+          ],
+          "binding": "declared_root_triggers"
+        }
+      },
+      "scope_changes_during_repair": false,
+      "test_scope_coverage": {},
+      "test_scope_members": [],
+      "controller_resolutions": [
+        {
+          "gap": "unmodeled_action:actions/checkout@v4#step-1",
+          "kind": "controller_satisfied",
+          "resource": "source-checkout",
+          "checkout_path": ".",
+          "repository": "https://github.com/IBM/fastfit.git",
+          "commit": "3966113090ec7e8732be3bb48ca6b775d6c203c9",
+          "ref_binding": {
+            "mode": "default_source",
+            "inputs": {
+              "repository": "${{ github.repository }}",
+              "ref": "${{ github.sha }}"
+            },
+            "repository": "https://github.com/IBM/fastfit.git",
+            "commit": "3966113090ec7e8732be3bb48ca6b775d6c203c9",
+            "requested_version": "396611",
+            "selectors": [],
+            "event_ref_equality_verified": false
+          },
+          "file": ".github/workflows/library_tests.yml",
+          "source_evidence": "actions/checkout@v4",
+          "rationale": "Replay the acquired fixed revision under the recorded source binding; historical event refs are not asserted equal. Verified source assets are retained; non-root destinations are materialized in an isolated CI workspace."
+        }
+      ],
+      "gap_classifications": [],
+      "remaining_gaps": []
+    },
+    "dependency_profile": {
+      "mode": "cpu_preferred",
+      "executor": "docker-linux-cpu",
+      "index": "https://download.pytorch.org/whl/cpu",
+      "source": "https://docs.pytorch.org/get-started/previous-versions/",
+      "repository_files_modified": false,
+      "lock_policy": "framework_version_constraints"
+    },
+    "dns_selection": {
+      "mode": "auto",
+      "source": "host_dns_configuration",
+      "hostnames": [
+        "pypi.org"
+      ],
+      "target_source": "package_index_control",
+      "selected": [],
+      "attempts": [
+        {
+          "server": "198.18.0.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-35ac98da614f5744.invalid",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "198.18.0.22",
+                    "is_global": false,
+                    "synthetic_range": true
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "198.18.0.22",
+                        "is_global": false,
+                        "synthetic_range": true
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-35ac98da614f5744.invalid",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "not_attempted",
+                "answers": []
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "not_attempted",
+                "answers": []
+              }
+            ],
+            "findings": [
+              "synthetic_address"
+            ],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "198.18.0.2"
+            ],
+            "duration_seconds": 0.003,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-05T02:44:38.111862344Z",
+              "FinishedAt": "2026-12-05T02:44:38.722450178Z"
+            },
+            "container_image_id": "sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-IBM/logs/run.log",
+            "controller_command": "dns-auto-1-1"
+          }
+        },
+        {
+          "server": "202.120.80.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-3b956cdeaa50070c.invalid",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "151.101.192.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.128.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.64.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.0.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "151.101.192.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.128.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.64.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.0.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-3b956cdeaa50070c.invalid",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "2a04:4e42:400::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:200::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:600::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "2a04:4e42:400::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:200::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:600::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "findings": [],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "202.120.80.2"
+            ],
+            "duration_seconds": 0.549,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-05T02:44:38.920121678Z",
+              "FinishedAt": "2026-12-05T02:44:40.064970303Z"
+            },
+            "container_image_id": "sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-IBM/logs/run.log",
+            "controller_command": "dns-auto-2-1"
+          },
+          "https_control": {
+            "status": "unverified",
+            "hostname": "pypi.org",
+            "attempts": [
+              {
+                "error": "timeout"
+              }
+            ],
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-05T02:44:40.29353747Z",
+              "FinishedAt": "2026-12-05T02:44:43.989102638Z"
+            },
+            "container_image_id": "sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-IBM/logs/run.log",
+            "controller_command": "dns-https-2"
+          }
+        },
+        {
+          "server": "202.120.81.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-d59405b8504e0c82.invalid",
+                "type": "A",
+                "server": "202.120.81.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "202.120.81.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "151.101.64.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.192.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.128.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.0.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "151.101.64.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.192.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.128.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.0.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-d59405b8504e0c82.invalid",
+                "type": "AAAA",
+                "server": "202.120.81.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "202.120.81.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "2a04:4e42::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:200::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:600::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:400::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "2a04:4e42::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:200::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:600::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:400::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "findings": [],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "202.120.81.2"
+            ],
+            "duration_seconds": 0.177,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-05T02:44:44.270943305Z",
+              "FinishedAt": "2026-12-05T02:44:45.104642541Z"
+            },
+            "container_image_id": "sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-IBM/logs/run.log",
+            "controller_command": "dns-auto-3-1"
+          },
+          "https_control": {
+            "status": "unverified",
+            "hostname": "pypi.org",
+            "attempts": [
+              {
+                "http_status": 200
+              },
+              {
+                "error": "timeout"
+              }
+            ],
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-05T02:44:45.356625666Z",
+              "FinishedAt": "2026-12-05T02:44:51.479416753Z"
+            },
+            "container_image_id": "sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-IBM/logs/run.log",
+            "controller_command": "dns-https-3"
+          }
+        }
+      ],
+      "scope": "test_container_dns_preflight",
+      "retry_policy": {
+        "scope": "transient_queries_in_same_probe",
+        "query_attempts": 3,
+        "query_timeouts_seconds": [
+          0.75,
+          1.5,
+          3.0
+        ],
+        "total_seconds": 60
+      },
+      "causality": "DNS checks do not prove application connectivity or passing tests",
+      "candidates": [
+        "198.18.0.2",
+        "202.120.80.2",
+        "202.120.81.2"
+      ],
+      "probe_provenance": {
+        "runtime_id": "f5bbc8952ddd4a508eb1c99737e966c8",
+        "version": "0.21.315",
+        "source": "execution/runtime_probe.py",
+        "sha256": "92f7377523cd5b037ca1770d544e591cdf6f4eba1d6e2094610593f5f67bce87",
+        "bytes": 1054554,
+        "origin": "package_import_snapshot"
+      },
+      "system_https_control": {
+        "status": "unverified",
+        "hostname": "pypi.org",
+        "attempts": [
+          {
+            "error": "timeout"
+          }
+        ],
+        "container_state": {
+          "Status": "exited",
+          "Running": false,
+          "Paused": false,
+          "Restarting": false,
+          "OOMKilled": false,
+          "Dead": false,
+          "Pid": 0,
+          "ExitCode": 0,
+          "Error": "",
+          "StartedAt": "2026-12-05T02:44:51.816099336Z",
+          "FinishedAt": "2026-12-05T02:44:55.527590755Z"
+        },
+        "container_image_id": "sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f",
+        "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-IBM/logs/run.log",
+        "controller_command": "dns-https-system"
+      },
+      "status": "unverified",
+      "fallback": "system_dns",
+      "blocking": false,
+      "reason": "No host-configured DNS resolver passed all required container route checks; review DNS/proxy routing or supply an explicit --test-dns IP."
+    },
+    "runtime_contract": {
+      "schema_version": 7,
+      "platform": "linux/amd64",
+      "github_api_auth": {
+        "enabled": true,
+        "host": "api.github.com",
+        "mechanism": "netrc"
+      },
+      "huggingface_auth": {
+        "enabled": true,
+        "host": "huggingface.co",
+        "mechanism": "hf_token_environment_and_tmpfs_file"
+      },
+      "policy": {
+        "test_network": "bridge",
+        "memory": "16g",
+        "cpus": 12.0,
+        "pids_limit": 2048,
+        "test_timeout": 3600,
+        "collection_timeout": 1200,
+        "test_dns": [],
+        "native_setup_timeout": 1200,
+        "inventory_environment_mib": 8,
+        "inventory_total_mib": 64
+      },
+      "test_timeout_policy": {
+        "version": 8,
+        "default_seconds": 300,
+        "scope_resolution": {
+          "operation": "library_enforced_not_a_test_total",
+          "test": "explicit_controller_cap_then_repository_contract_then_fallback",
+          "suite": "original_shared_hard_deadline_including_continuations",
+          "declared_operations_without_test_total": "defer_default_test_watchdog_to_suite",
+          "unresolved_declarations": "retain_fallback_and_report_gap"
+        },
+        "extended_seconds": 1000,
+        "initial_extensions_per_test": 1,
+        "evidence": [
+          "test_process_data_file_progress",
+          "test_thread_computation_progress",
+          "test_http_response_body_progress",
+          "test_process_tcp_receive_progress"
+        ],
+        "http_transfer": {
+          "evidence": "test_http_response_body_progress",
+          "renewal_seconds": 120,
+          "maximum_test_seconds": 3600,
+          "minimum_bytes_per_sample": 65536,
+          "requires_matching_owner_and_response": true,
+          "bounded_by_suite": true
+        },
+        "sample_interval_seconds": 5.0,
+        "recent_window_seconds": 15.0,
+        "minimum_bytes": 65536,
+        "computation_history_seconds": 60.0,
+        "computation_min_cpu_ratio": 0.1,
+        "computation_min_locations": 3,
+        "computation_locations": "distinct_functions_or_distinct_immediate_caller_sites",
+        "computation_max_samples": 32,
+        "computation_progress_retention_seconds": 15.0,
+        "maximum_extended_tests": 100,
+        "outer_deadlines_retained": true,
+        "tcp_receive": {
+          "scope": "new_connections_in_active_worker",
+          "counter": "received_and_consumed_bytes",
+          "initial_grace_only": true
+        }
+      },
+      "service_runtime_compatibility_policy": {
+        "schema_version": 1,
+        "enabled": true,
+        "max_retries_per_service": 1,
+        "deadline": "remaining_original_service_startup_budget",
+        "policies": [
+          {
+            "id": "erlang_jit_single_mapping_v1",
+            "runtime": "erlang",
+            "env": {
+              "ERL_AFLAGS": "+JMsingle true"
+            },
+            "reason": "Erlang native terminal driver failed under ARM64-to-AMD64 execution; try the upstream single-mapping JIT compatibility option once.",
+            "sources": [
+              "https://www.erlang.org/doc/apps/erts/erl_cmd.html",
+              "https://github.com/erlang/otp/issues/10355"
+            ],
+            "effect": "Use single-mapped RWX memory for service JIT code instead of dual W/X mappings. Container privileges, selected image/platform and test scope remain unchanged."
+          }
+        ]
+      },
+      "test": {
+        "python": "/opt/venv/bin/python",
+        "cwd": ".",
+        "roots": [
+          "tests"
+        ],
+        "imports": [],
+        "runner": "command",
+        "command": "bash -eo pipefail -c 'coverage run --omit=*/preparation -m unittest discover -s tests -p \"test_*.py\"'",
+        "per_test_timeout": 1000,
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "OS": "ubuntu-latest",
+          "REPO_ENV_TEST_TIMEOUT_FIXED": "1"
+        },
+        "services": []
+      }
+    },
+    "ci_recipe_evidence_sha256": "cb022af2c7431ae84901a0083ba590f1b128a75793ea3722731052a36d37a3d1",
+    "source_symlinks": {
+      "policy": "preserve-no-follow-v1",
+      "count": 0,
+      "links": [],
+      "external_targets_read": false,
+      "blocking": false
+    },
+    "ci_artifact_inputs_sha256": {
+      "probe.py": "92f7377523cd5b037ca1770d544e591cdf6f4eba1d6e2094610593f5f67bce87",
+      "source-manifest.json": "b95d5fbf6eb89c5867f6c38f978fc13e99259eb9e021f3fed47e9a4856b25812",
+      "contract.json": "356a983569fad78f7baeb23ea31f7a68d98ba04ad2a7fb215df723fa6080c7c7"
+    },
+    "builder_runtime": {
+      "version": "0.21.315",
+      "runtime_id": "f5bbc8952ddd4a508eb1c99737e966c8",
+      "process_id": 4674,
+      "source_sha256": "1467c1661b703cef5b0e45e259c6a58cf2c51f3682f3e456617cf6db563198dd",
+      "source_hash_scope": "package_import_snapshot",
+      "probe_sha256": "92f7377523cd5b037ca1770d544e591cdf6f4eba1d6e2094610593f5f67bce87",
+      "probe_hash_scope": "package_import_snapshot; delivered harness hashes are recorded separately",
+      "loaded_code_sha256": "58e8ad1938094ae7b0d34fd5b7739f2ea1e423d105188bf702327a7abbdc298a",
+      "loaded_source_state": "matches_startup_snapshot",
+      "module_execution_count": 364,
+      "disk_source_sha256": "d416f550fc189bfafc91736f8ce16dae864f723b2ddba05837136634b3ef797e",
+      "disk_version": "0.21.315",
+      "disk_changed_since_startup": true,
+      "disk_changed_files": [
+        "execution/docker.py",
+        "execution/runtime_probe.py",
+        "infra/test_progress.py",
+        "validation/contracts.py"
+      ],
+      "module_loading_policy": "immutable_package_snapshot",
+      "acceptance_policy": "three-layers-passing-v2",
+      "validation_hostname": "repo-env-validation"
+    },
+    "base_image": "python:3.8-slim-bookworm@sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f",
+    "platform": "linux/amd64",
+    "dockerfile_format": 10,
+    "provisioning_policy": {
+      "user": "0:0",
+      "exploration_no_new_privileges": true,
+      "scope": "bootstrap_installation_and_constructed_image",
+      "owner": "controller"
+    },
+    "plan_sha256": "6882a9216d56d68a5f2f59e2fd9e37610c241ad9dc76c47061550262ba2c1ee1",
+    "dockerfile_sha256": "c2c56ebe50adc5e1069ab9ddd10d5a38c73f28ccd5af92380e6dc9cf5c1c3cb2",
+    "source_manifest_sha256": "b95d5fbf6eb89c5867f6c38f978fc13e99259eb9e021f3fed47e9a4856b25812",
+    "harness_delivery": "controller_temporary_copy",
+    "runtime_contract_sha256": "37b7e0d9b660c26108a8f3afcea7d9ff99de71701d6258a1ae89fd19ea4caa00",
+    "github_api_auth_configured": true
+  },
+  "tool_versions": {},
+  "controller": {
+    "requested_python": null,
+    "requested_platform": null,
+    "host_architecture": "arm64",
+    "builder_mode": "temporary_container_checkpointed",
+    "test_network": "bridge",
+    "dependency_profile": "auto",
+    "vcs_prerequisites": {
+      "requirements": [],
+      "deferred": []
+    },
+    "repository_services_enabled": true,
+    "managed_debian_transport": true,
+    "native_build_prerequisites": {
+      "policy": "source-capable-installation-v1",
+      "baseline": [
+        "build-essential",
+        "patch",
+        "pkg-config"
+      ],
+      "packages": [
+        "build-essential",
+        "patch",
+        "pkg-config"
+      ],
+      "consumers": [
+        {
+          "step": "bootstrap-pip",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "ci-test-prereq-01",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "try-pre-445-transformers",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "ci-test-prereq-02",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "ci-test-prereq-03",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "prepare-build-wheels",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        }
+      ],
+      "build_commands": [],
+      "scope": "System build capabilities for direct and transitive source builds; not repository dependency declarations or proof of build success."
+    },
+    "target_platform": "linux/amd64",
+    "target_platform_source": "github_actions",
+    "target_platform_detail": ".github/workflows/library_tests.yml:run-full-tests-suit runs-on='ubuntu-latest'",
+    "runtime_capabilities": {
+      "plan_field": "test.runtime_capabilities",
+      "repair_field": "test_updates.runtime_capabilities",
+      "allowed": [
+        "SETUID",
+        "SETGID"
+      ],
+      "default": [],
+      "scope": "Explicit opt-in for container-local uid/gid transitions required by real installed programs, for example sudo. Supply repository or runtime evidence and retain the original commands. These capabilities do not install sudo or configure a supervisor.",
+      "policy": "The controller retains cap-drop ALL, no-new-privileges, private PID namespaces, existing network policy and no host mounts; adds only the listed capabilities to fresh project validation containers. No privileged mode or other capabilities are supported.",
+      "verification": "Configuration is a hypothesis. The original commands and tests must execute successfully in Builder and fresh Evaluator; no stubs or synthetic success."
+    },
+    "process_session": {
+      "supported": {
+        "login_identity": "current_user"
+      },
+      "plan_field": "test.process_session",
+      "repair_field": "test_updates.process_session",
+      "scope": "Initialize the real Linux process login identity before unchanged tests; available to Builder and clean Evaluator. Does not replace Python APIs or stdin.",
+      "verification": "Runtime reports the observed loginuid/getlogin result; configuration alone is not success."
+    },
+    "service_requirements": {
+      "status": "unknown",
+      "configured_services": [],
+      "observations": [],
+      "runtime_verified": false,
+      "instruction": "No detected/configured services does not mean no service requirements. Inspect the selected tests and fixture lifecycle. Propose missing service support when evidence warrants it, or explain how the existing test setup provides it. Unknown alone does not block execution; validate any proposal with the original tests."
+    },
+    "runtime_repair_enabled": true,
+    "dependency_profile_decision": {
+      "mode": "cpu_preferred",
+      "executor": "docker-linux-cpu",
+      "index": "https://download.pytorch.org/whl/cpu",
+      "source": "https://docs.pytorch.org/get-started/previous-versions/",
+      "repository_files_modified": false,
+      "lock_policy": "framework_version_constraints"
+    }
+  },
+  "artifact_source_hints": [],
+  "artifact_source_cache": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/.artifact-sources",
+  "artifact_run_history": "/Users/bin/Desktop/auto-env-agent-evaluate/runs"
+}
