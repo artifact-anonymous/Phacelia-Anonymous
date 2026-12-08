@@ -1,0 +1,83 @@
+{
+  "controller": {
+    "host_architecture": "arm64",
+    "requested_platform": null,
+    "requested_python": null,
+    "target_platform": "linux/amd64"
+  },
+  "remote_actions": {
+    "schneegans/dynamic-badges-action@v1.9.0": {
+      "files": {
+        "action.yml": {
+          "content": "# SPDX-FileCopyrightText: Simon Schneegans <code@simonschneegans.de>\n# SPDX-License-Identifier: MIT\n\nname: \"Dynamic Badges\"\ndescription: \"Create badges via shields.io/endpoint for your README.md which may change with every commit.\"\nbranding:\n  icon: \"tag\"\n  color: \"green\"\ninputs:\n  auth:\n    description: \"Your secret with the gist scope\"\n    required: true\n  gistID:\n    description: \"The ID of the gist to use\"\n    required: true\n  filename:\n    description: \"The *.json or *.svg filename of the badge data\"\n    required: true\n  label:\n    description: \"The left text of the badge\"\n    required: true\n  message:\n    description: \"The right text of the badge\"\n    required: true\n  host:\n    description: \"The base URL of the gist API\"\n    default: \"https://api.github.com/gists/\"\n    required: false\n  forceUpdate:\n    description: \"If set to true, the gist will be updated even if the content did not change\"\n    default: \"false\"\n    required: false\n  labelColor:\n    description: \"The left color of the badge\"\n    required: false\n  color:\n    description: \"The right color of the badge\"\n    required: false\n  isError:\n    description: \"The color will be red and cannot be overridden\"\n    required: false\n  namedLogo:\n    description: \"A logo name from simpleicons.org\"\n    required: false\n  logoSvg:\n    description: \"An svg-string to be used as logo\"\n    required: false\n  logoColor:\n    description: \"The color for the logo\"\n    required: false\n  logoWidth:\n    description: \"The space allocated for the logo\"\n    required: false\n  logoPosition:\n    description: \"The position of the logo\"\n    required: false\n  style:\n    description: 'The style like \"flat\" or \"social\"'\n    required: false\n  cacheSeconds:\n    description: \"The cache lifetime in seconds (must be greater than 300)\"\n    required: false\n  valColorRange:\n    description: \"A numerical value used to define the message color. Usually this should be between maxColorRange and minColorRange. This is required if you want to use the color range feature.\"\n    required: false\n  maxColorRange:\n    description: \"If valColorRange assumes this value, the badge will be green. This is required if you want to use the color range feature.\"\n    required: false\n  minColorRange:\n    description: \"If valColorRange assumes this value, the badge will be red. This is required if you want to use the color range feature.\"\n    required: false\n  invertColorRange:\n    description: \"If the range should be inverted, causing a smaller value to have green color. Defaults to false.\"\n    required: false\n  colorRangeSaturation:\n    description: \"Saturation used by the color range feature. Defaults to 100.\"\n    required: false\n  colorRangeLightness:\n    description: \"Lightness used by the color range feature. Defaults to 40.\"\n    required: false\nruns:\n  using: \"node24\"\n  main: \"index.js\"\n",
+          "sha256": "e4ba86e6773214c036c5725d5de0e734229dff15f4d2b4b28677abac5396a5af",
+          "url": "https://raw.githubusercontent.com/schneegans/dynamic-badges-action/v1.9.0/action.yml"
+        },
+        "index.js": {
+          "content": "//////////////////////////////////////////////////////////////////////////////////////////\n//                    This file is part of the Dynamic Badges Action                    //\n// It may be used under the terms of the MIT license. See the LICENSE file for details. //\n//////////////////////////////////////////////////////////////////////////////////////////\n\n// SPDX-FileCopyrightText: Simon Schneegans <code@simonschneegans.de>\n// SPDX-License-Identifier: MIT\n\nimport core from \"@actions/core\";\nimport { makeBadge } from \"badge-maker\";\n\nconst gistUrl = new URL(core.getInput(\"gistID\"), core.getInput(\"host\"));\n\n// Combined headers logic to keep authentication uniform\nfunction getHeaders() {\n  return new Headers([\n    [\"Content-Type\", \"application/json\"],\n    [\"User-Agent\", \"Schneegans\"],\n    [\"Accept\", \"application/vnd.github+json\"],\n    [\"X-GitHub-Api-Version\", \"2026-03-10\"],\n    [\"Authorization\", `Bearer ${core.getInput(\"auth\")}`],\n  ]);\n}\n\nasync function updateGist(body) {\n  const headers = getHeaders();\n  headers.append(\"Content-Length\", String(new TextEncoder().encode(body).length));\n\n  // https://docs.github.com/en/rest/gists/gists?apiVersion=2026-03-10&versionId=free-pro-team%40latest&productId=rest#update-a-gi\n  const response = await fetch(gistUrl, {\n    method: \"PATCH\", \n    headers,\n    body,\n  });\n\n  if (!response.ok) {\n    throw new Error(`Failed to update gist, response status code: ${response.status} ${response.statusText}`);\n  }\n\n  console.log(\"Success!\");\n}\n\n// Top-level async runner block to prevent the Node process from dying early\nasync function run() {\n  try {\n    const auth = core.getInput(\"auth\");\n\n    if (typeof auth !== 'string' || auth.trim() === '') {\n      throw new Error(\"Missing auth secret\");\n    }\n    \n    let data = {\n      label: core.getInput(\"label\"),\n      message: core.getInput(\"message\"),\n    };\n\n    const filename = core.getInput(\"filename\");\n    const isSvgFile = filename.endsWith(\".svg\");\n\n    if (!isSvgFile) {\n      data.schemaVersion = 1;\n    }\n\n    // Compute the message color based on the given inputs.\n    const color = core.getInput(\"color\");\n    const valColorRange = core.getInput(\"valColorRange\");\n    const minColorRange = core.getInput(\"minColorRange\");\n    const maxColorRange = core.getInput(\"maxColorRange\");\n    const invertColorRange = core.getInput(\"invertColorRange\");\n    const colorRangeSaturation = core.getInput(\"colorRangeSaturation\");\n    const colorRangeLightness = core.getInput(\"colorRangeLightness\");\n\n    if (minColorRange != \"\" && maxColorRange != \"\" && valColorRange != \"\") {\n      const max = parseFloat(maxColorRange);\n      const min = parseFloat(minColorRange);\n      let val = parseFloat(valColorRange);\n\n      if (val < min) val = min;\n      if (val > max) val = max;\n\n      let hue = 0;\n      if (invertColorRange == \"\") {\n        hue = Math.floor(((val - min) / (max - min)) * 120);\n      } else {\n        hue = Math.floor(((max - val) / (max - min)) * 120);\n      }\n\n      let sat = 100;\n      if (colorRangeSaturation != \"\") {\n        sat = parseFloat(colorRangeSaturation);\n      }\n\n      let lig = 40;\n      if (colorRangeLightness != \"\") {\n        lig = parseFloat(colorRangeLightness);\n      }\n\n      data.color = \"hsl(\" + hue + \", \" + sat + \"%, \" + lig + \"%)\";\n    } else if (color != \"\") {\n      data.color = color;\n    }\n\n    // Get all optional attributes and add them to the content object if given.\n    const labelColor = core.getInput(\"labelColor\");\n    const isError = core.getInput(\"isError\");\n    const namedLogo = core.getInput(\"namedLogo\");\n    const logoSvg = core.getInput(\"logoSvg\");\n    const logoColor = core.getInput(\"logoColor\");\n    const logoWidth = core.getInput(\"logoWidth\");\n    const logoPosition = core.getInput(\"logoPosition\");\n    const style = core.getInput(\"style\");\n    const cacheSeconds = core.getInput(\"cacheSeconds\");\n\n    if (labelColor != \"\") {\n      data.labelColor = labelColor;\n    }\n\n    if (!isSvgFile && isError != \"\") {\n      data.isError = isError;\n    }\n\n    if (!isSvgFile && namedLogo != \"\") {\n      data.namedLogo = namedLogo;\n    }\n\n    if (!isSvgFile && logoSvg != \"\") {\n      data.logoSvg = logoSvg;\n    }\n\n    if (!isSvgFile && logoColor != \"\") {\n      data.logoColor = logoColor;\n    }\n\n    if (!isSvgFile && logoWidth != \"\") {\n      data.logoWidth = parseInt(logoWidth);\n    }\n\n    if (!isSvgFile && logoPosition != \"\") {\n      data.logoPosition = logoPosition;\n    }\n\n    if (style != \"\") {\n      data.style = style;\n    }\n\n    if (!isSvgFile && cacheSeconds != \"\") {\n      data.cacheSeconds = parseInt(cacheSeconds);\n    }\n\n    let content = \"\";\n\n    if (isSvgFile) {\n      content = makeBadge(data);\n    } else {\n      content = JSON.stringify(data);\n    }\n\n    const body = JSON.stringify({ files: { [filename]: { content } } });\n\n    if (core.getBooleanInput(\"forceUpdate\")) {\n      await updateGist(body); \n    } else {\n      // Get the old gist.\n      const response = await fetch(gistUrl, {\n        method: \"GET\",\n        headers: getHeaders(),\n      });\n\n      if (!response.ok) {\n        throw new Error(`Failed to get gist: ${response.status} ${response.statusText}`);\n      }\n\n      const oldGist = await response.json();\n      let shouldUpdate = true;\n\n      if (oldGist?.files?.[filename]) {\n        const oldContent = oldGist.files[filename].content;\n\n        if (oldContent === content) {\n          console.log(`Content did not change, not updating gist at ${filename}.`);\n          shouldUpdate = false;\n        }\n      }\n\n      if (shouldUpdate) {\n        if (oldGist?.files?.[filename]) {\n          console.log(`Content changed, updating gist at ${filename}.`);\n        } else {\n          console.log(`Content didn't exist, creating gist at ${filename}.`);\n        }\n\n        await updateGist(body); \n      }\n    }\n  } catch (error) {\n    core.setFailed(error.message || error);\n  }\n}\n\n// Fire the runner execution\nrun();\n",
+          "sha256": "7014e3d7b474333ba0c1d734a1b6bb6c29dd3fcc0a884f2670737830234fb806",
+          "url": "https://raw.githubusercontent.com/schneegans/dynamic-badges-action/v1.9.0/index.js"
+        }
+      },
+      "identity": "sha256_of_downloaded_contents",
+      "implementation_collected": true,
+      "implementation_resources": [
+        "index.js"
+      ],
+      "status": "collected",
+      "uses": "schneegans/dynamic-badges-action@v1.9.0"
+    }
+  },
+  "remote_workflows": {},
+  "schema_version": 1,
+  "source": {
+    "commit": "057dba459cd30234ed80e0ecf82faf69819be0fb",
+    "git_history": {
+      "acquisition": {
+        "commit": "057dba459cd30234ed80e0ecf82faf69819be0fb",
+        "mandatory": false,
+        "requested_complete": false,
+        "requested_tags": false,
+        "status": "not_needed"
+      },
+      "ci_requirements": {
+        "complete": false,
+        "recursive_submodules": false,
+        "sources": [],
+        "submodules": false,
+        "tags": false
+      },
+      "complete": false,
+      "scm_required": false,
+      "tags_complete": false,
+      "version_source": {
+        "consumers": [
+          {
+            "attr": "hydropandas.version.__version__",
+            "file": "pyproject.toml",
+            "kind": "version.attr",
+            "literal": false
+          }
+        ],
+        "declared_scm": false,
+        "diagnostics": [],
+        "evidence": [],
+        "providers": [],
+        "requires_git": false,
+        "requires_history": false,
+        "requires_tags": false,
+        "status": "unresolved"
+      }
+    },
+    "repository": "https://github.com/artesiawater/hydropandas.git",
+    "requested_version": "057dba459cd30234ed80e0ecf82faf69819be0fb",
+    "submodules": {
+      "initialized": false,
+      "recursive": false,
+      "requested": false,
+      "source": "none"
+    }
+  },
+  "source_manifest_sha256": "cdf5852af89a3278d588dcce85fa8a580b40bb54ea4d080391464bae2d335e1f",
+  "tool_versions": {}
+}
