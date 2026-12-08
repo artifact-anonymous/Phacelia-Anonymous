@@ -1,0 +1,660 @@
+{
+  "schema_version": 1,
+  "files": {
+    "pyproject.toml": "[tool.poetry]\nname = \"langchain-postgres\"\nversion = \"0.0.12\"\ndescription = \"An integration package connecting Postgres and LangChain\"\nauthors = []\nreadme = \"README.md\"\nrepository = \"https://github.com/langchain-ai/langchain-postgres\"\nlicense = \"MIT\"\n\n[tool.poetry.urls]\n\"Source Code\" = \"https://github.com/langchain-ai/langchain-postgres/tree/master/langchain_postgres\"\n\n[tool.poetry.dependencies]\npython = \"^3.9\"\nlangchain-core = \">=0.2.13,<0.4.0\"\npsycopg = \"^3\"\npsycopg-pool = \"^3.2.1\"\nsqlalchemy = \"^2\"\npgvector = \"^0.2.5\"\nnumpy = \"^1\"\n\n[tool.poetry.group.docs.dependencies]\n\n[tool.poetry.group.dev.dependencies]\njupyterlab = \"^3.6.1\"\n\n\n[tool.poetry.group.test]\noptional = true\n\n[tool.poetry.group.test.dependencies]\npytest = \"^7.4.3\"\npytest-asyncio = \"^0.23.2\"\npytest-socket = \"^0.7.0\"\npytest-cov = \"^5.0.0\"\npytest-timeout = \"^2.3.1\"\nlangchain-tests = \"0.3.7\"\n\n[tool.poetry.group.codespell]\noptional = true\n\n[tool.poetry.group.codespell.dependencies]\ncodespell = \"^2.2.6\"\n\n[tool.poetry.group.lint]\noptional = true\n\n[tool.poetry.group.lint.dependencies]\nruff = \"^0.1.8\"\n\n[tool.poetry.group.typing.dependencies]\nmypy = \"^1.7.1\"\n\n[tool.ruff.lint]\nselect = [\n  \"E\",    # pycodestyle\n  \"F\",    # pyflakes\n  \"I\",    # isort\n  \"T201\", # print\n]\n\n[tool.mypy]\ndisallow_untyped_defs = \"True\"\n\n[tool.coverage.run]\nomit = [\"tests/*\"]\n\n[build-system]\nrequires = [\"poetry-core>=1.0.0\"]\nbuild-backend = \"poetry.core.masonry.api\"\n\n[tool.pytest.ini_options]\n# --strict-markers will raise errors on unknown marks.\n# https://docs.pytest.org/en/7.1.x/how-to/mark.html#raising-errors-on-unknown-marks\n#\n# https://docs.pytest.org/en/7.1.x/reference/reference.html\n# --strict-config       any warnings encountered while parsing the `pytest`\n#                       section of the configuration file raise errors.\n#\n# https://github.com/tophat/syrupy\n# --snapshot-warn-unused    Prints a warning on unused snapshots rather than fail the test suite.\naddopts = \"--strict-markers --strict-config --durations=5\"\n# Global timeout for all tests. There should be a good reason for a test to \n# takemore than 30 seconds.\ntimeout = 30\n# Registering custom markers.\n# https://docs.pytest.org/en/7.1.x/example/markers.html#registering-markers\nmarkers = []\nasyncio_mode = \"auto\"\n\n[tool.codespell]\nskip = '.git,*.pdf,*.svg,*.pdf,*.yaml,*.ipynb,poetry.lock,*.min.js,*.css,package-lock.json,example_data,_dist,examples,templates,*.trig'\nignore-regex = '.*(Stati Uniti|Tense=Pres).*'\nignore-words-list = 'momento,collison,ned,foor,reworkd,parth,whats,aapply,mysogyny,unsecure,damon,crate,aadd,symbl,precesses,accademia,nin'\n",
+    "Makefile": ".PHONY: all lint format test help\n\n# Default target executed when no arguments are given to make.\nall: help\n\n######################\n# TESTING AND COVERAGE\n######################\n\n# Define a variable for the test file path.\nTEST_FILE ?= tests/unit_tests/\n\ntest:\n\tpoetry run pytest --disable-socket --allow-unix-socket $(TEST_FILE)\n\ntest_watch:\n\tpoetry run ptw . -- $(TEST_FILE)\n\n\n######################\n# LINTING AND FORMATTING\n######################\n\n# Define a variable for Python and notebook files.\nlint format: PYTHON_FILES=.\nlint_diff format_diff: PYTHON_FILES=$(shell git diff --relative=. --name-only --diff-filter=d master | grep -E '\\.py$$|\\.ipynb$$')\n\nlint lint_diff:\n\t[ \"$(PYTHON_FILES)\" = \"\" ] ||\tpoetry run ruff format $(PYTHON_FILES) --diff\n\t[ \"$(PYTHON_FILES)\" = \"\" ] || poetry run mypy $(PYTHON_FILES)\n\nformat format_diff:\n\t[ \"$(PYTHON_FILES)\" = \"\" ] || poetry run ruff format $(PYTHON_FILES)\n\t[ \"$(PYTHON_FILES)\" = \"\" ] || poetry run ruff --fix $(PYTHON_FILES)\n\nspell_check:\n\tpoetry run codespell --toml pyproject.toml\n\nspell_fix:\n\tpoetry run codespell --toml pyproject.toml -w\n\n######################\n# HELP\n######################\n\nhelp:\n\t@echo '===================='\n\t@echo '-- LINTING --'\n\t@echo 'format                       - run code formatters'\n\t@echo 'lint                         - run linters'\n\t@echo 'spell_check                 \t- run codespell on the project'\n\t@echo 'spell_fix                \t\t- run codespell on the project and fix the errors'\n\t@echo '-- TESTS --'\n\t@echo 'coverage                     - run unit tests and generate coverage report'\n\t@echo 'test                         - run unit tests'\n\t@echo 'test TEST_FILE=<test_file>   - run all tests in file'\n\t@echo '-- DOCUMENTATION tasks are from the top-level Makefile --'\n",
+    "docker-compose.yml": "# Use to test langchain-postgres\nversion: \"3\"\nname: langchain-postgres\n\nservices:\n  postgres:\n    image: postgres:16\n    environment:\n      POSTGRES_DB: langchain\n      POSTGRES_USER: langchain\n      POSTGRES_PASSWORD: langchain\n    ports:\n      - \"6023:5432\"\n    command: |\n      postgres -c log_statement=all\n    healthcheck:\n      test:\n        [\n          \"CMD-SHELL\",\n          \"psql postgresql://langchain:langchain@localhost/langchain --command 'SELECT 1;' || exit 1\",\n        ]\n      interval: 5s\n      retries: 60\n    volumes:\n      - postgres_data:/var/lib/postgresql/data\n  pgvector:\n    # postgres with the pgvector extension\n    image: ankane/pgvector\n    environment:\n      POSTGRES_DB: langchain\n      POSTGRES_USER: langchain\n      POSTGRES_PASSWORD: langchain\n    ports:\n      - \"6024:5432\"\n    command: |\n      postgres -c log_statement=all\n    healthcheck:\n      test:\n        [\n          \"CMD-SHELL\",\n          \"psql postgresql://langchain:langchain@localhost/langchain --command 'SELECT 1;' || exit 1\",\n        ]\n      interval: 5s\n      retries: 60\n    volumes:\n      - postgres_data_pgvector:/var/lib/postgresql/data\n\nvolumes:\n  postgres_data:\n  postgres_data_pgvector:\n",
+    ".github/workflows/_lint.yml": "name: lint\n\non:\n  workflow_call:\n    inputs:\n      working-directory:\n        required: true\n        type: string\n        description: \"From which folder this pipeline executes\"\n\nenv:\n  POETRY_VERSION: \"1.7.1\"\n  WORKDIR: ${{ inputs.working-directory == '' && '.' || inputs.working-directory }}\n\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      # This number is set \"by eye\": we want it to be big enough\n      # so that it's bigger than the number of commits in any reasonable PR,\n      # and also as small as possible since increasing the number makes\n      # the initial `git fetch` slower.\n      FETCH_DEPTH: 50\n    strategy:\n      matrix:\n        # Only lint on the min and max supported Python versions.\n        # It's extremely unlikely that there's a lint issue on any version in between\n        # that doesn't show up on the min or max versions.\n        #\n        # GitHub rate-limits how many jobs can be running at any one time.\n        # Starting new jobs is also relatively slow,\n        # so linting on fewer versions makes CI faster.\n        python-version:\n          - \"3.9\"\n          - \"3.11\"\n    steps:\n      - uses: actions/checkout@v3\n      - name: Set up Python ${{ matrix.python-version }} + Poetry ${{ env.POETRY_VERSION }}\n        uses: \"./.github/actions/poetry_setup\"\n        with:\n          python-version: ${{ matrix.python-version }}\n          poetry-version: ${{ env.POETRY_VERSION }}\n          working-directory: ${{ inputs.working-directory }}\n          cache-key: lint-with-extras\n\n      - name: Check Poetry File\n        shell: bash\n        working-directory: ${{ inputs.working-directory }}\n        run: |\n          poetry check\n\n      - name: Check lock file\n        shell: bash\n        working-directory: ${{ inputs.working-directory }}\n        run: |\n          poetry lock --check\n\n      - name: Install dependencies\n        # Also installs dev/lint/test/typing dependencies, to ensure we have\n        # type hints for as many of our libraries as possible.\n        # This helps catch errors that require dependencies to be spotted, for example:\n        # https://github.com/langchain-ai/langchain/pull/10249/files#diff-935185cd488d015f026dcd9e19616ff62863e8cde8c0bee70318d3ccbca98341\n        #\n        # If you change this configuration, make sure to change the `cache-key`\n        # in the `poetry_setup` action above to stop using the old cache.\n        # It doesn't matter how you change it, any change will cause a cache-bust.\n        working-directory: ${{ inputs.working-directory }}\n        run: |\n          poetry install --with dev,lint,test,typing\n\n      - name: Get .mypy_cache to speed up mypy\n        uses: actions/cache@v3\n        env:\n          SEGMENT_DOWNLOAD_TIMEOUT_MIN: \"2\"\n        with:\n          path: |\n            ${{ env.WORKDIR }}/.mypy_cache\n          key: mypy-${{ runner.os }}-${{ runner.arch }}-py${{ matrix.python-version }}-${{ inputs.working-directory }}-${{ hashFiles(format('{0}/poetry.lock', env.WORKDIR)) }}\n\n      - name: Analysing the code with our lint\n        working-directory: ${{ inputs.working-directory }}\n        run: |\n          make lint\n",
+    ".github/workflows/_release.yml": "name: release\n\non:\n  workflow_call:\n    inputs:\n      working-directory:\n        required: true\n        type: string\n        description: \"From which folder this pipeline executes\"\n  workflow_dispatch:\n    inputs:\n      working-directory:\n        required: true\n        type: string\n        default: '.'\n\nenv:\n  POETRY_VERSION: \"1.7.1\"\n\njobs:\n  if_release:\n    # Disallow publishing from branches that aren't `main`.\n    if: github.ref == 'refs/heads/main'\n    runs-on: ubuntu-latest\n    permissions:\n      # This permission is used for trusted publishing:\n      # https://blog.pypi.org/posts/2023-04-20-introducing-trusted-publishers/\n      #\n      # Trusted publishing has to also be configured on PyPI for each package:\n      # https://docs.pypi.org/trusted-publishers/adding-a-publisher/\n      id-token: write\n\n      # This permission is needed by `ncipollo/release-action` to create the GitHub release.\n      contents: write\n    defaults:\n      run:\n        working-directory: ${{ inputs.working-directory }}\n    steps:\n      - uses: actions/checkout@v3\n\n      - name: Set up Python + Poetry ${{ env.POETRY_VERSION }}\n        uses: \"./.github/actions/poetry_setup\"\n        with:\n          python-version: \"3.10\"\n          poetry-version: ${{ env.POETRY_VERSION }}\n          working-directory: ${{ inputs.working-directory }}\n          cache-key: release\n\n      - name: Build project for distribution\n        run: poetry build\n      - name: Check Version\n        id: check-version\n        run: |\n          echo version=$(poetry version --short) >> $GITHUB_OUTPUT\n      - name: Create Release\n        uses: ncipollo/release-action@v1\n        with:\n          artifacts: \"dist/*\"\n          token: ${{ secrets.GITHUB_TOKEN }}\n          draft: false\n          generateReleaseNotes: true\n          tag: v${{ steps.check-version.outputs.version }}\n          commit: main\n      - name: Publish package distributions to PyPI\n        uses: pypa/gh-action-pypi-publish@release/v1\n        with:\n          packages-dir: ${{ inputs.working-directory }}/dist/\n          verbose: true\n          print-hash: true\n          # Temp workaround since attestations are on by default as of gh-action-pypi-publish v1.11.0\n          attestations: false\n",
+    ".github/workflows/_test.yml": "name: test\n\non:\n  workflow_call:\n    inputs:\n      working-directory:\n        required: true\n        type: string\n        description: \"From which folder this pipeline executes\"\n\nenv:\n  POETRY_VERSION: \"1.7.1\"\n\njobs:\n  build:\n    defaults:\n      run:\n        working-directory: ${{ inputs.working-directory }}\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version:\n          - \"3.9\"\n          - \"3.10\"\n          - \"3.11\"\n    name: Python ${{ matrix.python-version }}\n    steps:\n      - uses: actions/checkout@v3\n\n      - name: Set up Python ${{ matrix.python-version }} + Poetry ${{ env.POETRY_VERSION }}\n        uses: \"./.github/actions/poetry_setup\"\n        with:\n          python-version: ${{ matrix.python-version }}\n          poetry-version: ${{ env.POETRY_VERSION }}\n          working-directory: ${{ inputs.working-directory }}\n          cache-key: core\n\n      - name: Install dependencies\n        shell: bash\n        run: poetry install\n\n      - name: Run core tests\n        shell: bash\n        run: make test\n\n      - name: Ensure the tests did not create any additional files\n        shell: bash\n        run: |\n          set -eu\n\n          STATUS=\"$(git status)\"\n          echo \"$STATUS\"\n\n          # grep will exit non-zero if the target message isn't found,\n          # and `set -e` above will cause the step to fail.\n          echo \"$STATUS\" | grep 'nothing to commit, working tree clean'\n",
+    ".github/workflows/ci.yml": "---\nname: Run CI Tests\n\non:\n  push:\n    branches: [ main ]\n  pull_request:\n  workflow_dispatch:  # Allows to trigger the workflow manually in GitHub UI\n\n# If another push to the same PR or branch happens while this workflow is still running,\n# cancel the earlier run in favor of the next run.\n#\n# There's no point in testing an outdated version of the code. GitHub only allows\n# a limited number of job runners to be active at the same time, so it's better to cancel\n# pointless jobs early so that more useful jobs can run sooner.\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: true\n\nenv:\n  POETRY_VERSION: \"1.7.1\"\n  WORKDIR: \".\"\n\njobs:\n  lint:\n    uses:\n      ./.github/workflows/_lint.yml\n    with:\n      working-directory: .\n    secrets: inherit\n  test:\n    timeout-minutes: 5\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: ${{ env.WORKDIR }}\n    services:\n      postgres:\n        # ensure postgres version this stays in sync with prod database\n        # and with postgres version used in docker compose\n        # Testing with postgres that has the pg vector extension\n        image: ankane/pgvector\n        env:\n          # optional (defaults to `postgres`)\n          POSTGRES_DB: langchain_test\n          # required\n          POSTGRES_PASSWORD: langchain\n          # optional (defaults to `5432`)\n          POSTGRES_PORT: 5432\n          # optional (defaults to `postgres`)\n          POSTGRES_USER: langchain\n        ports:\n          # maps tcp port 5432 on service container to the host\n          - 5432:5432\n        # set health checks to wait until postgres has started\n        options: >-\n          --health-cmd pg_isready\n          --health-interval 3s\n          --health-timeout 5s\n          --health-retries 10\n    strategy:\n      matrix:\n        python-version:\n          - \"3.9\"\n          - \"3.10\"\n          - \"3.11\"\n    name: Python ${{ matrix.python-version }} tests\n    steps:\n      - uses: actions/checkout@v3\n      - name: Set up Python ${{ matrix.python-version }} + Poetry ${{ env.POETRY_VERSION }}\n        uses: \"./.github/actions/poetry_setup\"\n        with:\n          python-version: ${{ matrix.python-version }}\n          poetry-version: ${{ env.POETRY_VERSION }}\n          working-directory: ${{ env.WORKDIR }}\n          cache-key: langchain-extract-all\n      - name: Test database connection\n        run: |\n          # Set up postgresql-client\n          sudo apt-get install -y postgresql-client\n          # Test psql connection\n          psql -h localhost -p 5432 -U langchain -d langchain_test -c \"SELECT 1;\"\n        env:\n          # postgress password is required; alternatively, you can run:\n          # `PGPASSWORD=postgres_password psql ...`\n          PGPASSWORD: langchain\n\n      - name: Install dependencies\n        shell: bash\n        run: |\n          echo \"Running tests, installing dependencies with poetry...\"\n          poetry install --with test,lint,typing,docs\n      - name: Run tests\n        run: make test\n        env:\n          POSTGRES_DB: langchain_test\n          POSTGRES_PASSWORD: langchain\n          POSTGRES_USER: langchain\n          POSTGRES_HOST: localhost\n          POSTGRES_PORT: 5432\n      - name: Ensure the tests did not create any additional files\n        shell: bash\n        run: |\n          set -eu\n\n          STATUS=\"$(git status)\"\n          echo \"$STATUS\"\n\n          # grep will exit non-zero if the target message isn't found,\n          # and `set -e` above will cause the step to fail.\n          echo \"$STATUS\" | grep 'nothing to commit, working tree clean'\n",
+    "README.md": "# langchain-postgres\n\n[![Release Notes](https://img.shields.io/github/release/langchain-ai/langchain-postgres)](https://github.com/langchain-ai/langchain-postgres/releases)\n[![CI](https://github.com/langchain-ai/langchain-postgres/actions/workflows/ci.yml/badge.svg)](https://github.com/langchain-ai/langchain-postgres/actions/workflows/ci.yml)\n[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)\n[![Twitter](https://img.shields.io/twitter/url/https/twitter.com/langchainai.svg?style=social&label=Follow%20%40LangChainAI)](https://twitter.com/langchainai)\n[![](https://dcbadge.vercel.app/api/server/6adMQxSpJS?compact=true&style=flat)](https://discord.gg/6adMQxSpJS)\n[![Open Issues](https://img.shields.io/github/issues-raw/langchain-ai/langchain-postgres)](https://github.com/langchain-ai/langchain-postgres/issues)\n\nThe `langchain-postgres` package implementations of core LangChain abstractions using `Postgres`.\n\nThe package is released under the MIT license. \n\nFeel free to use the abstraction as provided or else modify them / extend them as appropriate for your own application.\n\n## Requirements\n\nThe package currently only supports the [psycogp3](https://www.psycopg.org/psycopg3/) driver.\n\n## Installation\n\n```bash\npip install -U langchain-postgres\n```\n\n## Change Log\n\n0.0.6: \n- Remove langgraph as a dependency as it was causing dependency conflicts.\n- Base interface for checkpointer changed in langgraph, so existing implementation would've broken regardless.\n\n## Usage\n\n### ChatMessageHistory\n\nThe chat message history abstraction helps to persist chat message history \nin a postgres table.\n\nPostgresChatMessageHistory is parameterized using a `table_name` and a `session_id`.\n\nThe `table_name` is the name of the table in the database where \nthe chat messages will be stored.\n\nThe `session_id` is a unique identifier for the chat session. It can be assigned\nby the caller using `uuid.uuid4()`.\n\n```python\nimport uuid\n\nfrom langchain_core.messages import SystemMessage, AIMessage, HumanMessage\nfrom langchain_postgres import PostgresChatMessageHistory\nimport psycopg\n\n# Establish a synchronous connection to the database\n# (or use psycopg.AsyncConnection for async)\nconn_info = ... # Fill in with your connection info\nsync_connection = psycopg.connect(conn_info)\n\n# Create the table schema (only needs to be done once)\ntable_name = \"chat_history\"\nPostgresChatMessageHistory.create_tables(sync_connection, table_name)\n\nsession_id = str(uuid.uuid4())\n\n# Initialize the chat history manager\nchat_history = PostgresChatMessageHistory(\n    table_name,\n    session_id,\n    sync_connection=sync_connection\n)\n\n# Add messages to the chat history\nchat_history.add_messages([\n    SystemMessage(content=\"Meow\"),\n    AIMessage(content=\"woof\"),\n    HumanMessage(content=\"bark\"),\n])\n\nprint(chat_history.messages)\n```\n\n\n### Vectorstore\n\nSee example for the [PGVector vectorstore here](https://github.com/langchain-ai/langchain-postgres/blob/main/examples/vectorstore.ipynb)\n",
+    "poetry.lock": "# This file is automatically @generated by Poetry 1.8.5 and should not be changed by hand.\n\n[[package]]\nname = \"aiofiles\"\nversion = \"22.1.0\"\ndescription = \"File support for asyncio.\"\noptional = false\npython-versions = \">=3.7,<4.0\"\nfiles = [\n    {file = \"aiofiles-22.1.0-py3-none-any.whl\", hash = \"sha256:1142fa8e80dbae46bb6339573ad4c8c0841358f79c6eb50a493dceca14621bad\"},\n    {file = \"aiofiles-22.1.0.tar.gz\", hash = \"sha256:9107f1ca0b2a5553987a94a3c9959fe5b491fdf731389aa5b7b1bd0733e32de6\"},\n]\n\n[[package]]\nname = \"aiosqlite\"\nversion = \"0.20.0\"\ndescription = \"asyncio bridge to the standard sqlite3 module\"\noptional = false\npython-versions = \">=3.8\"\nfiles = [\n    {file = \"aiosqlite-0.20.0-py3-none-any.whl\", hash = \"sha256:36a1deaca0cac40ebe32aac9977a6e2bbc7f5189f23f4a54d5908986729e5bd6\"},\n    {file = \"aiosqlite-0.20.0.tar.gz\", hash = \"sha256:6d35c8c256637f4672f843c31021464090805bf925385ac39473fb16eaaca3d7\"},\n]\n\n[package.dependencies]\ntyping_extensions = \">=4.0\"\n\n[package.extras]\ndev = [\"attribution (==1.7.0)\", \"black (==24.2.0)\", \"coverage[toml] (==7.4.1)\", \"flake8 (==7.0.0)\", \"flake8-bugbear (==24.2.6)\", \"flit (==3.9.0)\", \"mypy (==1.8.0)\", \"ufmt (==2.3.0)\", \"usort (==1.0.8.post1)\"]\ndocs = [\"sphinx (==7.2.6)\", \"sphinx-mdinclude (==0.5.3)\"]\n\n[[package]]\nname = \"annotated-types\"\nversion = \"0.7.0\"\ndescription = \"Reusable constraint types to use with typing.Annotated\"\noptional = false\npython-versions = \">=3.8\"\nfiles = [\n    {file = \"annotated_types-0.7.0-py3-none-any.whl\", hash = \"sha256:1f02e8b43a8fbbc3f3e0d4f0f4bfc8131bcb4eebe8849b8e5c773f3a1c582a53\"},\n    {file = \"annotated_types-0.7.0.tar.gz\", hash = \"sha256:aff07c09a53a08bc8cfccb9c85b05f1aa9a2a6f23728d790723543408344ce89\"},\n]\n\n[[package]]\nname = \"anyio\"\nversion = \"4.4.0\"\ndescription = \"High level compatibility layer for multiple asynchronous event loop implementations\"\noptional = false\npython-versions = \">=3.8\"\nfiles = [\n    {file = \"anyio-4.4.0-py3-none-any.whl\", hash = \"sha256:c1b2d8f46a8a812513012e1107cb0e68c17159a7a594208005a57dc776e1bdc7\"},\n    {file = \"anyio-4.4.0.tar.gz\", hash = \"sha256:5aadc6a1bbb7cdb0bede386cac5e2940f5e2ff3aa20277e991cf028e0585ce94\"},\n]\n\n[package.dependencies]\nexceptiongroup = {version = \">=1.0.2\", markers = \"python_version < \\\"3.11\\\"\"}\nidna = \">=2.8\"\nsniffio = \">=1.1\"\ntyping-extensions = {version = \">=4.1\", markers = \"python_version < \\\"3.11\\\"\"}\n\n[package.extras]\ndoc = [\"Sphinx (>=7)\", \"packaging\", \"sphinx-autodoc-typehints (>=1.2.0)\", \"sphinx-rtd-theme\"]\ntest = [\"anyio[trio]\", \"coverage[toml] (>=7)\", \"exceptiongroup (>=1.2.0)\", \"hypothesis (>=4.0)\", \"psutil (>=5.9)\", \"pytest (>=7.0)\", \"pytest-mock (>=3.6.1)\", \"trustme\", \"uvloop (>=0.17)\"]\ntrio = [\"trio (>=0.23)\"]\n\n[[package]]\nname = \"appnope\"\nversion = \"0.1.4\"\ndescription = \"Disable App Nap on macOS >= 10.9\"\noptional = false\npython-versions = \">=3.6\"\nfiles = [\n    {file = \"appnope-0.1.4-py2.py3-none-any.whl\", hash = \"sha256:502575ee11cd7a28c0205f379b525beefebab9d161b7c964670864014ed7213c\"},\n    {file = \"appnope-0.1.4.tar.gz\", hash = \"sha256:1de3860566df9caf38f01f86f65e0e13e379af54f9e4bee1e66b48f2efffd1ee\"},\n]\n\n[[package]]\nname = \"argon2-cffi\"\nversion = \"23.1.0\"\ndescription = \"Argon2 for Python\"\noptional = false\npython-versions = \">=3.7\"\nfiles = [\n    {file = \"argon2_cffi-23.1.0-py3-none-any.whl\", hash = \"sha256:c670642b78ba29641818ab2e68bd4e6a78ba53b7eff7b4c3815ae16abf91c7ea\"},\n    {file = \"argon2_cffi-23.1.0.tar.gz\", hash = \"sha256:879c3e79a2729ce768ebb7d36d4609e3a78a4ca2ec3a9f12286ca057e3d0db08\"},\n]\n\n[package.dependencies]\nargon2-cffi-bindings = \"*\"\n\n[package.extras]\ndev = [\"argon2-cffi[tests,typing]\", \"tox (>4)\"]\ndocs = [\"furo\", \"myst-parser\", \"sphinx\", \"sphinx-copybutton\", \"sphinx-notfound-page\"]\ntests = [\"hypothesis\", \"pytest\"]\ntyping = [\"mypy\"]\n\n[[package]]\nname = \"argon2-cffi-bindings\"\nversion = \"21.2.0\"\ndescription = \"Low-level CFFI bindings for Argon2\"\noptional = false\npython-versions = \">=3.6\"\nfiles = [\n    {file = \"argon2-cffi-bindings-21.2.0.tar.gz\", hash = \"sha256:bb89ceffa6c791807d1305ceb77dbfacc5aa499891d2c55661c6459651fc39e3\"},\n    {file = \"argon2_cffi_bindings-21.2.0-cp36-abi3-macosx_10_9_x86_64.whl\", hash = \"sha256:ccb949252cb2ab3a08c02024acb77cfb179492d5701c7cbdbfd776124d4d2367\"},\n    {file = \"argon2_cffi_bindings-21.2.0-cp36-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl\", hash = \"sha256:9524464572e12979364b7d600abf96181d3541da11e23ddf565a32e70bd4dc0d\"},\n    {file = \"argon2_cffi_bindings-21.2.0-cp36-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl\", hash = \"sha256:b746dba803a79238e925d9046a63aa26bf86ab2a2fe74ce6b009a1c3f5c8f2ae\"},\n    {file = \"argon2_cffi_bindings-21.2.0-cp36-abi3-manylinux_2_5_i686.manylinux1_i686.manylinux_2_17_i686.manylinux2014_i686.whl\", hash = \"sha256:58ed19212051f49a523abb1dbe954337dc82d947fb6e5a0da60f7c8471a8476c\"},\n    {file = \"argon2_cffi_bindings-21.2.0-cp36-abi3-musllinux_1_1_aarch64.whl\", hash = \"sha256:bd46088725ef7f58b5a1ef7ca06647ebaf0eb4baff7d1d0d177c6cc8744abd86\"},\n    {file = \"argon2_cffi_bindings-21.2.0-cp36-abi3-musllinux_1_1_i686.whl\", hash = \"sha256:8cd69c07dd875537a824deec19f978e0f2078fdda07fd5c42ac29668dda5f40f\"},\n    {file = \"argon2_cffi_bindings-21.2.0-cp36-abi3-musllinux_1_1_x86_64.whl\", hash = \"sha256:f1152ac548bd5b8bcecfb0b0371f082037e47128653df2e8ba6e914d384f3c3e\"},\n    {file = \"argon2_cffi_bindings-21.2.0-cp36-abi3-win32.whl\", hash = \"sha256:603ca0aba86b1349b147cab91ae970c63118a0f30444d4bc80355937c950c082\"},\n    {file = \"argon2_cffi_bindings-21.2.0-cp36-abi3-win_amd64.whl\", hash = \"sha256:b2ef1c30440dbbcba7a5dc3e319408b59676e2e039e2ae11a8775ecf482b192f\"},\n    {file = \"argon2_cffi_bindings-21.2.0-cp38-abi3-macosx_10_9_universal2.whl\", hash = \"sha256:e415e3f62c8d124ee16018e491a009937f8cf7ebf5eb430ffc5de21b900dad93\"},\n    {file = \"argon2_cffi_bindings-21.2.0-pp37-pypy37_pp73-macosx_10_9_x86_64.whl\", hash = \"sha256:3e385d1c39c520c08b53d63300c3ecc28622f076f4c2b0e6d7e796e9f6502194\"},\n    {file = \"argon2_cffi_bindings-21.2.0-pp37-pypy37_pp73-manylinux_2_17_aarch64.manylinux2014_aarch64.whl\", hash = \"sha256:2c3e3cc67fdb7d82c4718f19b4e7a87123caf8a93fde7e23cf66ac0337d3cb3f\"},\n    {file = \"argon2_cffi_bindings-21.2.0-pp37-pypy37_pp73-manylinux_2_17_x86_64.manylinux2014_x86_64.whl\", hash = \"sha256:6a22ad9800121b71099d0fb0a65323810a15f2e292f2ba450810a7316e128ee5\"},\n    {file = \"argon2_cffi_bindings-21.2.0-pp37-pypy37_pp73-manylinux_2_5_i686.manylinux1_i686.manylinux_2_17_i686.manylinux2014_i686.whl\", hash = \"sha256:f9f8b450ed0547e3d473fdc8612083fd08dd2120d6ac8f73828df9b7d45bb351\"},\n    {file = \"argon2_cffi_bindings-21.2.0-pp37-pypy37_pp73-win_amd64.whl\", hash = \"sha256:93f9bf70084f97245ba10ee36575f0c3f1e7d7724d67d8e5b08e61787c320ed7\"},\n    {file = \"argon2_cffi_bindings-21.2.0-pp38-pypy38_pp73-macosx_10_9_x86_64.whl\", hash = \"sha256:3b9ef65804859d335dc6b31582cad2c5166f0c3e7975f324d9ffaa34ee7e6583\"},\n    {file = \"argon2_cffi_bindings-21.2.0-pp38-pypy38_pp73-manylinux_2_17_aarch64.manylinux2014_aarch64.whl\", hash = \"sha256:d4966ef5848d820776f5f562a7d45fdd70c2f330c961d0d745b784034bd9f48d\"},\n    {file = \"argon2_cffi_bindings-21.2.0-pp38-pypy38_pp73-manylinux_2_17_x86_64.manylinux2014_x86_64.whl\", hash = \"sha256:20ef543a89dee4db46a1a6e206cd015360e5a75822f76df533845c3cbaf72670\"},\n    {file = \"argon2_cffi_bindings-21.2.0-pp38-pypy38_pp73-manylinux_2_5_i686.manylinux1_i686.manylinux_2_17_i686.manylinux2014_i686.whl\", hash = \"sha256:ed2937d286e2ad0cc79a7087d3c272832865f779430e0cc2b4f3718d3159b0cb\"},\n    {file = \"argon2_cffi_bindings-21.2.0-pp38-pypy38_pp73-win_amd64.whl\", hash = \"sha256:5e00316dabdaea0b2dd82d141cc66889ced0cdcbfa599e8b471cf22c620c329a\"},\n]\n\n[package.dependencies]\ncffi = \">=1.0.1\"\n\n[package.extras]\ndev = [\"cogapp\", \"pre-commit\", \"pytest\", \"wheel\"]\ntests = [\"pytest\"]\n\n[[package]]\nname = \"arrow\"\nversion = \"1.3.0\"\ndescription = \"Better dates & times for Python\"\noptional = false\npython-versions = \">=3.8\"\nfiles = [\n    {file = \"arrow-1.3.0-py3-none-any.whl\", hash = \"sha256:c728b120ebc00eb84e01882a6f5e7927a53960aa990ce7dd2b10f39005a67f80\"},\n    {file = \"arrow-1.3.0.tar.gz\", hash = \"sha256:d4540617648cb5f895730f1ad8c82a65f2dad0166f57b75f3ca54759c4d67a85\"},\n]\n\n[package.dependencies]\npython-dateutil = \">=2.7.0\"\ntypes-python-dateutil = \">=2.8.10\"\n\n[package.extras]\ndoc = [\"doc8\", \"sphinx (>=7.0.0)\", \"sphinx-autobuild\", \"sphinx-autodoc-typehints\", \"sphinx_rtd_theme (>=1.3.0)\"]\ntest = [\"dateparser (==1.*)\", \"pre-commit\", \"pytest\", \"pytest-cov\", \"pytest-mock\", \"pytz (==2021.1)\", \"simplejson (==3.*)\"]\n\n[[package]]\nname = \"asttokens\"\nversion = \"2.4.1\"\ndescription = \"Annotate AST trees with source code positions\"\noptional = false\npython-versions = \"*\"\nfiles = [\n    {file = \"asttokens-2.4.1-py2.py3-none-any.whl\", hash = \"sha256:051ed49c3dcae8913ea7cd08e46a606dba30b79993209636c4875bc1d637bc24\"},\n    {file = \"asttokens-2.4.1.tar.gz\", hash = \"sha256:b03869718ba9a6eb027e134bfdf69f38a236d681c83c160d510768af11254ba0\"},\n]\n\n[package.dependencies]\nsix = \">=1.12.0\"\n\n[package.extras]\nastroid = [\"astroid (>=1,<2)\", \"astroid (>=2,<4)\"]\ntest = [\"astroid (>=1,<2)\", \"astroid (>=2,<4)\", \"pytest\"]\n\n[[package]]\nname = \"attrs\"\nversion = \"24.2.0\"\ndescription = \"Classes Without Boilerplate\"\noptional = false\npython-versions = \">=3.7\"\nfiles = [\n    {file = \"attrs-24.2.0-py3-none-any.whl\", hash = \"sha256:81921eb96de3191c8258c199618104dd27ac608d9366f5e35d011eae1867ede2\"},\n    {file = \"attrs-24.2.0.tar.gz\", hash = \"sha256:5cfb1b9148b5b086569baec03f20d7b6bf3bcacc9a42bebf87ffaaca362f6346\"},\n]\n\n[package.extras]\nbenchmark = [\"cloudpickle\", \"hypothesis\", \"mypy (>=1.11.1)\", \"pympler\", \"pytest (>=4.3.0)\", \"pytest-codspeed\", \"pytest-mypy-plugins\", \"pytest-xdist[psutil]\"]\ncov = [\"cloudpickle\", \"coverage[toml] (>=5.3)\", \"hypothesis\", \"mypy (>=1.11.1)\", \"pympler\", \"pytest (>=4.3.0)\", \"pytest-mypy-plugins\", \"pytest-xdist[psutil]\"]\ndev = [\"cloudpickle\", \"hypothesis\", \"mypy (>=1.11.1)\", \"pre-commit\", \"pympler\", \"pytest (>=4.3.0)\", \"pytest-mypy-plugins\", \"pytest-xdist[psutil]\"]\ndocs = [\"cogapp\", \"furo\", \"myst-parser\", \"sphinx\", \"sphinx-notfound-page\", \"sphinxcontrib-towncrier\", \"towncrier (<24.7)\"]\ntests = [\"cloudpickle\", \"hypothesis\", \"mypy (>=1.11.1)\", \"pympler\", \"pytest (>=4.3.0)\", \"pytest-mypy-plugins\", \"pytest-xdist[psutil]\"]\ntests-mypy = [\"mypy (>=1.11.1)\", \"pytest-mypy-plugins\"]\n\n[[package]]\nname = \"babel\"\nversion = \"2.16.0\"\ndescription = \"Internationalization utilities\"\noptional = false\npython-versions = \">=3.8\"\nfiles = [\n    {file = \"babel-2.16.0-py3-none-any.whl\", hash = \"sha256:368b5b98b37c06b7daf6696391c3240c938b37767d4584413e8438c5c435fa8b\"},\n    {file = \"babel-2.16.0.tar.gz\", hash = \"sha256:d1f3554ca26605fe173f3de0c65f750f5a42f924499bf134de6423582298e316\"},\n]\n\n[package.extras]\ndev = [\"freezegun (>=1.0,<2.0)\", \"pytest (>=6.0)\", \"pytest-cov\"]\n\n[[package]]\nname = \"backcall\"\nversion = \"0.2.0\"\ndescription = \"Specifications for callback functions passed in to an API\"\noptional = false\npython-versions = \"*\"\nfiles = [\n    {file = \"backcall-0.2.0-py2.py3-none-any.whl\", hash = \"sha256:fbbce6a29f263178a1f7915c1940bde0ec2b2a967566fe1c65c1dfb7422bd255\"},\n    {file = \"backcall-0.2.0.tar.gz\", hash = \"sha256:5cbdbf27be5e7cfadb448baf0aa95508f91f2bbc6c6437cd9cd06e2a4c215e1e\"},\n]\n\n[[package]]\nname = \"beautifulsoup4\"\nversion = \"4.12.3\"\ndescription = \"Screen-scraping library\"\noptional = false\npython-versions = \">=3.6.0\"\nfiles = [\n    {file = \"beautifulsoup4-4.12.3-py3-none-any.whl\", hash = \"sha256:b80878c9f40111313e55da8ba20bdba06d8fa3969fc68304167741bbf9e082ed\"},\n    {file = \"beautifulsoup4-4.12.3.tar.gz\", hash = \"sha256:74e3d1928edc070d21748185c46e3fb33490f22f52a3addee9aee0f4f7781051\"},\n]\n\n[package.dependencies]\nsoupsieve = \">1.2\"\n\n[package.extras]\ncchardet = [\"cchardet\"]\nchardet = [\"chardet\"]\ncharset-normalizer = [\"charset-normalizer\"]\nhtml5lib = [\"html5lib\"]\nlxml = [\"lxml\"]\n\n[[package]]\nname = \"bleach\"\nversion = \"6.1.0\"\ndescription = \"An easy safelist-based HTML-sanitizing tool.\"\noptional = false\npython-versions = \">=3.8\"\nfiles = [\n    {file = \"bleach-6.1.0-py3-none-any.whl\", hash = \"sha256:3225f354cfc436b9789c66c4ee030194bee0568fbf9cbdad3bc8b5c26c5f12b6\"},\n    {file = \"bleach-6.1.0.tar.gz\", hash = \"sha256:0a31f1837963c41d46bbf1331b8778e1308ea0791db03cc4e7357b97cf42a8fe\"},\n]\n\n[package.dependencies]\nsix = \">=1.9.0\"\nwebencodings = \"*\"\n\n[package.extras]\ncss = [\"tinycss2 (>=1.1.0,<1.3)\"]\n\n[[package]]\nname = \"certifi\"\nversion = \"2024.8.30\"\ndescription = \"Python package for providing Mozilla's CA Bundle.\"\noptional = false\npython-versions = \">=3.6\"\nfiles = [\n    {file = \"certifi-2024.8.30-py3-none-any.whl\", hash = \"sha256:922820b53db7a7257ffbda3f597266d435245903d80737e34f8a45ff3e3230d8\"},\n    {file = \"certifi-2024.8.30.tar.gz\", hash = \"sha256:bec941d2aa8195e248a60b31ff9f0558284cf01a52591ceda73ea9afffd69fd9\"},\n]\n\n[[package]]\nname = \"cffi\"\nversion = \"1.17.1\"\ndescription = \"Foreign Function Interface for Python calling C code.\"\noptional = false\npython-versions = \">=3.8\"\nfiles = [\n    {file = \"cffi-1.17.1-cp310-cp310-macosx_10_9_x86_64.whl\", hash = \"sha256:df8b1c11f177bc2313ec4b2d46baec87a5f3e71fc8b45dab2ee7cae86d9aba14\"},\n    {file = \"cffi-1.17.1-cp310-cp310-macosx_11_0_arm64.whl\", hash = \"sha256:8f2cdc858323644ab277e9bb925ad72ae0e67f69e804f4898c070998d50b1a67\"},\n    {file = \"cffi-1.17.1-cp310-cp310-manylinux_2_12_i686.manylinux2010_i686.manylinux_2_17_i686.manylinux2014_i686.whl\", hash = \"sha256:edae79245293e15384b51f88b00613ba9f7198016a5948b5dddf4917d4d26382\"},\n    {file = \"cffi-1.17.1-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl\", hash = \"sha256:45398b671ac6d70e67da8e4224a065cec6a93541bb7aebe1b198a61b58c7b702\"},\n    {file = \"cffi-1.17.1-cp310-cp310-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl\", hash = \"sha256:ad9413ccdeda48c5afdae7e4fa2192157e991ff761e7ab8fdd8926f40b160cc3\"},\n    {file = \"cffi-1.17.1-cp310-cp310-manylinux_2_17_s390x.manylinux2014_s390x.whl\", hash = \"sha256:5da5719280082ac6bd9aa7becb3938dc9f9cbd57fac7d2871717b1feb0902ab6\"},\n    {file = \"cffi-1.17.1-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl\", hash = \"sha256:2bb1a08b8008b281856e5971307cc386a8e9c5b625ac297e853d36da6efe9c17\"},\n    {file = \"cffi-1.17.1-cp310-cp310-musllinux_1_1_aarch64.whl\", hash = \"sha256:045d61c734659cc045141be4bae381a41d89b741f795af1dd018bfb532fd0df8\"},\n    {file = \"cffi-1.17.1-cp310-cp310-musllinux_1_1_i686.whl\", hash = \"sha256:6883e737d7d9e4899a8a695e00ec36bd4e5e4f18fabe0aca0efe0a4b44cdb13e\"},\n    {file = \"cffi-1.17.1-cp310-cp310-musllinux_1_1_x86_64.whl\", hash = \"sha256:6b8b4a92e1c65048ff98cfe1f735ef8f1ceb72e3d5f0c25fdb12087a23da22be\"},\n    {file = \"cffi-1.17.1-cp310-cp310-win32.whl\", hash = \"sha256:c9c3d058ebabb74db66e431095118094d06abf53284d9c81f27300d0e0d8bc7c\"},\n    {file = \"cffi-1.17.1-cp310-cp310-win_amd64.whl\", hash = \"sha256:0f048dcf80db46f0098ccac01132761580d28e28bc0f78ae0d58048063317e15\"},\n    {file = \"cffi-1.17.1-cp311-cp311-macosx_10_9_x86_64.whl\", hash = \"sha256:a45e3c6913c5b87b3ff120dcdc03f6131fa0065027d0ed7ee6190736a74cd401\"},\n    {file = \"cffi-1.17.1-cp311-cp311-macosx_11_0_arm64.whl\", hash = \"sha256:30c5e0cb5ae493c04c8b42916e52ca38079f1b235c2f8ae5f4527b963c401caf\"},\n    {file = \"cffi-1.17.1-cp311-cp311-manylinux_2_12_i686.manylinux2010_i686.manylinux_2_17_i686.manylinux2014_i686.whl\", hash = \"sha256:f75c7ab1f9e4aca5414ed4d8e5c0e303a34f4421f8a0d47a4d019ceff0ab6af4\"},\n    {file = \"cffi-1.17.1-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl\", hash = \"sha256:a1ed2dd2972641495a3ec98445e09766f077aee98a1c896dcb4ad0d303628e41\"},\n    {file = \"cffi-1.17.1-cp311-cp311-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl\", hash = \"sha256:46bf43160c1a35f7ec506d254e5c890f3c03648a4dbac12d624e4490a7046cd1\"},\n    {file = \"cffi-1.17.1-cp311-cp311-manylinux_2_17_s390x.manylinux2014_s390x.whl\", hash = \"sha256:a24ed04c8ffd54b0729c07cee15a81d964e6fee0e3d4d342a27b020d22959dc6\"},\n    {file = \"cffi-1.17.1-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl\", hash = \"sha256:610faea79c43e44c71e1ec53a554553fa22321b65fae24889706c0a84d4ad86d\"},\n    {file = \"cffi-1.17.1-cp311-cp311-musllinux_1_1_aarch64.whl\", hash = \"sha256:a9b15d491f3ad5d692e11f6b",
+    "tests/__init__.py": "",
+    "tests/utils.py": "\"\"\"Get fixtures for the database connection.\"\"\"\nimport os\nfrom contextlib import asynccontextmanager, contextmanager\n\nimport psycopg\nfrom typing_extensions import AsyncGenerator, Generator\n\n# Env variables match the default settings in the docker-compose file\n# located in the root of the repository: [root]/docker-compose.yml\n# Non-standard ports are used to avoid conflicts with other local postgres\n# instances.\n# To spint up the postgres service for testing, run:\n# cd [root]/docker-compose.yml\n# docker-compose up pgvector\nPOSTGRES_USER = os.environ.get(\"POSTGRES_USER\", \"langchain\")\nPOSTGRES_HOST = os.environ.get(\"POSTGRES_HOST\", \"localhost\")\nPOSTGRES_PASSWORD = os.environ.get(\"POSTGRES_PASSWORD\", \"langchain\")\nPOSTGRES_DB = os.environ.get(\"POSTGRES_DB\", \"langchain\")\n\nPOSTGRES_PORT = os.environ.get(\"POSTGRES_PORT\", \"6024\")\n\nDSN = (\n    f\"postgresql://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}\"\n    f\":{POSTGRES_PORT}/{POSTGRES_DB}\"\n)\n\n# Connection string used primarily by the vectorstores tests\n# it's written to work with SQLAlchemy (takes a driver name)\n# It is also running on a postgres instance that has the pgvector extension\nVECTORSTORE_CONNECTION_STRING = (\n    f\"postgresql+psycopg://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}\"\n    f\":{POSTGRES_PORT}/{POSTGRES_DB}\"\n)\n\n\n@asynccontextmanager\nasync def asyncpg_client() -> AsyncGenerator[psycopg.AsyncConnection, None]:\n    # Establish a connection to your test database\n    conn = await psycopg.AsyncConnection.connect(conninfo=DSN)\n    try:\n        yield conn\n    finally:\n        # Cleanup: close the connection after the test is done\n        await conn.close()\n\n\n@contextmanager\ndef syncpg_client() -> Generator[psycopg.Connection, None, None]:\n    # Establish a connection to your test database\n    conn = psycopg.connect(conninfo=DSN)\n    try:\n        yield conn\n    finally:\n        # Cleanup: close the connection after the test is done\n        conn.close()\n",
+    "tests/unit_tests/__init__.py": "",
+    "tests/unit_tests/fake_embeddings.py": "\"\"\"Copied from community.\"\"\"\nfrom typing import List\n\nfrom langchain_core.embeddings import Embeddings\n\nfake_texts = [\"foo\", \"bar\", \"baz\"]\n\n\nclass FakeEmbeddings(Embeddings):\n    \"\"\"Fake embeddings functionality for testing.\"\"\"\n\n    def embed_documents(self, texts: List[str]) -> List[List[float]]:\n        \"\"\"Return simple embeddings.\n        Embeddings encode each text as its index.\"\"\"\n        return [[float(1.0)] * 9 + [float(i)] for i in range(len(texts))]\n\n    async def aembed_documents(self, texts: List[str]) -> List[List[float]]:\n        return self.embed_documents(texts)\n\n    def embed_query(self, text: str) -> List[float]:\n        \"\"\"Return constant query embeddings.\n        Embeddings are identical to embed_documents(texts)[0].\n        Distance to each text will be that text's index,\n        as it was passed to embed_documents.\"\"\"\n        return [float(1.0)] * 9 + [float(0.0)]\n\n    async def aembed_query(self, text: str) -> List[float]:\n        return self.embed_query(text)\n",
+    "tests/unit_tests/test_chat_histories.py": "import uuid\n\nfrom langchain_core.messages import AIMessage, HumanMessage, SystemMessage\n\nfrom langchain_postgres.chat_message_histories import PostgresChatMessageHistory\nfrom tests.utils import asyncpg_client, syncpg_client\n\n\ndef test_sync_chat_history() -> None:\n    table_name = \"chat_history\"\n    session_id = str(uuid.UUID(int=123))\n    with syncpg_client() as sync_connection:\n        PostgresChatMessageHistory.drop_table(sync_connection, table_name)\n        PostgresChatMessageHistory.create_tables(sync_connection, table_name)\n\n        chat_history = PostgresChatMessageHistory(\n            table_name, session_id, sync_connection=sync_connection\n        )\n\n        messages = chat_history.messages\n        assert messages == []\n\n        assert chat_history is not None\n\n        # Get messages from the chat history\n        messages = chat_history.messages\n        assert messages == []\n\n        chat_history.add_messages(\n            [\n                SystemMessage(content=\"Meow\"),\n                AIMessage(content=\"woof\"),\n                HumanMessage(content=\"bark\"),\n            ]\n        )\n\n        # Get messages from the chat history\n        messages = chat_history.messages\n        assert len(messages) == 3\n        assert messages == [\n            SystemMessage(content=\"Meow\"),\n            AIMessage(content=\"woof\"),\n            HumanMessage(content=\"bark\"),\n        ]\n\n        chat_history.add_messages(\n            [\n                SystemMessage(content=\"Meow\"),\n                AIMessage(content=\"woof\"),\n                HumanMessage(content=\"bark\"),\n            ]\n        )\n\n        messages = chat_history.messages\n        assert len(messages) == 6\n        assert messages == [\n            SystemMessage(content=\"Meow\"),\n            AIMessage(content=\"woof\"),\n            HumanMessage(content=\"bark\"),\n            SystemMessage(content=\"Meow\"),\n            AIMessage(content=\"woof\"),\n            HumanMessage(content=\"bark\"),\n        ]\n\n        chat_history.clear()\n        assert chat_history.messages == []\n\n\nasync def test_async_chat_history() -> None:\n    \"\"\"Test the async chat history.\"\"\"\n    async with asyncpg_client() as async_connection:\n        table_name = \"chat_history\"\n        session_id = str(uuid.UUID(int=125))\n        await PostgresChatMessageHistory.adrop_table(async_connection, table_name)\n        await PostgresChatMessageHistory.acreate_tables(async_connection, table_name)\n\n        chat_history = PostgresChatMessageHistory(\n            table_name, session_id, async_connection=async_connection\n        )\n\n        messages = await chat_history.aget_messages()\n        assert messages == []\n\n        # Add messages\n        await chat_history.aadd_messages(\n            [\n                SystemMessage(content=\"Meow\"),\n                AIMessage(content=\"woof\"),\n                HumanMessage(content=\"bark\"),\n            ]\n        )\n        # Get the messages\n        messages = await chat_history.aget_messages()\n        assert len(messages) == 3\n        assert messages == [\n            SystemMessage(content=\"Meow\"),\n            AIMessage(content=\"woof\"),\n            HumanMessage(content=\"bark\"),\n        ]\n\n        # Add more messages\n        await chat_history.aadd_messages(\n            [\n                SystemMessage(content=\"Meow\"),\n                AIMessage(content=\"woof\"),\n                HumanMessage(content=\"bark\"),\n            ]\n        )\n        # Get the messages\n        messages = await chat_history.aget_messages()\n        assert len(messages) == 6\n        assert messages == [\n            SystemMessage(content=\"Meow\"),\n            AIMessage(content=\"woof\"),\n            HumanMessage(content=\"bark\"),\n            SystemMessage(content=\"Meow\"),\n            AIMessage(content=\"woof\"),\n            HumanMessage(content=\"bark\"),\n        ]\n\n        # clear\n        await chat_history.aclear()\n        assert await chat_history.aget_messages() == []\n",
+    "tests/unit_tests/test_imports.py": "from langchain_postgres import __all__\n\nEXPECTED_ALL = [\n    \"__version__\",\n    \"PGVector\",\n    \"PGVectorTranslator\",\n    \"PostgresChatMessageHistory\",\n]\n\n\ndef test_all_imports() -> None:\n    \"\"\"Test that __all__ is correctly defined.\"\"\"\n    assert sorted(EXPECTED_ALL) == sorted(__all__)\n",
+    "tests/unit_tests/test_vectorstore.py": "\"\"\"Test PGVector functionality.\"\"\"\nimport contextlib\nfrom typing import Any, AsyncGenerator, Dict, Generator, List, Optional, Sequence\n\nimport pytest\nfrom langchain_core.documents import Document\nfrom langchain_core.embeddings import Embeddings\nfrom sqlalchemy import select\n\nfrom langchain_postgres.vectorstores import (\n    SUPPORTED_OPERATORS,\n    PGVector,\n)\nfrom tests.unit_tests.fake_embeddings import FakeEmbeddings\nfrom tests.unit_tests.fixtures.filtering_test_cases import (\n    DOCUMENTS,\n    TYPE_1_FILTERING_TEST_CASES,\n    TYPE_2_FILTERING_TEST_CASES,\n    TYPE_3_FILTERING_TEST_CASES,\n    TYPE_4_FILTERING_TEST_CASES,\n    TYPE_5_FILTERING_TEST_CASES,\n)\nfrom tests.utils import VECTORSTORE_CONNECTION_STRING as CONNECTION_STRING\n\nADA_TOKEN_COUNT = 1536\n\n\ndef _compare_documents(left: Sequence[Document], right: Sequence[Document]) -> None:\n    \"\"\"Compare lists of documents, irrespective of IDs.\"\"\"\n    assert len(left) == len(right)\n    for left_doc, right_doc in zip(left, right):\n        assert left_doc.page_content == right_doc.page_content\n        assert left_doc.metadata == right_doc.metadata\n\n\nclass FakeEmbeddingsWithAdaDimension(FakeEmbeddings):\n    \"\"\"Fake embeddings functionality for testing.\"\"\"\n\n    def embed_documents(self, texts: List[str]) -> List[List[float]]:\n        \"\"\"Return simple embeddings.\"\"\"\n        return [\n            [float(1.0)] * (ADA_TOKEN_COUNT - 1) + [float(i)] for i in range(len(texts))\n        ]\n\n    def embed_query(self, text: str) -> List[float]:\n        \"\"\"Return simple embeddings.\"\"\"\n        return [float(1.0)] * (ADA_TOKEN_COUNT - 1) + [float(0.0)]\n\n\ndef test_pgvector() -> None:\n    \"\"\"Test end to end construction and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    docsearch = PGVector.from_texts(\n        texts=texts,\n        collection_name=\"test_collection\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = docsearch.similarity_search(\"foo\", k=1)\n    _compare_documents(output, [Document(page_content=\"foo\")])\n\n\n@pytest.mark.asyncio\nasync def test_async_pgvector() -> None:\n    \"\"\"Test end to end construction and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    docsearch = await PGVector.afrom_texts(\n        texts=texts,\n        collection_name=\"test_collection\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = await docsearch.asimilarity_search(\"foo\", k=1)\n    _compare_documents(output, [Document(page_content=\"foo\")])\n\n\ndef test_pgvector_embeddings() -> None:\n    \"\"\"Test end to end construction with embeddings and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    text_embeddings = FakeEmbeddingsWithAdaDimension().embed_documents(texts)\n    text_embedding_pairs = list(zip(texts, text_embeddings))\n    docsearch = PGVector.from_embeddings(\n        text_embeddings=text_embedding_pairs,\n        collection_name=\"test_collection\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = docsearch.similarity_search(\"foo\", k=1)\n    _compare_documents(output, [Document(page_content=\"foo\")])\n\n\n@pytest.mark.asyncio\nasync def test_async_pgvector_embeddings() -> None:\n    \"\"\"Test end to end construction with embeddings and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    text_embeddings = FakeEmbeddingsWithAdaDimension().embed_documents(texts)\n    text_embedding_pairs = list(zip(texts, text_embeddings))\n    docsearch = await PGVector.afrom_embeddings(\n        text_embeddings=text_embedding_pairs,\n        collection_name=\"test_collection\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = await docsearch.asimilarity_search(\"foo\", k=1)\n    _compare_documents(output, [Document(page_content=\"foo\")])\n\n\ndef test_pgvector_with_metadatas() -> None:\n    \"\"\"Test end to end construction and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    metadatas = [{\"page\": str(i)} for i in range(len(texts))]\n    docsearch = PGVector.from_texts(\n        texts=texts,\n        collection_name=\"test_collection\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        metadatas=metadatas,\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = docsearch.similarity_search(\"foo\", k=1)\n    _compare_documents(output, [Document(page_content=\"foo\", metadata={\"page\": \"0\"})])\n\n\n@pytest.mark.asyncio\nasync def test_async_pgvector_with_metadatas() -> None:\n    \"\"\"Test end to end construction and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    metadatas = [{\"page\": str(i)} for i in range(len(texts))]\n    docsearch = await PGVector.afrom_texts(\n        texts=texts,\n        collection_name=\"test_collection\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        metadatas=metadatas,\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = await docsearch.asimilarity_search(\"foo\", k=1)\n    _compare_documents(output, [Document(page_content=\"foo\", metadata={\"page\": \"0\"})])\n\n\ndef test_pgvector_with_metadatas_with_scores() -> None:\n    \"\"\"Test end to end construction and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    metadatas = [{\"page\": str(i)} for i in range(len(texts))]\n    docsearch = PGVector.from_texts(\n        texts=texts,\n        collection_name=\"test_collection\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        metadatas=metadatas,\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = docsearch.similarity_search_with_score(\"foo\", k=1)\n    docs, scores = zip(*output)\n    _compare_documents(docs, [Document(page_content=\"foo\", metadata={\"page\": \"0\"})])\n    assert scores == (0.0,)\n\n\n@pytest.mark.asyncio\nasync def test_async_pgvector_with_metadatas_with_scores() -> None:\n    \"\"\"Test end to end construction and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    metadatas = [{\"page\": str(i)} for i in range(len(texts))]\n    docsearch = await PGVector.afrom_texts(\n        texts=texts,\n        collection_name=\"test_collection\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        metadatas=metadatas,\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = await docsearch.asimilarity_search_with_score(\"foo\", k=1)\n    docs, scores = zip(*output)\n    _compare_documents(docs, [Document(page_content=\"foo\", metadata={\"page\": \"0\"})])\n    assert scores == (0.0,)\n\n\ndef test_pgvector_with_filter_match() -> None:\n    \"\"\"Test end to end construction and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    metadatas = [{\"page\": str(i)} for i in range(len(texts))]\n    docsearch = PGVector.from_texts(\n        texts=texts,\n        collection_name=\"test_collection_filter\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        metadatas=metadatas,\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = docsearch.similarity_search_with_score(\"foo\", k=1, filter={\"page\": \"0\"})\n    docs, scores = zip(*output)\n    _compare_documents(docs, [Document(page_content=\"foo\", metadata={\"page\": \"0\"})])\n    assert scores == (0.0,)\n\n\n@pytest.mark.asyncio\nasync def test_async_pgvector_with_filter_match() -> None:\n    \"\"\"Test end to end construction and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    metadatas = [{\"page\": str(i)} for i in range(len(texts))]\n    docsearch = await PGVector.afrom_texts(\n        texts=texts,\n        collection_name=\"test_collection_filter\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        metadatas=metadatas,\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = await docsearch.asimilarity_search_with_score(\n        \"foo\", k=1, filter={\"page\": \"0\"}\n    )\n    docs, scores = zip(*output)\n    _compare_documents(docs, [Document(page_content=\"foo\", metadata={\"page\": \"0\"})])\n    assert scores == (0.0,)\n\n\ndef test_pgvector_with_filter_distant_match() -> None:\n    \"\"\"Test end to end construction and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    metadatas = [{\"page\": str(i)} for i in range(len(texts))]\n    docsearch = PGVector.from_texts(\n        texts=texts,\n        collection_name=\"test_collection_filter\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        metadatas=metadatas,\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = docsearch.similarity_search_with_score(\"foo\", k=1, filter={\"page\": \"2\"})\n    docs, scores = zip(*output)\n    _compare_documents(docs, [Document(page_content=\"baz\", metadata={\"page\": \"2\"})])\n    assert scores == (0.0013003906671379406,)\n\n\n@pytest.mark.asyncio\nasync def test_async_pgvector_with_filter_distant_match() -> None:\n    \"\"\"Test end to end construction and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    metadatas = [{\"page\": str(i)} for i in range(len(texts))]\n    docsearch = await PGVector.afrom_texts(\n        texts=texts,\n        collection_name=\"test_collection_filter\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        metadatas=metadatas,\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = await docsearch.asimilarity_search_with_score(\n        \"foo\", k=1, filter={\"page\": \"2\"}\n    )\n    docs, scores = zip(*output)\n    _compare_documents(docs, [Document(page_content=\"baz\", metadata={\"page\": \"2\"})])\n    assert scores == (0.0013003906671379406,)\n\n\ndef test_pgvector_with_filter_no_match() -> None:\n    \"\"\"Test end to end construction and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    metadatas = [{\"page\": str(i)} for i in range(len(texts))]\n    docsearch = PGVector.from_texts(\n        texts=texts,\n        collection_name=\"test_collection_filter\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        metadatas=metadatas,\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = docsearch.similarity_search_with_score(\"foo\", k=1, filter={\"page\": \"5\"})\n    assert output == []\n\n\n@pytest.mark.asyncio\nasync def test_async_pgvector_with_filter_no_match() -> None:\n    \"\"\"Test end to end construction and search.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    metadatas = [{\"page\": str(i)} for i in range(len(texts))]\n    docsearch = await PGVector.afrom_texts(\n        texts=texts,\n        collection_name=\"test_collection_filter\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        metadatas=metadatas,\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    output = await docsearch.asimilarity_search_with_score(\n        \"foo\", k=1, filter={\"page\": \"5\"}\n    )\n    assert output == []\n\n\ndef test_pgvector_collection_with_metadata() -> None:\n    \"\"\"Test end to end collection construction\"\"\"\n    pgvector = PGVector(\n        collection_name=\"test_collection\",\n        collection_metadata={\"foo\": \"bar\"},\n        embeddings=FakeEmbeddingsWithAdaDimension(),\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    with pgvector.session_maker() as session:\n        collection = pgvector.get_collection(session)\n        if collection is None:\n            assert False, \"Expected a CollectionStore object but received None\"\n        else:\n            assert collection.name == \"test_collection\"\n            assert collection.cmetadata == {\"foo\": \"bar\"}\n\n\n@pytest.mark.asyncio\nasync def test_async_pgvector_collection_with_metadata() -> None:\n    \"\"\"Test end to end collection construction\"\"\"\n    pgvector = PGVector(\n        collection_name=\"test_collection\",\n        collection_metadata={\"foo\": \"bar\"},\n        embeddings=FakeEmbeddingsWithAdaDimension(),\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n        async_mode=True,\n    )\n    async with pgvector.session_maker() as session:\n        collection = await pgvector.aget_collection(session)\n        if collection is None:\n            assert False, \"Expected a CollectionStore object but received None\"\n        else:\n            assert collection.name == \"test_collection\"\n            assert collection.cmetadata == {\"foo\": \"bar\"}\n\n\ndef test_pgvector_delete_docs() -> None:\n    \"\"\"Add and delete documents.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    metadatas = [{\"page\": str(i)} for i in range(len(texts))]\n    vectorstore = PGVector.from_texts(\n        texts=texts,\n        collection_name=\"test_collection_filter\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        metadatas=metadatas,\n        ids=[\"1\", \"2\", \"3\"],\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    vectorstore.delete([\"1\", \"2\"])\n    with vectorstore.session_maker() as session:\n        records = list(session.query(vectorstore.EmbeddingStore).all())\n        # ignoring type error since mypy cannot determine whether\n        # the list is sortable\n        assert sorted(record.id for record in records) == [\"3\"]  # type: ignore\n\n    vectorstore.delete([\"2\", \"3\"])  # Should not raise on missing ids\n    with vectorstore.session_maker() as session:\n        records = list(session.query(vectorstore.EmbeddingStore).all())\n        # ignoring type error since mypy cannot determine whether\n        # the list is sortable\n        assert sorted(record.id for record in records) == []  # type: ignore\n\n\ndef test_pgvector_delete_collection() -> None:\n    \"\"\"Add and delete documents.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    metadatas = [{\"page\": str(i)} for i in range(len(texts))]\n    vectorstore = PGVector.from_texts(\n        texts=texts,\n        collection_name=\"test_collection_filter\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        metadatas=metadatas,\n        ids=[\"1\", \"2\", \"3\"],\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    vectorstore.delete(collection_only=True)\n\n\n@pytest.mark.asyncio\nasync def test_async_pgvector_delete_docs() -> None:\n    \"\"\"Add and delete documents.\"\"\"\n    texts = [\"foo\", \"bar\", \"baz\"]\n    metadatas = [{\"page\": str(i)} for i in range(len(texts))]\n    vectorstore = await PGVector.afrom_texts(\n        texts=texts,\n        collection_name=\"test_collection_filter\",\n        embedding=FakeEmbeddingsWithAdaDimension(),\n        metadatas=metadatas,\n        ids=[\"1\", \"2\", \"3\"],\n        connection=CONNECTION_STRING,\n        pre_delete_collection=True,\n    )\n    await vectorstore.adelete([\"1\", \"2\"])\n    async with vectorstore.session_maker() as session:\n        records = (\n            (await session.execute(select(vectorstore.EmbeddingStore))).scalars().all()\n        )\n        # ignoring type error since mypy cannot determine whether\n        # the list is sortable\n        assert sorted(record.id for record in records) == [\"3\"]  # type: ignore\n\n    await vectorstore.adelete([\"2\", \"3\"])  # Should not raise on missing ids\n    async with vectorstore.session_maker() as session:\n        records = (\n            (await session.execute(select(vectorstore.EmbeddingStore))).scalars().all()\n        )\n        # ignoring type error since mypy cannot determine whether\n        # the list is sortable\n        assert sorted(record.id for record in records) == []  # type: ignore\n\n\ndef test_pgvector_index_documents() -> None:\n    \"\"\"Test adding duplicate documents results in overwrites.\"\"\"\n    documents = [\n        Document(\n            page_content=\"there are cats in the pond\",\n            metadata={\"id\": 1, \"location\": \"pond\", \"topic\": \"animals\"},\n            id=\"1\",\n        ),\n        Document(\n            page_content=\"ducks are also found in the pond\",\n            metadata={\"id\": 2, \"location\": \"pond\", \"topic\": \"animals\"},\n            id=\"2\",\n        ),\n        Document(\n            page_content=\"fresh apples are available at the market\",\n            metadata={\"id\": 3, \"location\": \"market\", \"topic\": \"food\"},\n            id=\"3\",\n        ),\n        Document(\n            page_content=\"the market also sells fresh o",
+    "tests/unit_tests/test_vectorstore_standard_tests.py": "from typing import AsyncGenerator, Generator\n\nimport pytest\nfrom langchain_core.vectorstores import VectorStore\nfrom langchain_tests.integration_tests import VectorStoreIntegrationTests\n\nfrom tests.unit_tests.test_vectorstore import aget_vectorstore, get_vectorstore\n\n\nclass TestSync(VectorStoreIntegrationTests):\n    @pytest.fixture()\n    def vectorstore(self) -> Generator[VectorStore, None, None]:  # type: ignore\n        \"\"\"Get an empty vectorstore for unit tests.\"\"\"\n        with get_vectorstore(embedding=self.get_embeddings()) as vstore:\n            vstore.drop_tables()\n            vstore.create_tables_if_not_exists()\n            vstore.create_collection()\n            yield vstore\n\n    @property\n    def has_async(self) -> bool:\n        return False  # Skip async tests for sync vector store\n\n\nclass TestAsync(VectorStoreIntegrationTests):\n    @pytest.fixture()\n    async def vectorstore(self) -> AsyncGenerator[VectorStore, None]:  # type: ignore\n        \"\"\"Get an empty vectorstore for unit tests.\"\"\"\n        async with aget_vectorstore(embedding=self.get_embeddings()) as vstore:\n            await vstore.adrop_tables()\n            await vstore.acreate_tables_if_not_exists()\n            await vstore.acreate_collection()\n            yield vstore\n\n    @property\n    def has_sync(self) -> bool:\n        return False  # Skip sync tests for async vector store\n",
+    "tests/unit_tests/fixtures/__init__.py": "",
+    "tests/unit_tests/fixtures/filtering_test_cases.py": "\"\"\"Module needs to move to a stasndalone package.\"\"\"\nfrom langchain_core.documents import Document\n\nmetadatas = [\n    {\n        \"name\": \"adam\",\n        \"date\": \"2021-01-01\",\n        \"count\": 1,\n        \"is_active\": True,\n        \"tags\": [\"a\", \"b\"],\n        \"location\": [1.0, 2.0],\n        \"id\": 1,\n        \"height\": 10.0,  # Float column\n        \"happiness\": 0.9,  # Float column\n        \"sadness\": 0.1,  # Float column\n    },\n    {\n        \"name\": \"bob\",\n        \"date\": \"2021-01-02\",\n        \"count\": 2,\n        \"is_active\": False,\n        \"tags\": [\"b\", \"c\"],\n        \"location\": [2.0, 3.0],\n        \"id\": 2,\n        \"height\": 5.7,  # Float column\n        \"happiness\": 0.8,  # Float column\n        \"sadness\": 0.1,  # Float column\n    },\n    {\n        \"name\": \"jane\",\n        \"date\": \"2021-01-01\",\n        \"count\": 3,\n        \"is_active\": True,\n        \"tags\": [\"b\", \"d\"],\n        \"location\": [3.0, 4.0],\n        \"id\": 3,\n        \"height\": 2.4,  # Float column\n        \"happiness\": None,\n        # Sadness missing intentionally\n    },\n]\ntexts = [\"id {id}\".format(id=metadata[\"id\"]) for metadata in metadatas]\n\nDOCUMENTS = [\n    Document(page_content=text, metadata=metadata)\n    for text, metadata in zip(texts, metadatas)\n]\n\n\nTYPE_1_FILTERING_TEST_CASES = [\n    # These tests only involve equality checks\n    (\n        {\"id\": 1},\n        [1],\n    ),\n    # String field\n    (\n        # check name\n        {\"name\": \"adam\"},\n        [1],\n    ),\n    # Boolean fields\n    (\n        {\"is_active\": True},\n        [1, 3],\n    ),\n    (\n        {\"is_active\": False},\n        [2],\n    ),\n    # And semantics for top level filtering\n    (\n        {\"id\": 1, \"is_active\": True},\n        [1],\n    ),\n    (\n        {\"id\": 1, \"is_active\": False},\n        [],\n    ),\n]\n\nTYPE_2_FILTERING_TEST_CASES = [\n    # These involve equality checks and other operators\n    # like $ne, $gt, $gte, $lt, $lte\n    (\n        {\"id\": 1},\n        [1],\n    ),\n    (\n        {\"id\": {\"$ne\": 1}},\n        [2, 3],\n    ),\n    (\n        {\"id\": {\"$gt\": 1}},\n        [2, 3],\n    ),\n    (\n        {\"id\": {\"$gte\": 1}},\n        [1, 2, 3],\n    ),\n    (\n        {\"id\": {\"$lt\": 1}},\n        [],\n    ),\n    (\n        {\"id\": {\"$lte\": 1}},\n        [1],\n    ),\n    # Repeat all the same tests with name (string column)\n    (\n        {\"name\": \"adam\"},\n        [1],\n    ),\n    (\n        {\"name\": \"bob\"},\n        [2],\n    ),\n    (\n        {\"name\": {\"$eq\": \"adam\"}},\n        [1],\n    ),\n    (\n        {\"name\": {\"$ne\": \"adam\"}},\n        [2, 3],\n    ),\n    # And also gt, gte, lt, lte relying on lexicographical ordering\n    (\n        {\"name\": {\"$gt\": \"jane\"}},\n        [],\n    ),\n    (\n        {\"name\": {\"$gte\": \"jane\"}},\n        [3],\n    ),\n    (\n        {\"name\": {\"$lt\": \"jane\"}},\n        [1, 2],\n    ),\n    (\n        {\"name\": {\"$lte\": \"jane\"}},\n        [1, 2, 3],\n    ),\n    (\n        {\"is_active\": {\"$eq\": True}},\n        [1, 3],\n    ),\n    (\n        {\"is_active\": {\"$ne\": True}},\n        [2],\n    ),\n    # Test float column.\n    (\n        {\"height\": {\"$gt\": 5.0}},\n        [1, 2],\n    ),\n    (\n        {\"height\": {\"$gte\": 5.0}},\n        [1, 2],\n    ),\n    (\n        {\"height\": {\"$lt\": 5.0}},\n        [3],\n    ),\n    (\n        {\"height\": {\"$lte\": 5.8}},\n        [2, 3],\n    ),\n]\n\nTYPE_3_FILTERING_TEST_CASES = [\n    # These involve usage of AND, OR and NOT operators\n    (\n        {\"$or\": [{\"id\": 1}, {\"id\": 2}]},\n        [1, 2],\n    ),\n    (\n        {\"$or\": [{\"id\": 1}, {\"name\": \"bob\"}]},\n        [1, 2],\n    ),\n    (\n        {\"$and\": [{\"id\": 1}, {\"id\": 2}]},\n        [],\n    ),\n    (\n        {\"$or\": [{\"id\": 1}, {\"id\": 2}, {\"id\": 3}]},\n        [1, 2, 3],\n    ),\n    # Test for $not operator\n    (\n        {\"$not\": {\"id\": 1}},\n        [2, 3],\n    ),\n    (\n        {\"$not\": [{\"id\": 1}]},\n        [2, 3],\n    ),\n    (\n        {\"$not\": {\"name\": \"adam\"}},\n        [2, 3],\n    ),\n    (\n        {\"$not\": [{\"name\": \"adam\"}]},\n        [2, 3],\n    ),\n    (\n        {\"$not\": {\"is_active\": True}},\n        [2],\n    ),\n    (\n        {\"$not\": [{\"is_active\": True}]},\n        [2],\n    ),\n    (\n        {\"$not\": {\"height\": {\"$gt\": 5.0}}},\n        [3],\n    ),\n    (\n        {\"$not\": [{\"height\": {\"$gt\": 5.0}}]},\n        [3],\n    ),\n]\n\nTYPE_4_FILTERING_TEST_CASES = [\n    # These involve special operators like $in, $nin, $between\n    # Test between\n    (\n        {\"id\": {\"$between\": (1, 2)}},\n        [1, 2],\n    ),\n    (\n        {\"id\": {\"$between\": (1, 1)}},\n        [1],\n    ),\n    # Test in\n    (\n        {\"name\": {\"$in\": [\"adam\", \"bob\"]}},\n        [1, 2],\n    ),\n    # With numeric fields\n    (\n        {\"id\": {\"$in\": [1, 2]}},\n        [1, 2],\n    ),\n    # Test nin\n    (\n        {\"name\": {\"$nin\": [\"adam\", \"bob\"]}},\n        [3],\n    ),\n    ## with numeric fields\n    (\n        {\"id\": {\"$nin\": [1, 2]}},\n        [3],\n    ),\n]\n\nTYPE_5_FILTERING_TEST_CASES = [\n    # These involve special operators like $like, $ilike that\n    # may be specified to certain databases.\n    (\n        {\"name\": {\"$like\": \"a%\"}},\n        [1],\n    ),\n    (\n        {\"name\": {\"$like\": \"%a%\"}},  # adam and jane\n        [1, 3],\n    ),\n]\n\nTYPE_6_FILTERING_TEST_CASES = [\n    # These involve the special operator $exists\n    (\n        {\"happiness\": {\"$exists\": False}},\n        [],\n    ),\n    (\n        {\"happiness\": {\"$exists\": True}},\n        [1, 2, 3],\n    ),\n    (\n        {\"sadness\": {\"$exists\": False}},\n        [3],\n    ),\n    (\n        {\"sadness\": {\"$exists\": True}},\n        [1, 2],\n    ),\n]\n",
+    "tests/unit_tests/query_constructors/__init__.py": "",
+    "tests/unit_tests/query_constructors/test_pgvector.py": "from typing import Dict, Tuple\n\nimport pytest as pytest\nfrom langchain_core.structured_query import (\n    Comparator,\n    Comparison,\n    Operation,\n    Operator,\n    StructuredQuery,\n)\n\nfrom langchain_postgres import PGVectorTranslator\n\nDEFAULT_TRANSLATOR = PGVectorTranslator()\n\n\ndef test_visit_comparison() -> None:\n    comp = Comparison(comparator=Comparator.LT, attribute=\"foo\", value=1)\n    expected = {\"foo\": {\"$lt\": 1}}\n    actual = DEFAULT_TRANSLATOR.visit_comparison(comp)\n    assert expected == actual\n\n\n@pytest.mark.skip(\"Not implemented\")\ndef test_visit_operation() -> None:\n    op = Operation(\n        operator=Operator.AND,\n        arguments=[\n            Comparison(comparator=Comparator.LT, attribute=\"foo\", value=2),\n            Comparison(comparator=Comparator.EQ, attribute=\"bar\", value=\"baz\"),\n            Comparison(comparator=Comparator.GT, attribute=\"abc\", value=2.0),\n        ],\n    )\n    expected = {\n        \"foo\": {\"$lt\": 2},\n        \"bar\": {\"$eq\": \"baz\"},\n        \"abc\": {\"$gt\": 2.0},\n    }\n    actual = DEFAULT_TRANSLATOR.visit_operation(op)\n    assert expected == actual\n\n\ndef test_visit_structured_query() -> None:\n    query = \"What is the capital of France?\"\n    structured_query = StructuredQuery(\n        query=query,\n        filter=None,\n    )\n    expected: Tuple[str, Dict] = (query, {})\n    actual = DEFAULT_TRANSLATOR.visit_structured_query(structured_query)\n    assert expected == actual\n\n    comp = Comparison(comparator=Comparator.LT, attribute=\"foo\", value=1)\n    structured_query = StructuredQuery(\n        query=query,\n        filter=comp,\n    )\n    expected = (query, {\"filter\": {\"foo\": {\"$lt\": 1}}})\n    actual = DEFAULT_TRANSLATOR.visit_structured_query(structured_query)\n    assert expected == actual\n\n    op = Operation(\n        operator=Operator.AND,\n        arguments=[\n            Comparison(comparator=Comparator.LT, attribute=\"foo\", value=2),\n            Comparison(comparator=Comparator.EQ, attribute=\"bar\", value=\"baz\"),\n            Comparison(comparator=Comparator.GT, attribute=\"abc\", value=2.0),\n        ],\n    )\n    structured_query = StructuredQuery(\n        query=query,\n        filter=op,\n    )\n    expected = (\n        query,\n        {\n            \"filter\": {\n                \"$and\": [\n                    {\"foo\": {\"$lt\": 2}},\n                    {\"bar\": {\"$eq\": \"baz\"}},\n                    {\"abc\": {\"$gt\": 2.0}},\n                ]\n            }\n        },\n    )\n    actual = DEFAULT_TRANSLATOR.visit_structured_query(structured_query)\n    assert expected == actual\n"
+  },
+  "file_inventory": [
+    ".gitignore",
+    "LICENSE",
+    "Makefile",
+    "README.md",
+    "docker-compose.yml",
+    "poetry.lock",
+    "pyproject.toml",
+    "security.md",
+    ".github/actions/poetry_setup/action.yml",
+    ".github/workflows/_lint.yml",
+    ".github/workflows/_release.yml",
+    ".github/workflows/_test.yml",
+    ".github/workflows/ci.yml",
+    "examples/vectorstore.ipynb",
+    "langchain_postgres/__init__.py",
+    "langchain_postgres/_utils.py",
+    "langchain_postgres/chat_message_histories.py",
+    "langchain_postgres/py.typed",
+    "langchain_postgres/translator.py",
+    "langchain_postgres/vectorstores.py",
+    "tests/__init__.py",
+    "tests/utils.py",
+    "tests/unit_tests/__init__.py",
+    "tests/unit_tests/fake_embeddings.py",
+    "tests/unit_tests/test_chat_histories.py",
+    "tests/unit_tests/test_imports.py",
+    "tests/unit_tests/test_vectorstore.py",
+    "tests/unit_tests/test_vectorstore_standard_tests.py",
+    "tests/unit_tests/fixtures/__init__.py",
+    "tests/unit_tests/fixtures/filtering_test_cases.py",
+    "tests/unit_tests/query_constructors/__init__.py",
+    "tests/unit_tests/query_constructors/test_pgvector.py"
+  ],
+  "manifests": {
+    "pyproject.toml": true,
+    "setup.py": false,
+    "setup.cfg": false,
+    "uv.lock": false,
+    "poetry.lock": true,
+    "pdm.lock": false,
+    "Pipfile": false,
+    "Pipfile.lock": false,
+    "hatch.toml": false,
+    "environment.yml": false,
+    "environment.yaml": false,
+    "conda-lock.yml": false,
+    "conda-lock.yaml": false,
+    "pylock.toml": false
+  },
+  "dependency_profiles": {
+    "torch_lock": false
+  },
+  "project": {
+    "name": "langchain-postgres",
+    "build_backend": "poetry.core.masonry.api",
+    "has_build_system": true,
+    "build_requires": [
+      "poetry-core>=1.0.0"
+    ],
+    "native_build_files": {},
+    "dynamic_version": false,
+    "scm_version": false,
+    "installable": true,
+    "optional_dependencies": [],
+    "dependency_groups": [],
+    "dependency_group_requirements": {},
+    "poetry_groups": [
+      "codespell",
+      "dev",
+      "docs",
+      "lint",
+      "test",
+      "typing"
+    ],
+    "pdm_dev_groups": [],
+    "hatch_envs": {},
+    "requirements_files": [],
+    "uv_workspace": false,
+    "dependencies": []
+  },
+  "python": {
+    "requires_python": "^3.9",
+    "requires_python_source": "pyproject.toml:[tool.poetry.dependencies]",
+    "version_hint": null,
+    "ci_versions": [
+      "3.9",
+      "3.10",
+      "3.11"
+    ],
+    "selected_version": "3.10"
+  },
+  "managers": {
+    "uv": false,
+    "poetry": true,
+    "pdm": false,
+    "pipenv": false,
+    "hatch": false,
+    "conda": false,
+    "pip": true
+  },
+  "tests": {
+    "runner": "pytest",
+    "runner_evidence": [
+      {
+        "file": "Makefile",
+        "line": 14,
+        "runner": "pytest"
+      }
+    ],
+    "runner_ambiguous": false,
+    "service_evidence": [
+      {
+        "file": "pyproject.toml",
+        "line": 7,
+        "text": "repository = \"https://github.com/langchain-ai/langchain-postgres\""
+      },
+      {
+        "file": "pyproject.toml",
+        "line": 11,
+        "text": "\"Source Code\" = \"https://github.com/langchain-ai/langchain-postgres/tree/master/langchain_postgres\""
+      },
+      {
+        "file": "docker-compose.yml",
+        "line": 5,
+        "text": "services:"
+      },
+      {
+        "file": "docker-compose.yml",
+        "line": 7,
+        "text": "image: postgres:16"
+      },
+      {
+        "file": "docker-compose.yml",
+        "line": 20,
+        "text": "\"psql postgresql://langchain:langchain@localhost/langchain --command 'SELECT 1;' || exit 1\","
+      },
+      {
+        "file": "docker-compose.yml",
+        "line": 28,
+        "text": "image: ankane/pgvector"
+      },
+      {
+        "file": "docker-compose.yml",
+        "line": 41,
+        "text": "\"psql postgresql://langchain:langchain@localhost/langchain --command 'SELECT 1;' || exit 1\","
+      },
+      {
+        "file": ".github/workflows/ci.yml",
+        "line": 37,
+        "text": "services:"
+      },
+      {
+        "file": ".github/workflows/ci.yml",
+        "line": 42,
+        "text": "image: ankane/pgvector"
+      },
+      {
+        "file": "README.md",
+        "line": 3,
+        "text": "[![Release Notes](https://img.shields.io/github/release/langchain-ai/langchain-postgres)](https://github.com/langchain-ai/langchain-postgres/releases)"
+      },
+      {
+        "file": "README.md",
+        "line": 4,
+        "text": "[![CI](https://github.com/langchain-ai/langchain-postgres/actions/workflows/ci.yml/badge.svg)](https://github.com/langchain-ai/langchain-postgres/actions/workflows/ci.yml)"
+      },
+      {
+        "file": "README.md",
+        "line": 5,
+        "text": "[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)"
+      },
+      {
+        "file": "README.md",
+        "line": 6,
+        "text": "[![Twitter](https://img.shields.io/twitter/url/https/twitter.com/langchainai.svg?style=social&label=Follow%20%40LangChainAI)](https://twitter.com/langchainai)"
+      },
+      {
+        "file": "README.md",
+        "line": 7,
+        "text": "[![](https://dcbadge.vercel.app/api/server/6adMQxSpJS?compact=true&style=flat)](https://discord.gg/6adMQxSpJS)"
+      },
+      {
+        "file": "README.md",
+        "line": 8,
+        "text": "[![Open Issues](https://img.shields.io/github/issues-raw/langchain-ai/langchain-postgres)](https://github.com/langchain-ai/langchain-postgres/issues)"
+      },
+      {
+        "file": "README.md",
+        "line": 18,
+        "text": "The package currently only supports the [psycogp3](https://www.psycopg.org/psycopg3/) driver."
+      },
+      {
+        "file": "README.md",
+        "line": 85,
+        "text": "See example for the [PGVector vectorstore here](https://github.com/langchain-ai/langchain-postgres/blob/main/examples/vectorstore.ipynb)"
+      },
+      {
+        "file": "tests/utils.py",
+        "line": 23,
+        "text": "f\"postgresql://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}\""
+      },
+      {
+        "file": "tests/utils.py",
+        "line": 31,
+        "text": "f\"postgresql+psycopg://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}\""
+      }
+    ],
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "local_import_candidates": [
+      "langchain_postgres"
+    ],
+    "service_files": {
+      ".github/workflows/_lint.yml": "name: lint\n\non:\n  workflow_call:\n    inputs:\n      working-directory:\n        required: true\n        type: string\n        description: \"From which folder this pipeline executes\"\n\nenv:\n  POETRY_VERSION: \"1.7.1\"\n  WORKDIR: ${{ inputs.working-directory == '' && '.' || inputs.working-directory }}\n\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      # This number is set \"by eye\": we want it to be big enough\n      # so that it's bigger than the number of commits in any reasonable PR,\n      # and also as small as possible since increasing the number makes\n      # the initial `git fetch` slower.\n      FETCH_DEPTH: 50\n    strategy:\n      matrix:\n        # Only lint on the min and max supported Python versions.\n        # It's extremely unlikely that there's a lint issue on any version in between\n        # that doesn't show up on the min or max versions.\n        #\n        # GitHub rate-limits how many jobs can be running at any one time.\n        # Starting new jobs is also relatively slow,\n        # so linting on fewer versions makes CI faster.\n        python-version:\n          - \"3.9\"\n          - \"3.11\"\n    steps:\n      - uses: actions/checkout@v3\n      - name: Set up Python ${{ matrix.python-version }} + Poetry ${{ env.POETRY_VERSION }}\n        uses: \"./.github/actions/poetry_setup\"\n        with:\n          python-version: ${{ matrix.python-version }}\n          poetry-version: ${{ env.POETRY_VERSION }}\n          working-directory: ${{ inputs.working-directory }}\n          cache-key: lint-with-extras\n\n      - name: Check Poetry File\n        shell: bash\n        working-directory: ${{ inputs.working-directory }}\n        run: |\n          poetry check\n\n      - name: Check lock file\n        shell: bash\n        working-directory: ${{ inputs.working-directory }}\n        run: |\n          poetry lock --check\n\n      - name: Install dependencies\n        # Also installs dev/lint/test/typing dependencies, to ensure we have\n        # type hints for as many of our libraries as possible.\n        # This helps catch errors that require dependencies to be spotted, for example:\n        # https://github.com/langchain-ai/langchain/pull/10249/files#diff-935185cd488d015f026dcd9e19616ff62863e8cde8c0bee70318d3ccbca98341\n        #\n        # If you change this configuration, make sure to change the `cache-key`\n        # in the `poetry_setup` action above to stop using the old cache.\n        # It doesn't matter how you change it, any change will cause a cache-bust.\n        working-directory: ${{ inputs.working-directory }}\n        run: |\n          poetry install --with dev,lint,test,typing\n\n      - name: Get .mypy_cache to speed up mypy\n        uses: actions/cache@v3\n        env:\n          SEGMENT_DOWNLOAD_TIMEOUT_MIN: \"2\"\n        with:\n          path: |\n            ${{ env.WORKDIR }}/.mypy_cache\n          key: mypy-${{ runner.os }}-${{ runner.arch }}-py${{ matrix.python-version }}-${{ inputs.working-directory }}-${{ hashFiles(format('{0}/poetry.lock', env.WORKDIR)) }}\n\n      - name: Analysing the code with our lint\n        working-directory: ${{ inputs.working-directory }}\n        run: |\n          make lint\n",
+      ".github/workflows/_release.yml": "name: release\n\non:\n  workflow_call:\n    inputs:\n      working-directory:\n        required: true\n        type: string\n        description: \"From which folder this pipeline executes\"\n  workflow_dispatch:\n    inputs:\n      working-directory:\n        required: true\n        type: string\n        default: '.'\n\nenv:\n  POETRY_VERSION: \"1.7.1\"\n\njobs:\n  if_release:\n    # Disallow publishing from branches that aren't `main`.\n    if: github.ref == 'refs/heads/main'\n    runs-on: ubuntu-latest\n    permissions:\n      # This permission is used for trusted publishing:\n      # https://blog.pypi.org/posts/2023-04-20-introducing-trusted-publishers/\n      #\n      # Trusted publishing has to also be configured on PyPI for each package:\n      # https://docs.pypi.org/trusted-publishers/adding-a-publisher/\n      id-token: write\n\n      # This permission is needed by `ncipollo/release-action` to create the GitHub release.\n      contents: write\n    defaults:\n      run:\n        working-directory: ${{ inputs.working-directory }}\n    steps:\n      - uses: actions/checkout@v3\n\n      - name: Set up Python + Poetry ${{ env.POETRY_VERSION }}\n        uses: \"./.github/actions/poetry_setup\"\n        with:\n          python-version: \"3.10\"\n          poetry-version: ${{ env.POETRY_VERSION }}\n          working-directory: ${{ inputs.working-directory }}\n          cache-key: release\n\n      - name: Build project for distribution\n        run: poetry build\n      - name: Check Version\n        id: check-version\n        run: |\n          echo version=$(poetry version --short) >> $GITHUB_OUTPUT\n      - name: Create Release\n        uses: ncipollo/release-action@v1\n        with:\n          artifacts: \"dist/*\"\n          token: ${{ secrets.GITHUB_TOKEN }}\n          draft: false\n          generateReleaseNotes: true\n          tag: v${{ steps.check-version.outputs.version }}\n          commit: main\n      - name: Publish package distributions to PyPI\n        uses: pypa/gh-action-pypi-publish@release/v1\n        with:\n          packages-dir: ${{ inputs.working-directory }}/dist/\n          verbose: true\n          print-hash: true\n          # Temp workaround since attestations are on by default as of gh-action-pypi-publish v1.11.0\n          attestations: false\n",
+      ".github/workflows/ci.yml": "---\nname: Run CI Tests\n\non:\n  push:\n    branches: [ main ]\n  pull_request:\n  workflow_dispatch:  # Allows to trigger the workflow manually in GitHub UI\n\n# If another push to the same PR or branch happens while this workflow is still running,\n# cancel the earlier run in favor of the next run.\n#\n# There's no point in testing an outdated version of the code. GitHub only allows\n# a limited number of job runners to be active at the same time, so it's better to cancel\n# pointless jobs early so that more useful jobs can run sooner.\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: true\n\nenv:\n  POETRY_VERSION: \"1.7.1\"\n  WORKDIR: \".\"\n\njobs:\n  lint:\n    uses:\n      ./.github/workflows/_lint.yml\n    with:\n      working-directory: .\n    secrets: inherit\n  test:\n    timeout-minutes: 5\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: ${{ env.WORKDIR }}\n    services:\n      postgres:\n        # ensure postgres version this stays in sync with prod database\n        # and with postgres version used in docker compose\n        # Testing with postgres that has the pg vector extension\n        image: ankane/pgvector\n        env:\n          # optional (defaults to `postgres`)\n          POSTGRES_DB: langchain_test\n          # required\n          POSTGRES_PASSWORD: langchain\n          # optional (defaults to `5432`)\n          POSTGRES_PORT: 5432\n          # optional (defaults to `postgres`)\n          POSTGRES_USER: langchain\n        ports:\n          # maps tcp port 5432 on service container to the host\n          - 5432:5432\n        # set health checks to wait until postgres has started\n        options: >-\n          --health-cmd pg_isready\n          --health-interval 3s\n          --health-timeout 5s\n          --health-retries 10\n    strategy:\n      matrix:\n        python-version:\n          - \"3.9\"\n          - \"3.10\"\n          - \"3.11\"\n    name: Python ${{ matrix.python-version }} tests\n    steps:\n      - uses: actions/checkout@v3\n      - name: Set up Python ${{ matrix.python-version }} + Poetry ${{ env.POETRY_VERSION }}\n        uses: \"./.github/actions/poetry_setup\"\n        with:\n          python-version: ${{ matrix.python-version }}\n          poetry-version: ${{ env.POETRY_VERSION }}\n          working-directory: ${{ env.WORKDIR }}\n          cache-key: langchain-extract-all\n      - name: Test database connection\n        run: |\n          # Set up postgresql-client\n          sudo apt-get install -y postgresql-client\n          # Test psql connection\n          psql -h localhost -p 5432 -U langchain -d langchain_test -c \"SELECT 1;\"\n        env:\n          # postgress password is required; alternatively, you can run:\n          # `PGPASSWORD=postgres_password psql ...`\n          PGPASSWORD: langchain\n\n      - name: Install dependencies\n        shell: bash\n        run: |\n          echo \"Running tests, installing dependencies with poetry...\"\n          poetry install --with test,lint,typing,docs\n      - name: Run tests\n        run: make test\n        env:\n          POSTGRES_DB: langchain_test\n          POSTGRES_PASSWORD: langchain\n          POSTGRES_USER: langchain\n          POSTGRES_HOST: localhost\n          POSTGRES_PORT: 5432\n      - name: Ensure the tests did not create any additional files\n        shell: bash\n        run: |\n          set -eu\n\n          STATUS=\"$(git status)\"\n          echo \"$STATUS\"\n\n          # grep will exit non-zero if the target message isn't found,\n          # and `set -e` above will cause the step to fail.\n          echo \"$STATUS\" | grep 'nothing to commit, working tree clean'\n",
+      "docker-compose.yml": "# Use to test langchain-postgres\nversion: \"3\"\nname: langchain-postgres\n\nservices:\n  postgres:\n    image: postgres:16\n    environment:\n      POSTGRES_DB: langchain\n      POSTGRES_USER: langchain\n      POSTGRES_PASSWORD: langchain\n    ports:\n      - \"6023:5432\"\n    command: |\n      postgres -c log_statement=all\n    healthcheck:\n      test:\n        [\n          \"CMD-SHELL\",\n          \"psql postgresql://langchain:langchain@localhost/langchain --command 'SELECT 1;' || exit 1\",\n        ]\n      interval: 5s\n      retries: 60\n    volumes:\n      - postgres_data:/var/lib/postgresql/data\n  pgvector:\n    # postgres with the pgvector extension\n    image: ankane/pgvector\n    environment:\n      POSTGRES_DB: langchain\n      POSTGRES_USER: langchain\n      POSTGRES_PASSWORD: langchain\n    ports:\n      - \"6024:5432\"\n    command: |\n      postgres -c log_statement=all\n    healthcheck:\n      test:\n        [\n          \"CMD-SHELL\",\n          \"psql postgresql://langchain:langchain@localhost/langchain --command 'SELECT 1;' || exit 1\",\n        ]\n      interval: 5s\n      retries: 60\n    volumes:\n      - postgres_data_pgvector:/var/lib/postgresql/data\n\nvolumes:\n  postgres_data:\n  postgres_data_pgvector:\n",
+      "langchain_postgres/vectorstores.py": "# pylint: disable=too-many-lines\nfrom __future__ import annotations\n\nimport contextlib\nimport enum\nimport logging\nimport uuid\nfrom typing import (\n    Any,\n    AsyncGenerator,\n    Callable,\n    Dict,\n    Generator,\n    Iterable,\n    List,\n    Optional,\n    Sequence,\n    Tuple,\n    Type,\n    Union,\n)\nfrom typing import (\n    cast as typing_cast,\n)\n\nimport numpy as np\nimport sqlalchemy\nfrom langchain_core.documents import Document\nfrom langchain_core.embeddings import Embeddings\nfrom langchain_core.utils import get_from_dict_or_env\nfrom langchain_core.vectorstores import VectorStore\nfrom sqlalchemy import SQLColumnExpression, cast, create_engine, delete, func, select\nfrom sqlalchemy.dialects.postgresql import JSON, JSONB, JSONPATH, UUID, insert\nfrom sqlalchemy.engine import Connection, Engine\nfrom sqlalchemy.ext.asyncio import (\n    AsyncEngine,\n    AsyncSession,\n    async_sessionmaker,\n    create_async_engine,\n)\nfrom sqlalchemy.orm import (\n    Session,\n    declarative_base,\n    relationship,\n    scoped_session,\n    sessionmaker,\n)\n\nfrom langchain_postgres._utils import maximal_marginal_relevance\n\n\nclass DistanceStrategy(str, enum.Enum):\n    \"\"\"Enumerator of the Distance strategies.\"\"\"\n\n    EUCLIDEAN = \"l2\"\n    COSINE = \"cosine\"\n    MAX_INNER_PRODUCT = \"inner\"\n\n\nDEFAULT_DISTANCE_STRATEGY = DistanceStrategy.COSINE\n\nBase = declarative_base()  # type: Any\n\n\n_LANGCHAIN_DEFAULT_COLLECTION_NAME = \"langchain\"\n\n\n_classes: Any = None\n\nCOMPARISONS_TO_NATIVE = {\n    \"$eq\": \"==\",\n    \"$ne\": \"!=\",\n    \"$lt\": \"<\",\n    \"$lte\": \"<=\",\n    \"$gt\": \">\",\n    \"$gte\": \">=\",\n}\n\nSPECIAL_CASED_OPERATORS = {\n    \"$in\",\n    \"$nin\",\n    \"$between\",\n    \"$exists\",\n}\n\nTEXT_OPERATORS = {\n    \"$like\",\n    \"$ilike\",\n}\n\nLOGICAL_OPERATORS = {\"$and\", \"$or\", \"$not\"}\n\nSUPPORTED_OPERATORS = (\n    set(COMPARISONS_TO_NATIVE)\n    .union(TEXT_OPERATORS)\n    .union(LOGICAL_OPERATORS)\n    .union(SPECIAL_CASED_OPERATORS)\n)\n\n\ndef _get_embedding_collection_store(vector_dimension: Optional[int] = None) -> Any:\n    global _classes\n    if _classes is not None:\n        return _classes\n\n    from pgvector.sqlalchemy import Vector  # type: ignore\n\n    class CollectionStore(Base):\n        \"\"\"Collection store.\"\"\"\n\n        __tablename__ = \"langchain_pg_collection\"\n\n        uuid = sqlalchemy.Column(\n            UUID(as_uuid=True), primary_key=True, default=uuid.uuid4\n        )\n        name = sqlalchemy.Column(sqlalchemy.String, nullable=False, unique=True)\n        cmetadata = sqlalchemy.Column(JSON)\n\n        embeddings = relationship(\n            \"EmbeddingStore\",\n            back_populates=\"collection\",\n            passive_deletes=True,\n        )\n\n        @classmethod\n        def get_by_name(\n            cls, session: Session, name: str\n        ) -> Optional[\"CollectionStore\"]:\n            return (\n                session.query(cls)\n                .filter(typing_cast(sqlalchemy.Column, cls.name) == name)\n                .first()\n            )\n\n        @classmethod\n        async def aget_by_name(\n            cls, session: AsyncSession, name: str\n        ) -> Optional[\"CollectionStore\"]:\n            return (\n                (\n                    await session.execute(\n                        select(CollectionStore).where(\n                            typing_cast(sqlalchemy.Column, cls.name) == name\n                        )\n                    )\n                )\n                .scalars()\n                .first()\n            )\n\n        @classmethod\n        def get_or_create(\n            cls,\n            session: Session,\n            name: str,\n            cmetadata: Optional[dict] = None,\n        ) -> Tuple[\"CollectionStore\", bool]:\n            \"\"\"Get or create a collection.\n            Returns:\n                 Where the bool is True if the collection was created.\n            \"\"\"  # noqa: E501\n            created = False\n            collection = cls.get_by_name(session, name)\n            if collection:\n                return collection, created\n\n            collection = cls(name=name, cmetadata=cmetadata)\n            session.add(collection)\n            session.commit()\n            created = True\n            return collection, created\n\n        @classmethod\n        async def aget_or_create(\n            cls,\n            session: AsyncSession,\n            name: str,\n            cmetadata: Optional[dict] = None,\n        ) -> Tuple[\"CollectionStore\", bool]:\n            \"\"\"\n            Get or create a collection.\n            Returns [Collection, bool] where the bool is True if the collection was created.\n            \"\"\"  # noqa: E501\n            created = False\n            collection = await cls.aget_by_name(session, name)\n            if collection:\n                return collection, created\n\n            collection = cls(name=name, cmetadata=cmetadata)\n            session.add(collection)\n            await session.commit()\n            created = True\n            return collection, created\n\n    class EmbeddingStore(Base):\n        \"\"\"Embedding store.\"\"\"\n\n        __tablename__ = \"langchain_pg_embedding\"\n\n        id = sqlalchemy.Column(\n            sqlalchemy.String, nullable=True, primary_key=True, index=True, unique=True\n        )\n\n        collection_id = sqlalchemy.Column(\n            UUID(as_uuid=True),\n            sqlalchemy.ForeignKey(\n                f\"{CollectionStore.__tablename__}.uuid\",\n                ondelete=\"CASCADE\",\n            ),\n        )\n        collection = relationship(CollectionStore, back_populates=\"embeddings\")\n\n        embedding: Vector = sqlalchemy.Column(Vector(vector_dimension))\n        document = sqlalchemy.Column(sqlalchemy.String, nullable=True)\n        cmetadata = sqlalchemy.Column(JSONB, nullable=True)\n\n        __table_args__ = (\n            sqlalchemy.Index(\n                \"ix_cmetadata_gin\",\n                \"cmetadata\",\n                postgresql_using=\"gin\",\n                postgresql_ops={\"cmetadata\": \"jsonb_path_ops\"},\n            ),\n        )\n\n    _classes = (EmbeddingStore, CollectionStore)\n\n    return _classes\n\n\ndef ",
+      "tests/utils.py": "\"\"\"Get fixtures for the database connection.\"\"\"\nimport os\nfrom contextlib import asynccontextmanager, contextmanager\n\nimport psycopg\nfrom typing_extensions import AsyncGenerator, Generator\n\n# Env variables match the default settings in the docker-compose file\n# located in the root of the repository: [root]/docker-compose.yml\n# Non-standard ports are used to avoid conflicts with other local postgres\n# instances.\n# To spint up the postgres service for testing, run:\n# cd [root]/docker-compose.yml\n# docker-compose up pgvector\nPOSTGRES_USER = os.environ.get(\"POSTGRES_USER\", \"langchain\")\nPOSTGRES_HOST = os.environ.get(\"POSTGRES_HOST\", \"localhost\")\nPOSTGRES_PASSWORD = os.environ.get(\"POSTGRES_PASSWORD\", \"langchain\")\nPOSTGRES_DB = os.environ.get(\"POSTGRES_DB\", \"langchain\")\n\nPOSTGRES_PORT = os.environ.get(\"POSTGRES_PORT\", \"6024\")\n\nDSN = (\n    f\"postgresql://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}\"\n    f\":{POSTGRES_PORT}/{POSTGRES_DB}\"\n)\n\n# Connection string used primarily by the vectorstores tests\n# it's written to work with SQLAlchemy (takes a driver name)\n# It is also running on a postgres instance that has the pgvector extension\nVECTORSTORE_CONNECTION_STRING = (\n    f\"postgresql+psycopg://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}\"\n    f\":{POSTGRES_PORT}/{POSTGRES_DB}\"\n)\n\n\n@asynccontextmanager\nasync def asyncpg_client() -> AsyncGenerator[psycopg.AsyncConnection, None]:\n    # Establish a connection to your test database\n    conn = await psycopg.AsyncConnection.connect(conninfo=DSN)\n    try:\n        yield conn\n    finally:\n        # Cleanup: close the connection after the test is done\n        await conn.close()\n\n\n@contextmanager\ndef syncpg_client() -> Generator[psycopg.Connection, None, None]:\n    # Establish a connection to your test database\n    conn = psycopg.connect(conninfo=DSN)\n    try:\n        yield conn\n    finally:\n        # Cleanup: close the connection after the test is done\n        conn.close()\n"
+    },
+    "runtime_files": {
+      ".github/actions/poetry_setup/action.yml": "# An action for setting up poetry install with caching.\n# Using a custom action since the default action does not\n# take poetry install groups into account.\n# Action code from:\n# https://github.com/actions/setup-python/issues/505#issuecomment-1273013236\nname: poetry-install-with-caching\ndescription: Poetry install with support for caching of dependency groups.\n\ninputs:\n  python-version:\n    description: Python version, supporting MAJOR.MINOR only\n    required: true\n\n  poetry-version:\n    description: Poetry version\n    required: true\n\n  cache-key:\n    description: Cache key to use for manual handling of caching\n    required: true\n\n  working-directory:\n    description: Directory whose poetry.lock file should be cached\n    required: true\n\nruns:\n  using: composite\n  steps:\n    - uses: actions/setup-python@v4\n      name: Setup python ${{ inputs.python-version }}\n      with:\n        python-version: ${{ inputs.python-version }}\n\n    - uses: actions/cache@v3\n      id: cache-bin-poetry\n      name: Cache Poetry binary - Python ${{ inputs.python-version }}\n      env:\n        SEGMENT_DOWNLOAD_TIMEOUT_MIN: \"1\"\n      with:\n        path: |\n          /opt/pipx/venvs/poetry\n        # This step caches the poetry installation, so make sure it's keyed on the poetry version as well.\n        key: bin-poetry-${{ runner.os }}-${{ runner.arch }}-py-${{ inputs.python-version }}-${{ inputs.poetry-version }}\n\n    - name: Refresh shell hashtable and fixup softlinks\n      if: steps.cache-bin-poetry.outputs.cache-hit == 'true'\n      shell: bash\n      env:\n        POETRY_VERSION: ${{ inputs.poetry-version }}\n        PYTHON_VERSION: ${{ inputs.python-version }}\n      run: |\n        set -eux\n\n        # Refresh the shell hashtable, to ensure correct `which` output.\n        hash -r\n\n        # `actions/cache@v3` doesn't always seem able to correctly unpack softlinks.\n        # Delete and recreate the softlinks pipx expects to have.\n        rm /opt/pipx/venvs/poetry/bin/python\n        cd /opt/pipx/venvs/poetry/bin\n        ln -s \"$(which \"python$PYTHON_VERSION\")\" python\n        chmod +x python\n        cd /opt/pipx_bin/\n        ln -s /opt/pipx/venvs/poetry/bin/poetry poetry\n        chmod +x poetry\n\n        # Ensure everything got set up correctly.\n        /opt/pipx/venvs/poetry/bin/python --version\n        /opt/pipx_bin/poetry --version\n\n    - name: Install poetry\n      if: steps.cache-bin-poetry.outputs.cache-hit != 'true'\n      shell: bash\n      env:\n        POETRY_VERSION: ${{ inputs.poetry-version }}\n        PYTHON_VERSION: ${{ inputs.python-version }}\n      run: pipx install \"poetry==$POETRY_VERSION\" --python \"python$PYTHON_VERSION\" --verbose\n\n    - name: Restore pip and poetry cached dependencies\n      uses: actions/cache@v3\n      env:\n        SEGMENT_DOWNLOAD_TIMEOUT_MIN: \"4\"\n        WORKDIR: ${{ inputs.working-directory == '' && '.' || inputs.working-directory }}\n      with:\n        path: |\n          ~/.cache/pip\n          ~/.cache/pypoetry/virtualenvs\n          ~/.cache/pypoetry/cache\n          ~/.cache/pypoetry/artifacts\n          ${{ env.WORKDIR }}/.venv\n        key: py-deps-${{ runner.os }}-${{ runner.arch }}-py-${{ inputs.python-version }}-poetry-${{ inputs.poetry-version }}-${{ inputs.cache-key }}-${{ hashFiles(format('{0}/**/poetry.lock', env.WORKDIR)) }}\n",
+      ".github/workflows/_lint.yml": "name: lint\n\non:\n  workflow_call:\n    inputs:\n      working-directory:\n        required: true\n        type: string\n        description: \"From which folder this pipeline executes\"\n\nenv:\n  POETRY_VERSION: \"1.7.1\"\n  WORKDIR: ${{ inputs.working-directory == '' && '.' || inputs.working-directory }}\n\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      # This number is set \"by eye\": we want it to be big enough\n      # so that it's bigger than the number of commits in any reasonable PR,\n      # and also as small as possible since increasing the number makes\n      # the initial `git fetch` slower.\n      FETCH_DEPTH: 50\n    strategy:\n      matrix:\n        # Only lint on the min and max supported Python versions.\n        # It's extremely unlikely that there's a lint issue on any version in between\n        # that doesn't show up on the min or max versions.\n        #\n        # GitHub rate-limits how many jobs can be running at any one time.\n        # Starting new jobs is also relatively slow,\n        # so linting on fewer versions makes CI faster.\n        python-version:\n          - \"3.9\"\n          - \"3.11\"\n    steps:\n      - uses: actions/checkout@v3\n      - name: Set up Python ${{ matrix.python-version }} + Poetry ${{ env.POETRY_VERSION }}\n        uses: \"./.github/actions/poetry_setup\"\n        with:\n          python-version: ${{ matrix.python-version }}\n          poetry-version: ${{ env.POETRY_VERSION }}\n          working-directory: ${{ inputs.working-directory }}\n          cache-key: lint-with-extras\n\n      - name: Check Poetry File\n        shell: bash\n        working-directory: ${{ inputs.working-directory }}\n        run: |\n          poetry check\n\n      - name: Check lock file\n        shell: bash\n        working-directory: ${{ inputs.working-directory }}\n        run: |\n          poetry lock --check\n\n      - name: Install dependencies\n        # Also installs dev/lint/test/typing dependencies, to ensure we have\n        # type hints for as many of our libraries as possible.\n        # This helps catch errors that require dependencies to be spotted, for example:\n        # https://github.com/langchain-ai/langchain/pull/10249/files#diff-935185cd488d015f026dcd9e19616ff62863e8cde8c0bee70318d3ccbca98341\n        #\n        # If you change this configuration, make sure to change the `cache-key`\n        # in the `poetry_setup` action above to stop using the old cache.\n        # It doesn't matter how you change it, any change will cause a cache-bust.\n        working-directory: ${{ inputs.working-directory }}\n        run: |\n          poetry install --with dev,lint,test,typing\n\n      - name: Get .mypy_cache to speed up mypy\n        uses: actions/cache@v3\n        env:\n          SEGMENT_DOWNLOAD_TIMEOUT_MIN: \"2\"\n        with:\n          path: |\n            ${{ env.WORKDIR }}/.mypy_cache\n          key: mypy-${{ runner.os }}-${{ runner.arch }}-py${{ matrix.python-version }}-${{ inputs.working-directory }}-${{ hashFiles(format('{0}/poetry.lock', env.WORKDIR)) }}\n\n      - name: Analysing the code with our lint\n        working-directory: ${{ inputs.working-directory }}\n        run: |\n          make lint\n",
+      ".github/workflows/_release.yml": "name: release\n\non:\n  workflow_call:\n    inputs:\n      working-directory:\n        required: true\n        type: string\n        description: \"From which folder this pipeline executes\"\n  workflow_dispatch:\n    inputs:\n      working-directory:\n        required: true\n        type: string\n        default: '.'\n\nenv:\n  POETRY_VERSION: \"1.7.1\"\n\njobs:\n  if_release:\n    # Disallow publishing from branches that aren't `main`.\n    if: github.ref == 'refs/heads/main'\n    runs-on: ubuntu-latest\n    permissions:\n      # This permission is used for trusted publishing:\n      # https://blog.pypi.org/posts/2023-04-20-introducing-trusted-publishers/\n      #\n      # Trusted publishing has to also be configured on PyPI for each package:\n      # https://docs.pypi.org/trusted-publishers/adding-a-publisher/\n      id-token: write\n\n      # This permission is needed by `ncipollo/release-action` to create the GitHub release.\n      contents: write\n    defaults:\n      run:\n        working-directory: ${{ inputs.working-directory }}\n    steps:\n      - uses: actions/checkout@v3\n\n      - name: Set up Python + Poetry ${{ env.POETRY_VERSION }}\n        uses: \"./.github/actions/poetry_setup\"\n        with:\n          python-version: \"3.10\"\n          poetry-version: ${{ env.POETRY_VERSION }}\n          working-directory: ${{ inputs.working-directory }}\n          cache-key: release\n\n      - name: Build project for distribution\n        run: poetry build\n      - name: Check Version\n        id: check-version\n        run: |\n          echo version=$(poetry version --short) >> $GITHUB_OUTPUT\n      - name: Create Release\n        uses: ncipollo/release-action@v1\n        with:\n          artifacts: \"dist/*\"\n          token: ${{ secrets.GITHUB_TOKEN }}\n          draft: false\n          generateReleaseNotes: true\n          tag: v${{ steps.check-version.outputs.version }}\n          commit: main\n      - name: Publish package distributions to PyPI\n        uses: pypa/gh-action-pypi-publish@release/v1\n        with:\n          packages-dir: ${{ inputs.working-directory }}/dist/\n          verbose: true\n          print-hash: true\n          # Temp workaround since attestations are on by default as of gh-action-pypi-publish v1.11.0\n          attestations: false\n",
+      ".github/workflows/_test.yml": "name: test\n\non:\n  workflow_call:\n    inputs:\n      working-directory:\n        required: true\n        type: string\n        description: \"From which folder this pipeline executes\"\n\nenv:\n  POETRY_VERSION: \"1.7.1\"\n\njobs:\n  build:\n    defaults:\n      run:\n        working-directory: ${{ inputs.working-directory }}\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version:\n          - \"3.9\"\n          - \"3.10\"\n          - \"3.11\"\n    name: Python ${{ matrix.python-version }}\n    steps:\n      - uses: actions/checkout@v3\n\n      - name: Set up Python ${{ matrix.python-version }} + Poetry ${{ env.POETRY_VERSION }}\n        uses: \"./.github/actions/poetry_setup\"\n        with:\n          python-version: ${{ matrix.python-version }}\n          poetry-version: ${{ env.POETRY_VERSION }}\n          working-directory: ${{ inputs.working-directory }}\n          cache-key: core\n\n      - name: Install dependencies\n        shell: bash\n        run: poetry install\n\n      - name: Run core tests\n        shell: bash\n        run: make test\n\n      - name: Ensure the tests did not create any additional files\n        shell: bash\n        run: |\n          set -eu\n\n          STATUS=\"$(git status)\"\n          echo \"$STATUS\"\n\n          # grep will exit non-zero if the target message isn't found,\n          # and `set -e` above will cause the step to fail.\n          echo \"$STATUS\" | grep 'nothing to commit, working tree clean'\n",
+      ".github/workflows/ci.yml": "---\nname: Run CI Tests\n\non:\n  push:\n    branches: [ main ]\n  pull_request:\n  workflow_dispatch:  # Allows to trigger the workflow manually in GitHub UI\n\n# If another push to the same PR or branch happens while this workflow is still running,\n# cancel the earlier run in favor of the next run.\n#\n# There's no point in testing an outdated version of the code. GitHub only allows\n# a limited number of job runners to be active at the same time, so it's better to cancel\n# pointless jobs early so that more useful jobs can run sooner.\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: true\n\nenv:\n  POETRY_VERSION: \"1.7.1\"\n  WORKDIR: \".\"\n\njobs:\n  lint:\n    uses:\n      ./.github/workflows/_lint.yml\n    with:\n      working-directory: .\n    secrets: inherit\n  test:\n    timeout-minutes: 5\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: ${{ env.WORKDIR }}\n    services:\n      postgres:\n        # ensure postgres version this stays in sync with prod database\n        # and with postgres version used in docker compose\n        # Testing with postgres that has the pg vector extension\n        image: ankane/pgvector\n        env:\n          # optional (defaults to `postgres`)\n          POSTGRES_DB: langchain_test\n          # required\n          POSTGRES_PASSWORD: langchain\n          # optional (defaults to `5432`)\n          POSTGRES_PORT: 5432\n          # optional (defaults to `postgres`)\n          POSTGRES_USER: langchain\n        ports:\n          # maps tcp port 5432 on service container to the host\n          - 5432:5432\n        # set health checks to wait until postgres has started\n        options: >-\n          --health-cmd pg_isready\n          --health-interval 3s\n          --health-timeout 5s\n          --health-retries 10\n    strategy:\n      matrix:\n        python-version:\n          - \"3.9\"\n          - \"3.10\"\n          - \"3.11\"\n    name: Python ${{ matrix.python-version }} tests\n    steps:\n      - uses: actions/checkout@v3\n      - name: Set up Python ${{ matrix.python-version }} + Poetry ${{ env.POETRY_VERSION }}\n        uses: \"./.github/actions/poetry_setup\"\n        with:\n          python-version: ${{ matrix.python-version }}\n          poetry-version: ${{ env.POETRY_VERSION }}\n          working-directory: ${{ env.WORKDIR }}\n          cache-key: langchain-extract-all\n      - name: Test database connection\n        run: |\n          # Set up postgresql-client\n          sudo apt-get install -y postgresql-client\n          # Test psql connection\n          psql -h localhost -p 5432 -U langchain -d langchain_test -c \"SELECT 1;\"\n        env:\n          # postgress password is required; alternatively, you can run:\n          # `PGPASSWORD=postgres_password psql ...`\n          PGPASSWORD: langchain\n\n      - name: Install dependencies\n        shell: bash\n        run: |\n          echo \"Running tests, installing dependencies with poetry...\"\n          poetry install --with test,lint,typing,docs\n      - name: Run tests\n        run: make test\n        env:\n          POSTGRES_DB: langchain_test\n          POSTGRES_PASSWORD: langchain\n          POSTGRES_USER: langchain\n          POSTGRES_HOST: localhost\n          POSTGRES_PORT: 5432\n      - name: Ensure the tests did not create any additional files\n        shell: bash\n        run: |\n          set -eu\n\n          STATUS=\"$(git status)\"\n          echo \"$STATUS\"\n\n          # grep will exit non-zero if the target message isn't found,\n          # and `set -e` above will cause the step to fail.\n          echo \"$STATUS\" | grep 'nothing to commit, working tree clean'\n",
+      "Makefile": ".PHONY: all lint format test help\n\n# Default target executed when no arguments are given to make.\nall: help\n\n######################\n# TESTING AND COVERAGE\n######################\n\n# Define a variable for the test file path.\nTEST_FILE ?= tests/unit_tests/\n\ntest:\n\tpoetry run pytest --disable-socket --allow-unix-socket $(TEST_FILE)\n\ntest_watch:\n\tpoetry run ptw . -- $(TEST_FILE)\n\n\n######################\n# LINTING AND FORMATTING\n######################\n\n# Define a variable for Python and notebook files.\nlint format: PYTHON_FILES=.\nlint_diff format_diff: PYTHON_FILES=$(shell git diff --relative=. --name-only --diff-filter=d master | grep -E '\\.py$$|\\.ipynb$$')\n\nlint lint_diff:\n\t[ \"$(PYTHON_FILES)\" = \"\" ] ||\tpoetry run ruff format $(PYTHON_FILES) --diff\n\t[ \"$(PYTHON_FILES)\" = \"\" ] || poetry run mypy $(PYTHON_FILES)\n\nformat format_diff:\n\t[ \"$(PYTHON_FILES)\" = \"\" ] || poetry run ruff format $(PYTHON_FILES)\n\t[ \"$(PYTHON_FILES)\" = \"\" ] || poetry run ruff --fix $(PYTHON_FILES)\n\nspell_check:\n\tpoetry run codespell --toml pyproject.toml\n\nspell_fix:\n\tpoetry run codespell --toml pyproject.toml -w\n\n######################\n# HELP\n######################\n\nhelp:\n\t@echo '===================='\n\t@echo '-- LINTING --'\n\t@echo 'format                       - run code formatters'\n\t@echo 'lint                         - run linters'\n\t@echo 'spell_check                 \t- run codespell on the project'\n\t@echo 'spell_fix                \t\t- run codespell on the project and fix the errors'\n\t@echo '-- TESTS --'\n\t@echo 'coverage                     - run unit tests and generate coverage report'\n\t@echo 'test                         - run unit tests'\n\t@echo 'test TEST_FILE=<test_file>   - run all tests in file'\n\t@echo '-- DOCUMENTATION tasks are from the top-level Makefile --'\n",
+      "docker-compose.yml": "# Use to test langchain-postgres\nversion: \"3\"\nname: langchain-postgres\n\nservices:\n  postgres:\n    image: postgres:16\n    environment:\n      POSTGRES_DB: langchain\n      POSTGRES_USER: langchain\n      POSTGRES_PASSWORD: langchain\n    ports:\n      - \"6023:5432\"\n    command: |\n      postgres -c log_statement=all\n    healthcheck:\n      test:\n        [\n          \"CMD-SHELL\",\n          \"psql postgresql://langchain:langchain@localhost/langchain --command 'SELECT 1;' || exit 1\",\n        ]\n      interval: 5s\n      retries: 60\n    volumes:\n      - postgres_data:/var/lib/postgresql/data\n  pgvector:\n    # postgres with the pgvector extension\n    image: ankane/pgvector\n    environment:\n      POSTGRES_DB: langchain\n      POSTGRES_USER: langchain\n      POSTGRES_PASSWORD: langchain\n    ports:\n      - \"6024:5432\"\n    command: |\n      postgres -c log_statement=all\n    healthcheck:\n      test:\n        [\n          \"CMD-SHELL\",\n          \"psql postgresql://langchain:langchain@localhost/langchain --command 'SELECT 1;' || exit 1\",\n        ]\n      interval: 5s\n      retries: 60\n    volumes:\n      - postgres_data_pgvector:/var/lib/postgresql/data\n\nvolumes:\n  postgres_data:\n  postgres_data_pgvector:\n"
+    },
+    "documentation_files": {
+      "README.md": "# langchain-postgres\n\n[![Release Notes](https://img.shields.io/github/release/langchain-ai/langchain-postgres)](https://github.com/langchain-ai/langchain-postgres/releases)\n[![CI](https://github.com/langchain-ai/langchain-postgres/actions/workflows/ci.yml/badge.svg)](https://github.com/langchain-ai/langchain-postgres/actions/workflows/ci.yml)\n[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)\n[![Twitter](https://img.shields.io/twitter/url/https/twitter.com/langchainai.svg?style=social&label=Follow%20%40LangChainAI)](https://twitter.com/langchainai)\n[![](https://dcbadge.vercel.app/api/server/6adMQxSpJS?compact=true&style=flat)](https://discord.gg/6adMQxSpJS)\n[![Open Issues](https://img.shields.io/github/issues-raw/langchain-ai/langchain-postgres)](https://github.com/langchain-ai/langchain-postgres/issues)\n\nThe `langchain-postgres` package implementations of core LangChain abstractions using `Postgres`.\n\nThe package is released under the MIT license. \n\nFeel free to use the abstraction as provided or else modify them / extend them as appropriate for your own application.\n\n## Requirements\n\nThe package currently only supports the [psycogp3](https://www.psycopg.org/psycopg3/) driver.\n\n## Installation\n\n```bash\npip install -U langchain-postgres\n```\n\n## Change Log\n\n0.0.6: \n- Remove langgraph as a dependency as it was causing dependency conflicts.\n- Base interface for checkpointer changed in langgraph, so existing implementation would've broken regardless.\n\n## Usage\n\n### ChatMessageHistory\n\nThe chat message history abstraction helps to persist chat message history \nin a postgres table.\n\nPostgresChatMessageHistory is parameterized using a `table_name` and a `session_id`.\n\nThe `table_name` is the name of the table in the database where \nthe chat messages will be stored.\n\nThe `session_id` is a unique identifier for the chat session. It can be assigned\nby the caller using `uuid.uuid4()`.\n\n```python\nimport uuid\n\nfrom langchain_core.messages import SystemMessage, AIMessage, HumanMessage\nfrom langchain_postgres import PostgresChatMessageHistory\nimport psycopg\n\n# Establish a synchronous connection to the database\n# (or use psycopg.AsyncConnection for async)\nconn_info = ... # Fill in with your connection info\nsync_connection = psycopg.connect(conn_info)\n\n# Create the table schema (only needs to be done once)\ntable_name = \"chat_history\"\nPostgresChatMessageHistory.create_tables(sync_connection, table_name)\n\nsession_id = str(uuid.uuid4())\n\n# Initialize the chat history manager\nchat_history = PostgresChatMessageHistory(\n    table_name,\n    session_id,\n    sync_connection=sync_connection\n)\n\n# Add messages to the chat history\nchat_history.add_messages([\n    SystemMessage(content=\"Meow\"),\n    AIMessage(content=\"woof\"),\n    HumanMessage(content=\"bark\"),\n])\n\nprint(chat_history.messages)\n```\n\n\n### Vectorstore\n\nSee example for the [PGVector vectorstore here](https://github.com/langchain-ai/langchain-postgres/blob/main/examples/vectorstore.ipynb)\n"
+    },
+    "local_service_urls": [],
+    "static_imports": {
+      "langchain_core": 10,
+      "typing": 7,
+      "langchain_postgres": 7,
+      "tests": 5,
+      "pytest": 3,
+      "psycopg": 3,
+      "uuid": 2,
+      "contextlib": 2,
+      "logging": 2,
+      "sqlalchemy": 1,
+      "langchain_tests": 1,
+      "os": 1,
+      "typing_extensions": 1,
+      "importlib": 1,
+      "numpy": 1,
+      "__future__": 1,
+      "json": 1,
+      "re": 1
+    },
+    "external_commands": {},
+    "sampled_source_files": 16,
+    "total_source_files": 17,
+    "limitations": "Static import hints are sampled; optional, conditional, dynamic and platform imports require runtime interpretation.",
+    "selected_entry": {
+      "source": "github_actions",
+      "file": ".github/workflows/ci.yml",
+      "job": "test",
+      "runs_on": "ubuntu-latest",
+      "runs_on_candidates": [],
+      "runner": "command",
+      "command": "make test",
+      "required_setup_gaps": [],
+      "original_command": "make test",
+      "matrix_values": {
+        "python-version": "3.10"
+      },
+      "env": {
+        "POETRY_VERSION": "1.7.1",
+        "WORKDIR": ".",
+        "POSTGRES_DB": "langchain_test",
+        "POSTGRES_PASSWORD": "langchain",
+        "POSTGRES_USER": "langchain",
+        "POSTGRES_HOST": "localhost",
+        "POSTGRES_PORT": "5432"
+      },
+      "unresolved_env": [],
+      "compose": [],
+      "install_commands": [],
+      "install_steps": [
+        {
+          "command": "poetry install --with test,lint,typing,docs",
+          "cwd": ".",
+          "env": {
+            "POETRY_VERSION": "1.7.1",
+            "WORKDIR": "."
+          },
+          "ci_step_index": 8
+        }
+      ],
+      "manager_bootstraps": {
+        "poetry": "1.7.1"
+      },
+      "system_packages": [
+        "postgresql-client"
+      ],
+      "setup_actions": [
+        "actions/checkout@v3",
+        "actions/setup-python@v4",
+        "actions/cache@v3"
+      ],
+      "setup_order": {
+        "unmodeled_action:actions/checkout@v3": 1,
+        "unmodeled_action:actions/setup-python@v4": 2,
+        "unmodeled_action:actions/cache@v3": 3,
+        "unmodeled_run_step:Install dependencies": 8
+      },
+      "setup_gap_evidence": {
+        "unmodeled_run_step:Install dependencies": {
+          "file": ".github/workflows/ci.yml",
+          "ci_step_index": 8,
+          "cwd": ".",
+          "run": "echo \"Running tests, installing dependencies with poetry...\"\npoetry install --with test,lint,typing,docs\n",
+          "env": {
+            "POETRY_VERSION": "1.7.1",
+            "WORKDIR": "."
+          }
+        }
+      },
+      "ancillary_steps": [],
+      "services": {
+        "postgres": {
+          "image": "ankane/pgvector",
+          "env": {
+            "POSTGRES_DB": "langchain_test",
+            "POSTGRES_PASSWORD": "langchain",
+            "POSTGRES_PORT": 5432,
+            "POSTGRES_USER": "langchain"
+          },
+          "ports": [
+            "5432:5432"
+          ],
+          "options": "--health-cmd pg_isready --health-interval 3s --health-timeout 5s --health-retries 10"
+        }
+      },
+      "runtime_services": [],
+      "service_checks": {
+        "postgres": [
+          [
+            "env",
+            "POETRY_VERSION=1.7.1",
+            "WORKDIR=.",
+            "PGPASSWORD=langchain",
+            "psql",
+            "-h",
+            "localhost",
+            "-p",
+            "5432",
+            "-U",
+            "langchain",
+            "-d",
+            "langchain_test",
+            "-c",
+            "SELECT 1;"
+          ]
+        ]
+      },
+      "cwd": ".",
+      "semantic_gaps": [
+        "unmodeled_run_step:Install dependencies"
+      ]
+    },
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "make test",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    }
+  },
+  "coverage": {
+    "text_chars": 67415,
+    "text_budget": 100000,
+    "truncated_files": [
+      "poetry.lock",
+      "tests/unit_tests/test_vectorstore.py"
+    ],
+    "skipped_large_or_unreadable": []
+  },
+  "diagnostics": [],
+  "hypothesis": {
+    "python": {
+      "requires_python": "^3.9",
+      "version_hint": null,
+      "ci_versions": [
+        "3.9",
+        "3.10",
+        "3.11"
+      ]
+    },
+    "manager_candidates": [
+      {
+        "name": "poetry",
+        "confidence": "high",
+        "reason": "poetry.lock"
+      },
+      {
+        "name": "pip",
+        "confidence": "fallback",
+        "reason": "universal Python fallback"
+      }
+    ],
+    "installable_project": true,
+    "requirements_files": [],
+    "test": {
+      "runner": "pytest",
+      "roots": [
+        "tests"
+      ],
+      "runner_evidence": [
+        {
+          "file": "Makefile",
+          "line": 14,
+          "runner": "pytest"
+        }
+      ]
+    },
+    "principle": "Prefer repository-authored constraints first; use runtime failures to revise only the uncertain parts."
+  },
+  "requirement_graph": {
+    "schema_version": 1,
+    "nodes": [
+      {
+        "id": "interpreter:python",
+        "kind": "interpreter",
+        "value": "^3.9",
+        "source": "pyproject.toml:[tool.poetry.dependencies]",
+        "confidence": "explicit",
+        "required_by": [
+          "project"
+        ]
+      },
+      {
+        "id": "manager:poetry",
+        "kind": "package_manager",
+        "value": "poetry",
+        "source": "repository manifest/lock",
+        "confidence": "derived",
+        "required_by": [
+          "provisioning"
+        ]
+      },
+      {
+        "id": "service:postgres",
+        "kind": "service",
+        "value": "postgres:16",
+        "source": "docker-compose.yml",
+        "confidence": "explicit",
+        "required_by": [
+          "ci/runtime"
+        ]
+      },
+      {
+        "id": "service:pgvector",
+        "kind": "service",
+        "value": "ankane/pgvector",
+        "source": "docker-compose.yml",
+        "confidence": "explicit",
+        "required_by": [
+          "ci/runtime"
+        ]
+      },
+      {
+        "id": "validation:test",
+        "kind": "validation",
+        "value": "make test",
+        "source": ".github/workflows/ci.yml",
+        "confidence": "explicit",
+        "required_by": [
+          "ready_verdict"
+        ]
+      }
+    ]
+  },
+  "source": {
+    "repository": "https://github.com/langchain-ai/langchain-postgres.git",
+    "requested_version": "064e5b",
+    "commit": "064e5b9506da5f18cb1ccfdcca8ee54f2a089524",
+    "warnings": [],
+    "git_history": {
+      "complete": true,
+      "scm_required": false
+    },
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "make test",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    },
+    "ci_semantic_gaps": [
+      "unmodeled_run_step:Install dependencies"
+    ],
+    "required_setup_gaps": [],
+    "host_architecture": "arm64",
+    "target_platform_source": "github_actions",
+    "target_platform_detail": ".github/workflows/ci.yml:test runs-on='ubuntu-latest'",
+    "dependency_profile": {},
+    "runtime_contract": {
+      "schema_version": 1,
+      "platform": "linux/amd64",
+      "policy": {
+        "test_network": "none",
+        "memory": "8g",
+        "cpus": 8.0,
+        "pids_limit": 1024,
+        "test_timeout": 1800,
+        "collection_timeout": 300
+      },
+      "test": {
+        "python": "/opt/venv/bin/python",
+        "cwd": ".",
+        "roots": [
+          "tests"
+        ],
+        "imports": [],
+        "runner": "command",
+        "command": "make test",
+        "per_test_timeout": 120,
+        "env": {
+          "POETRY_VERSION": "1.7.1",
+          "POSTGRES_DB": "langchain_test",
+          "POSTGRES_HOST": "localhost",
+          "POSTGRES_PASSWORD": "langchain",
+          "POSTGRES_PORT": "5432",
+          "POSTGRES_USER": "langchain",
+          "WORKDIR": "."
+        },
+        "service_network": "forwarded",
+        "services": [
+          {
+            "name": "postgres",
+            "image": "ankane/pgvector@sha256:956744bd14e9cbdf639c61c2a2a7c7c2c48a9c8cdd42f7de4ac034f4e96b90f8",
+            "env": {
+              "POSTGRES_DB": "langchain_test",
+              "POSTGRES_PASSWORD": "langchain",
+              "POSTGRES_PORT": "5432",
+              "POSTGRES_USER": "langchain"
+            },
+            "command": [],
+            "ready": [
+              "/bin/sh",
+              "-c",
+              "pg_isready"
+            ],
+            "timeout": 300,
+            "readiness": {
+              "type": "exec",
+              "argv": [
+                "/bin/sh",
+                "-c",
+                "pg_isready"
+              ],
+              "source": ".:healthcheck",
+              "confidence": "healthcheck"
+            },
+            "init": [
+              [
+                "env",
+                "POETRY_VERSION=1.7.1",
+                "WORKDIR=.",
+                "PGPASSWORD=langchain",
+                "psql",
+                "-h",
+                "localhost",
+                "-p",
+                "5432",
+                "-U",
+                "langchain",
+                "-d",
+                "langchain_test",
+                "-c",
+                "SELECT 1;"
+              ]
+            ],
+            "aliases": [
+              "postgres"
+            ],
+            "volumes": [],
+            "ports": [
+              {
+                "listen": 5432,
+                "target": 5432
+              }
+            ],
+            "files": []
+          }
+        ]
+      }
+    },
+    "builder_runtime": {
+      "version": "0.21.7",
+      "source_sha256": "618cbceddba381cf1c932c5639fe77545098cad120f55943da1449859d28db82",
+      "probe_sha256": "1b1e8c2e03ec77f66ec1d8cb5c8533b2602433f410d0e366ff035b9d0bc8f686",
+      "acceptance_policy": "three-layers-passing-v2",
+      "validation_hostname": "repo-env-validation"
+    },
+    "base_image": "python:3.10-slim-bookworm@sha256:2559be987fd64d61badbdafd303ea58a9ccab36d6c3c08bce219e762177d2eca",
+    "platform": "linux/amd64",
+    "dockerfile_format": 5,
+    "plan_sha256": "54e3ea0a26ffcf37372efd8bd86aafeb1d3350df958b78f9d544600ea7f2c477",
+    "dockerfile_sha256": "bd21bb62c264b5128b5c2a1db2ac41da04c10048ef60d3a4e03a06c065c005cf",
+    "source_manifest_sha256": "c41a98725e00aa3c2e0e819ddd3f8ca3a9a0a7f6891b1a5504ca3a70c2cb7d0d",
+    "harness_delivery": "controller_temporary_copy",
+    "runtime_contract_sha256": "c3dd82363576df21a37236850a86c40d698ce4379c54c524c26e03440d0f4d41",
+    "resolved_manifest_sha256": "49932ed304354c404c9832d6b324d8e18dd2c9046972333cb674f00666dac616",
+    "frozen_input_sha256": {
+      "project-constraints.txt": "d36e5e5b6bde5c0e5d4b09eb37b78eceec5631ce203e58a6a3b5f8a841dba1e8",
+      "wheels/poetry_core-2.5.0-py3-none-any.whl": "98ee465b66f7e14bb9fbe68fb5e00d0cff184f036993ec94610ae4b5612f3add"
+    },
+    "dependency_guarantee": "project_version_constraints_and_hashed_build_wheels_with_full_inventory_comparison"
+  },
+  "tool_versions": {},
+  "controller": {
+    "requested_platform": null,
+    "host_architecture": "arm64",
+    "builder_mode": "temporary_container_checkpointed",
+    "test_network": "none",
+    "dependency_profile": "auto",
+    "target_platform": "linux/amd64",
+    "target_platform_source": "github_actions",
+    "target_platform_detail": ".github/workflows/ci.yml:test runs-on='ubuntu-latest'"
+  },
+  "artifact_source_hints": [],
+  "artifact_source_cache": "/Users/bin/Desktop/auto-env-agent7-optimized-v20-fixed/runs/.artifact-sources",
+  "artifact_run_history": "/Users/bin/Desktop/auto-env-agent7-optimized-v20-fixed/runs"
+}
