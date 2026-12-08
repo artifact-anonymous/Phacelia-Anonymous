@@ -1,0 +1,910 @@
+{
+  "plan": {
+    "python_version": "3.12",
+    "manager": "uv",
+    "rationale": "The selected tests do not require an external service: the distillation tests patch model_info specifically to avoid the Hugging Face API (tests/test_distillation.py, lines 56–57) and use the local tests/data/test_tokenizer path (lines 86–92 and 139–160); tests/conftest.py also loads the tokenizer from that local path. The other inspected tests use mocks, local temporary files, or local model data. The retained CI preparation installs the repository’s dev and distill extras through make install-no-pre-commit, and the selected pytest/coverage command remains unchanged. No service addition is warranted.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/env-agent-tools/bin:/opt/venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "UV_PROJECT_ENVIRONMENT": "/opt/venv",
+      "UV_TOOL_BIN_DIR": "/opt/env-agent-tools/bin",
+      "UV_TOOL_DIR": "/opt/tools/uv-installed",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "version-source-git"
+        ]
+      },
+      {
+        "id": "controller-version-source",
+        "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': '893b5702a6f457198423fc762afe4b2c1aebbecc1491f94fc09f4d85aea18c81', 'commit': '4e3fba3a44702c523c68ad7bd0b49fb0367909c8'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "version-source-git"
+        ],
+        "provides": [
+          "version-source-ready"
+        ]
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential make patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential make patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential make patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-uv",
+        "command": "/usr/local/bin/python -m venv /opt/tools/uv && /opt/tools/pip/bin/python -m pip --python /opt/tools/uv/bin/python install --no-input uv==0.6.17 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/uv/bin/uv /opt/env-agent-tools/bin/uv",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "prepare-command-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends ca-certificates curl && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates curl) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates curl))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/usr/local/bin/python -c 'import json,os,re,shlex,stat,subprocess,sys,tempfile\np=json.loads(sys.argv[1])\npattern=re.compile(r'\"'\"'\\$\\{\\{\\s*env\\.([A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\}'\"'\"')\ndef replace(match):\n    name=match.group(1)\n    value=os.environ.get(name)\n    if value is None or len(value)>4096 or not re.fullmatch(r'\"'\"'[A-Za-z0-9_./:+@= -]*'\"'\"',value):\n        raise ValueError('\"'\"'Missing or unsupported CI runtime environment binding: '\"'\"'+name)\n    return value\nsource=pattern.sub(replace,p['\"'\"'command'\"'\"'])\nwith tempfile.TemporaryDirectory(prefix='\"'\"'repo-env-files-'\"'\"',dir='\"'\"'/tmp'\"'\"') as directory:\n    env=dict(os.environ)\n    for key in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        env[key]=os.path.join(directory,key)\n        with open(env[key],'\"'\"'x'\"'\"'): pass\n    script=os.path.join(directory,'\"'\"'step.sh'\"'\"')\n    with open(script,'\"'\"'x'\"'\"',encoding='\"'\"'utf-8'\"'\"') as f:\n        f.write(source)\n    defaults={'\"'\"'bash'\"'\"':['\"'\"'bash'\"'\"','\"'\"'--noprofile'\"'\"','\"'\"'--norc'\"'\"','\"'\"'-eo'\"'\"','\"'\"'pipefail'\"'\"'],'\"'\"'sh'\"'\"':['\"'\"'sh'\"'\"','\"'\"'-e'\"'\"']}\n    shell=defaults.get(p['\"'\"'shell'\"'\"'],p['\"'\"'shell'\"'\"'].split()[:-1])\n    status=subprocess.call(['\"'\"'/bin/'\"'\"'+shell[0]]+shell[1:]+[script],env=env)\n    if status:\n        sys.exit(status if status>0 else 128-status)\n    pending={}\n    paths=[]\n    for destination in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        fd=os.open(env[destination],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)\n        with os.fdopen(fd,'\"'\"'r'\"'\"',encoding='\"'\"'utf-8'\"'\"',newline='\"'\"''\"'\"') as f:\n            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):\n                raise ValueError('\"'\"'CI environment output must be a regular file'\"'\"')\n            content=f.read(65537)\n        if len(content)>65536 or '\"'\"'\\0'\"'\"' in content or '\"'\"'\\r'\"'\"' in content:\n            raise ValueError('\"'\"'Unsupported CI environment output'\"'\"')\n        lines=content.split('\"'\"'\\n'\"'\"')\n        if lines[-1]=='\"'\"''\"'\"': lines.pop()\n        expected=[w['\"'\"'key'\"'\"'] for w in p['\"'\"'writes'\"'\"'] if w['\"'\"'destination'\"'\"']==destination]\n        if len(lines)!=len(expected):\n            raise ValueError('\"'\"'CI environment output does not match declared writes'\"'\"')\n        for key,line in zip(expected,lines):\n            if destination=='\"'\"'GITHUB_PATH'\"'\"':\n                paths.insert(0,line)\n            else:\n                actual,separator,value=line.partition('\"'\"'='\"'\"')\n                if not separator or actual!=key:\n                    raise ValueError('\"'\"'CI environment output changed its declared key'\"'\"')\n                pending[key]=value\n    if paths:\n        pending['\"'\"'PATH'\"'\"']='\"'\"':'\"'\"'.join(paths+[pending.get('\"'\"'PATH'\"'\"',os.environ.get('\"'\"'PATH'\"'\"','\"'\"''\"'\"'))])\n    exports='\"'\"''\"'\"'.join('\"'\"'export '\"'\"'+key+'\"'\"'='\"'\"'+shlex.quote(value)+'\"'\"'\\n'\"'\"' for key,value in pending.items())\n    with open('\"'\"'/opt/env-agent-runtime.env'\"'\"','\"'\"'a'\"'\"') as f:\n        f.write(exports)' '{\"command\": \"curl -LsSf https://astral.sh/uv/install.sh | sh\\nuv venv .venv\\necho \\\"VIRTUAL_ENV=.venv\\\" >> $GITHUB_ENV\\necho \\\"$PWD/.venv/bin\\\" >> $GITHUB_PATH\\n\", \"shell\": \"bash\", \"writes\": [{\"destination\": \"GITHUB_ENV\", \"key\": \"VIRTUAL_ENV\"}, {\"destination\": \"GITHUB_PATH\", \"key\": \"PATH\"}]}'",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "make install-no-pre-commit",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "VIRTUAL_ENV": ".venv"
+        },
+        "provides": [
+          "ci-step:5"
+        ]
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/uv/bin/uv sync --python /usr/local/bin/python --locked --extra dev",
+        "cwd": ".",
+        "env": {
+          "UV_PROJECT_ENVIRONMENT": "/opt/venv",
+          "UV_PYTHON": "/usr/local/bin/python",
+          "UV_PYTHON_DOWNLOADS": "never"
+        }
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '12']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.9']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=64' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools_scm>=8'",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "bash -eo pipefail -c '# repo-env-ci-sequence-v1: [\"step-6-test-1\"]\nexport GITHUB_WORKSPACE=\"$(cd -- . && pwd)\"\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport CI=true\nexport GITHUB_ACTIONS=true\nexport VIRTUAL_ENV=.venv\nREPO_ENV_CI_STAGE=step-6-test-1 coverage run -m pytest\ncoverage report\n)'",
+      "per_test_timeout": 300,
+      "env": {
+        "UV_NO_SYNC": "1"
+      },
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/ci.yaml: bash -eo pipefail -c '# repo-env-ci-sequence-v1: [\"step-6-test-1\"]\nexport GITHUB_WORKSPACE=\"$(cd -- . && pwd)\"\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport CI=true\nexport GITHUB_ACTIONS=true\nexport VIRTUAL_ENV=.venv\nREPO_ENV_CI_STAGE=step-6-test-1 coverage run -m pytest\ncoverage report\n)'"
+    ]
+  },
+  "feedback": {
+    "stage": "provisioning",
+    "mode": "checkpointed_exploration",
+    "failed_step": "ci-test-prereq-01",
+    "failed_step_index": 9,
+    "completed_steps": 9,
+    "reused_steps": 0,
+    "returncode": 1,
+    "command_returncode": 1,
+    "integrity": {
+      "kind": "integrity",
+      "ok": true,
+      "checked": 131,
+      "changed": [],
+      "schema_version": 3,
+      "git_metadata_protected": true,
+      "symlink_policy": "preserve-no-follow-v1",
+      "added": [],
+      "ci_generated_files": {
+        "status": "recorded",
+        "step": 9,
+        "added": [],
+        "updated_locks": [],
+        "source": {
+          "file": ".github/workflows/ci.yaml",
+          "sha256": "232ac84d5c8e9c64fcce7332a85fcaa9b0659a77b7a43e92ae5bd9bd5993d241",
+          "job": "test",
+          "ci_step_index": 4
+        }
+      },
+      "probe_provenance": {
+        "runtime_id": "5a9060f77c0640c5b9ed6648d74638af",
+        "version": "0.21.311",
+        "source": "execution/runtime_probe.py",
+        "sha256": "08b50bffc90fcea0e638f9d8aa79e0fd87d82c9ff074a52eed5b901cd5952a94",
+        "bytes": 1003070,
+        "origin": "package_import_snapshot"
+      }
+    },
+    "discarded_preparation": null,
+    "timed_out": false,
+    "cancelled": false,
+    "log_tail": "downloading uv 0.13.10 x86_64-unknown-linux-gnu\ninstalling to /root/.local/bin\n  uv\n  uvx\neverything's installed!\n\nTo add $HOME/.local/bin to your PATH, either restart your shell or run:\n\n    source $HOME/.local/bin/env (sh, bash, zsh)\n    source $HOME/.local/bin/env.fish (fish)\nWARN: The following commands are shadowed by other commands in your PATH: uv\nUsing CPython 3.12.16 interpreter at: /usr/local/bin/python3\nCreating virtual environment at: .venv\nActivate with: source .venv/bin/activate\nTraceback (most recent call last):\n  File \"<string>\", line 38, in <module>\nValueError: CI environment output does not match declared writes\n",
+    "failure_detail": "ValueError: CI environment output does not match declared writes",
+    "build_context": {},
+    "log_path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/run.log",
+    "output_truncated": false,
+    "log_truncated": false,
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-3d0b30d55b4749b7b4ae3fb4834fe6ba",
+        "kind": "command_output",
+        "name": "builder-01-explore-step-10-ci-test-prereq-01",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-3d0b30d55b4749b7b4ae3fb4834fe6ba.txt",
+        "sha256": "018ee36ba571dae7d457822bee6ccb9be979e35963c40f00390038eed358c089",
+        "bytes": 638,
+        "original_bytes": 638,
+        "truncated": false,
+        "command_log_part": 1,
+        "command_log_parts": 1,
+        "source_output_truncated": false
+      }
+    ],
+    "failed_command": {
+      "id": "ci-test-prereq-01",
+      "command": "/usr/local/bin/python -c 'import json,os,re,shlex,stat,subprocess,sys,tempfile\np=json.loads(sys.argv[1])\npattern=re.compile(r'\"'\"'\\$\\{\\{\\s*env\\.([A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\}'\"'\"')\ndef replace(match):\n    name=match.group(1)\n    value=os.environ.get(name)\n    if value is None or len(value)>4096 or not re.fullmatch(r'\"'\"'[A-Za-z0-9_./:+@= -]*'\"'\"',value):\n        raise ValueError('\"'\"'Missing or unsupported CI runtime environment binding: '\"'\"'+name)\n    return value\nsource=pattern.sub(replace,p['\"'\"'command'\"'\"'])\nwith tempfile.TemporaryDirectory(prefix='\"'\"'repo-env-files-'\"'\"',dir='\"'\"'/tmp'\"'\"') as directory:\n    env=dict(os.environ)\n    for key in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        env[key]=os.path.join(directory,key)\n        with open(env[key],'\"'\"'x'\"'\"'): pass\n    script=os.path.join(directory,'\"'\"'step.sh'\"'\"')\n    with open(script,'\"'\"'x'\"'\"',encoding='\"'\"'utf-8'\"'\"') as f:\n        f.write(source)\n    defaults={'\"'\"'bash'\"'\"':['\"'\"'bash'\"'\"','\"'\"'--noprofile'\"'\"','\"'\"'--norc'\"'\"','\"'\"'-eo'\"'\"','\"'\"'pipefail'\"'\"'],'\"'\"'sh'\"'\"':['\"'\"'sh'\"'\"','\"'\"'-e'\"'\"']}\n    shell=defaults.get(p['\"'\"'shell'\"'\"'],p['\"'\"'shell'\"'\"'].split()[:-1])\n    status=subprocess.call(['\"'\"'/bin/'\"'\"'+shell[0]]+shell[1:]+[script],env=env)\n    if status:\n        sys.exit(status if status>0 else 128-status)\n    pending={}\n    paths=[]\n    for destination in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        fd=os.open(env[destination],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)\n        with os.fdopen(fd,'\"'\"'r'\"'\"',encoding='\"'\"'utf-8'\"'\"',newline='\"'\"''\"'\"') as f:\n            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):\n                raise ValueError('\"'\"'CI environment output must be a regular file'\"'\"')\n            content=f.read(65537)\n        if len(content)>65536 or '\"'\"'\\0'\"'\"' in content or '\"'\"'\\r'\"'\"' in content:\n            raise ValueError('\"'\"'Unsupported CI environment output'\"'\"')\n        lines=content.split('\"'\"'\\n'\"'\"')\n        if lines[-1]=='\"'\"''\"'\"': lines.pop()\n        expected=[w['\"'\"'key'\"'\"'] for w in p['\"'\"'writes'\"'\"'] if w['\"'\"'destination'\"'\"']==destination]\n        if len(lines)!=len(expected):\n            raise ValueError('\"'\"'CI environment output does not match declared writes'\"'\"')\n        for key,line in zip(expected,lines):\n            if destination=='\"'\"'GITHUB_PATH'\"'\"':\n                paths.insert(0,line)\n            else:\n                actual,separator,value=line.partition('\"'\"'='\"'\"')\n                if not separator or actual!=key:\n                    raise ValueError('\"'\"'CI environment output changed its declared key'\"'\"')\n                pending[key]=value\n    if paths:\n        pending['\"'\"'PATH'\"'\"']='\"'\"':'\"'\"'.join(paths+[pending.get('\"'\"'PATH'\"'\"',os.environ.get('\"'\"'PATH'\"'\"','\"'\"''\"'\"'))])\n    exports='\"'\"''\"'\"'.join('\"'\"'export '\"'\"'+key+'\"'\"'='\"'\"'+shlex.quote(value)+'\"'\"'\\n'\"'\"' for key,value in pending.items())\n    with open('\"'\"'/opt/env-agent-runtime.env'\"'\"','\"'\"'a'\"'\"') as f:\n        f.write(exports)' '{\"command\": \"curl -LsSf https://astral.sh/uv/install.sh | sh\\nuv venv .venv\\necho \\\"VIRTUAL_ENV=.venv\\\" >> $GITHUB_ENV\\necho \\\"$PWD/.venv/bin\\\" >> $GITHUB_PATH\\n\", \"shell\": \"bash\", \"writes\": [{\"destination\": \"GITHUB_ENV\", \"key\": \"VIRTUAL_ENV\"}, {\"destination\": \"GITHUB_PATH\", \"key\": \"PATH\"}]}'",
+      "cwd": ".",
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true"
+      },
+      "provides": [
+        "ci-step:4"
+      ]
+    },
+    "bootstrap_phase": null,
+    "execution_environment": {
+      "base_image": "python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+      "platform": "linux/amd64",
+      "provisioning_dns": [
+        "202.120.80.2"
+      ],
+      "provisioning_policy": {
+        "user": "0:0",
+        "exploration_no_new_privileges": true,
+        "scope": "bootstrap_installation_and_constructed_image",
+        "owner": "controller"
+      },
+      "installation_cache": {
+        "volume": null,
+        "volumes": {
+          "pip": "repo-env-agent-install-6c5d04077e2f5b54fda679ad0d08c07b-pip",
+          "uv": "repo-env-agent-install-6c5d04077e2f5b54fda679ad0d08c07b-uv",
+          "poetry": "repo-env-agent-install-6c5d04077e2f5b54fda679ad0d08c07b-poetry",
+          "apt": "repo-env-agent-install-6c5d04077e2f5b54fda679ad0d08c07b-apt"
+        },
+        "reused": true,
+        "layout": "installer_directories_v2",
+        "policy": "shared",
+        "contents": "installer_downloads_and_built_artifacts"
+      },
+      "os_release": {
+        "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+        "VERSION_ID": "12",
+        "VERSION_CODENAME": "bookworm",
+        "ID": "debian"
+      },
+      "inventories": [
+        {
+          "python": "/opt/venv/bin/python",
+          "source": "main_interpreter_fallback",
+          "fallback": true,
+          "roles": [
+            "project_fallback"
+          ],
+          "ownership_status": "interpreter_verified",
+          "available": true,
+          "probe": {
+            "returncode": 0,
+            "timed_out": false,
+            "cancelled": false,
+            "timeout_reason": null,
+            "output_truncated": false,
+            "log_truncated": false,
+            "duration_seconds": 0.341,
+            "evidence_artifact": {
+              "artifact_id": "evidence-020e9f8c0678479c8a71cb5955e7ea19",
+              "kind": "package_inventory_probe",
+              "name": "builder-01-explore-failed-package-inventory-1",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-020e9f8c0678479c8a71cb5955e7ea19.txt",
+              "sha256": "8af664e9c058b5218472d95bad08693656d85e6093d38709c615c99c386d3900",
+              "bytes": 700,
+              "original_bytes": 700,
+              "truncated": false
+            },
+            "packages_complete": true,
+            "metadata_errors": []
+          },
+          "inventory": {
+            "python": {
+              "version": "3.12.16",
+              "executable": "/opt/venv/bin/python",
+              "prefix": "/opt/venv",
+              "base_prefix": "/usr/local",
+              "paths": {
+                "purelib": "/opt/venv/lib/python3.12/site-packages",
+                "platlib": "/opt/venv/lib/python3.12/site-packages",
+                "scripts": "/opt/venv/bin"
+              }
+            },
+            "observation_scope": "post_failure_inventory_not_failed_process_environment",
+            "packages": [
+              {
+                "name": "pip",
+                "version": "25.0.1",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Homepage, https://pip.pypa.io/",
+                  "Documentation, https://pip.pypa.io",
+                  "Source, https://github.com/pypa/pip",
+                  "Changelog, https://pip.pypa.io/en/stable/news/"
+                ]
+              }
+            ],
+            "packages_complete": true,
+            "errors": [],
+            "metadata_provider": "importlib.metadata"
+          }
+        }
+      ],
+      "dependency_syntax": [],
+      "inventory": {
+        "python": {
+          "version": "3.12.16",
+          "executable": "/opt/venv/bin/python",
+          "prefix": "/opt/venv",
+          "base_prefix": "/usr/local",
+          "paths": {
+            "purelib": "/opt/venv/lib/python3.12/site-packages",
+            "platlib": "/opt/venv/lib/python3.12/site-packages",
+            "scripts": "/opt/venv/bin"
+          }
+        },
+        "observation_scope": "post_failure_inventory_not_failed_process_environment",
+        "packages": [
+          {
+            "name": "pip",
+            "version": "25.0.1",
+            "requires_dist": [],
+            "homepage": "",
+            "project_urls": [
+              "Homepage, https://pip.pypa.io/",
+              "Documentation, https://pip.pypa.io",
+              "Source, https://github.com/pypa/pip",
+              "Changelog, https://pip.pypa.io/en/stable/news/"
+            ]
+          }
+        ],
+        "packages_complete": true,
+        "errors": [],
+        "metadata_provider": "importlib.metadata"
+      },
+      "inventory_owner": {
+        "python": "/opt/venv/bin/python",
+        "source": "main_interpreter_fallback",
+        "fallback": true,
+        "roles": [
+          "project_fallback"
+        ],
+        "ownership_status": "interpreter_verified",
+        "available": true,
+        "probe": {
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "timeout_reason": null,
+          "output_truncated": false,
+          "log_truncated": false,
+          "duration_seconds": 0.341,
+          "evidence_artifact": {
+            "artifact_id": "evidence-020e9f8c0678479c8a71cb5955e7ea19",
+            "kind": "package_inventory_probe",
+            "name": "builder-01-explore-failed-package-inventory-1",
+            "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-020e9f8c0678479c8a71cb5955e7ea19.txt",
+            "sha256": "8af664e9c058b5218472d95bad08693656d85e6093d38709c615c99c386d3900",
+            "bytes": 700,
+            "original_bytes": 700,
+            "truncated": false
+          },
+          "packages_complete": true,
+          "metadata_errors": []
+        }
+      },
+      "installation_candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c",
+      "installation_steps": [
+        {
+          "origin_candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c",
+          "step_prefix_sha256": "292c21ac6800a7869a7a437fd671ce44c8b121281bd72778a6ffde8d5eeac2eb",
+          "step_index": 0,
+          "step": {
+            "id": "prepare-build-wheel-directory",
+            "command": "mkdir -p /opt/env-agent-wheels",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.098,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-d06cee0545a249239a9b0675083ce366",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-d06cee0545a249239a9b0675083ce366.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c",
+          "step_prefix_sha256": "dd7df9a47a87ac72cea33cc1ee9955a766694c9f9d235a2fbbdbfb287792a135",
+          "step_index": 1,
+          "step": {
+            "id": "configure-debian-https",
+            "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-02-configure-debian-https",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.189,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-016e3fa7a838457294a3f3a0a2d086bb",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-02-configure-debian-https",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-016e3fa7a838457294a3f3a0a2d086bb.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c",
+          "step_prefix_sha256": "743df2f4ea00cb36af27c19344f33db16612365965a4b9729c34fc191b9e8f59",
+          "step_index": 2,
+          "step": {
+            "id": "install-evidence-system-tools",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+            "cwd": ".",
+            "env": {},
+            "provides": [
+              "version-source-git"
+            ]
+          },
+          "command_name": "builder-01-explore-step-03-install-evidence-system-tools",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 13.908,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-1378d0f78fe943d1b636041006a10e1b",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-03-install-evidence-system-tools",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-1378d0f78fe943d1b636041006a10e1b.txt",
+              "sha256": "563af653f4ec28ef868916f220f6ad75a7473192d3a45d57006d6f64f47541d4",
+              "bytes": 11902,
+              "original_bytes": 11902,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c",
+          "step_prefix_sha256": "e989cc76512dd6c99061638860d95365e3bf01a468a5a080aafa0a19c53465ed",
+          "step_index": 3,
+          "step": {
+            "id": "controller-version-source",
+            "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': '893b5702a6f457198423fc762afe4b2c1aebbecc1491f94fc09f4d85aea18c81', 'commit': '4e3fba3a44702c523c68ad7bd0b49fb0367909c8'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+            "cwd": ".",
+            "env": {},
+            "requires": [
+              "version-source-git"
+            ],
+            "provides": [
+              "version-source-ready"
+            ]
+          },
+          "command_name": "builder-01-explore-step-04-controller-version-source",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.308,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-ab078d9975f8425aab7d39f3c5f856d6",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-04-controller-version-source",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-ab078d9975f8425aab7d39f3c5f856d6.txt",
+              "sha256": "476736a9ce7cf5ef1bf4a316cb1fdf07ea5122e91838e9265d29e0227d44dca4",
+              "bytes": 233,
+              "original_bytes": 233,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c",
+          "step_prefix_sha256": "97f20e684ae617aa79de2b26d078dbf500acfc76139fc20534cd8792a4142ea6",
+          "step_index": 4,
+          "step": {
+            "id": "prepare-native-build-prerequisites",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential make patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential make patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential make patch pkg-config))",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-05-prepare-native-build-prerequisites",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 27.527,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-6918eb80cb734386bad8c9422c5a4b23",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-05-prepare-native-build-prerequisites",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-6918eb80cb734386bad8c9422c5a4b23.txt",
+              "sha256": "151ffd78639ec04b5bd80dad1731e603ff982d64bbdb5791f804563506d7ee76",
+              "bytes": 26141,
+              "original_bytes": 26141,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c",
+          "step_prefix_sha256": "96c3c5066853221ee765a78158956d79e642e97d2aa0fced220627ba871d0ed1",
+          "step_index": 5,
+          "step": {
+            "id": "bootstrap-pip",
+            "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+            "cwd": ".",
+            "env": {
+              "VIRTUAL_ENV": ""
+            }
+          },
+          "command_name": "builder-01-explore-step-06-bootstrap-pip",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 6.265,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-4a63d7a1e0f4455195f9a3bcc969a85c",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-06-bootstrap-pip",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-4a63d7a1e0f4455195f9a3bcc969a85c.txt",
+              "sha256": "ff995f47bd0bd6cebc7160a55b7524c00637ff83afaa1cc5cf8b8b38447ab1fc",
+              "bytes": 540,
+              "original_bytes": 540,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c",
+          "step_prefix_sha256": "4150206c4789ae320bf9306d61d254cfa19ea2397828a4edd4155feb0b689da6",
+          "step_index": 6,
+          "step": {
+            "id": "create-project-env",
+            "command": "/usr/local/bin/python -m venv /opt/venv",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-07-create-project-env",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 2.161,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-93d3ff80f1ce4237a1912190afdcaa81",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-07-create-project-env",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-93d3ff80f1ce4237a1912190afdcaa81.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c",
+          "step_prefix_sha256": "9e4f64549ec52d7a4026d0733e3b6c55f106122da82c7c7b528e08ef81a95b08",
+          "step_index": 7,
+          "step": {
+            "id": "bootstrap-uv",
+            "command": "/usr/local/bin/python -m venv /opt/tools/uv && /opt/tools/pip/bin/python -m pip --python /opt/tools/uv/bin/python install --no-input uv==0.6.17 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/uv/bin/uv /opt/env-agent-tools/bin/uv",
+            "cwd": ".",
+            "env": {
+              "VIRTUAL_ENV": ""
+            }
+          },
+          "command_name": "builder-01-explore-step-08-bootstrap-uv",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 9.102,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-346c504dbf1845198d6f1dc0059e4057",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-08-bootstrap-uv",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-346c504dbf1845198d6f1dc0059e4057.txt",
+              "sha256": "13deed432d0505136a5071b1a301acc0354c1bf4f972a4e74068f999ed82b924",
+              "bytes": 472,
+              "original_bytes": 472,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c",
+          "step_prefix_sha256": "4cd3d62d65991dc8173f32f0155b0fad0e5b1af35c9a8a38114d7b26347a9d1a",
+          "step_index": 8,
+          "step": {
+            "id": "prepare-command-tools",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends ca-certificates curl && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates curl) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates curl))",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-09-prepare-command-tools",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 6.982,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-c81ecf2298514427856148227a7fc3ab",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-09-prepare-command-tools",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-c81ecf2298514427856148227a7fc3ab.txt",
+              "sha256": "cd7eedd2d9951cc8ffd077e72021ecaa3277d084365d6ef9ed025167322d8544",
+              "bytes": 2656,
+              "original_bytes": 2656,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c",
+          "step_prefix_sha256": "67a0858833f7f3308f94a75c4251a6e6dc3f8344347f9f5b97fd1b04bd817fd8",
+          "step_index": 9,
+          "step": {
+            "id": "ci-test-prereq-01",
+            "command": "/usr/local/bin/python -c 'import json,os,re,shlex,stat,subprocess,sys,tempfile\np=json.loads(sys.argv[1])\npattern=re.compile(r'\"'\"'\\$\\{\\{\\s*env\\.([A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\}'\"'\"')\ndef replace(match):\n    name=match.group(1)\n    value=os.environ.get(name)\n    if value is None or len(value)>4096 or not re.fullmatch(r'\"'\"'[A-Za-z0-9_./:+@= -]*'\"'\"',value):\n        raise ValueError('\"'\"'Missing or unsupported CI runtime environment binding: '\"'\"'+name)\n    return value\nsource=pattern.sub(replace,p['\"'\"'command'\"'\"'])\nwith tempfile.TemporaryDirectory(prefix='\"'\"'repo-env-files-'\"'\"',dir='\"'\"'/tmp'\"'\"') as directory:\n    env=dict(os.environ)\n    for key in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        env[key]=os.path.join(directory,key)\n        with open(env[key],'\"'\"'x'\"'\"'): pass\n    script=os.path.join(directory,'\"'\"'step.sh'\"'\"')\n    with open(script,'\"'\"'x'\"'\"',encoding='\"'\"'utf-8'\"'\"') as f:\n        f.write(source)\n    defaults={'\"'\"'bash'\"'\"':['\"'\"'bash'\"'\"','\"'\"'--noprofile'\"'\"','\"'\"'--norc'\"'\"','\"'\"'-eo'\"'\"','\"'\"'pipefail'\"'\"'],'\"'\"'sh'\"'\"':['\"'\"'sh'\"'\"','\"'\"'-e'\"'\"']}\n    shell=defaults.get(p['\"'\"'shell'\"'\"'],p['\"'\"'shell'\"'\"'].split()[:-1])\n    status=subprocess.call(['\"'\"'/bin/'\"'\"'+shell[0]]+shell[1:]+[script],env=env)\n    if status:\n        sys.exit(status if status>0 else 128-status)\n    pending={}\n    paths=[]\n    for destination in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        fd=os.open(env[destination],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)\n        with os.fdopen(fd,'\"'\"'r'\"'\"',encoding='\"'\"'utf-8'\"'\"',newline='\"'\"''\"'\"') as f:\n            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):\n                raise ValueError('\"'\"'CI environment output must be a regular file'\"'\"')\n            content=f.read(65537)\n        if len(content)>65536 or '\"'\"'\\0'\"'\"' in content or '\"'\"'\\r'\"'\"' in content:\n            raise ValueError('\"'\"'Unsupported CI environment output'\"'\"')\n        lines=content.split('\"'\"'\\n'\"'\"')\n        if lines[-1]=='\"'\"''\"'\"': lines.pop()\n        expected=[w['\"'\"'key'\"'\"'] for w in p['\"'\"'writes'\"'\"'] if w['\"'\"'destination'\"'\"']==destination]\n        if len(lines)!=len(expected):\n            raise ValueError('\"'\"'CI environment output does not match declared writes'\"'\"')\n        for key,line in zip(expected,lines):\n            if destination=='\"'\"'GITHUB_PATH'\"'\"':\n                paths.insert(0,line)\n            else:\n                actual,separator,value=line.partition('\"'\"'='\"'\"')\n                if not separator or actual!=key:\n                    raise ValueError('\"'\"'CI environment output changed its declared key'\"'\"')\n                pending[key]=value\n    if paths:\n        pending['\"'\"'PATH'\"'\"']='\"'\"':'\"'\"'.join(paths+[pending.get('\"'\"'PATH'\"'\"',os.environ.get('\"'\"'PATH'\"'\"','\"'\"''\"'\"'))])\n    exports='\"'\"''\"'\"'.join('\"'\"'export '\"'\"'+key+'\"'\"'='\"'\"'+shlex.quote(value)+'\"'\"'\\n'\"'\"' for key,value in pending.items())\n    with open('\"'\"'/opt/env-agent-runtime.env'\"'\"','\"'\"'a'\"'\"') as f:\n        f.write(exports)' '{\"command\": \"curl -LsSf https://astral.sh/uv/install.sh | sh\\nuv venv .venv\\necho \\\"VIRTUAL_ENV=.venv\\\" >> $GITHUB_ENV\\necho \\\"$PWD/.venv/bin\\\" >> $GITHUB_PATH\\n\", \"shell\": \"bash\", \"writes\": [{\"destination\": \"GITHUB_ENV\", \"key\": \"VIRTUAL_ENV\"}, {\"destination\": \"GITHUB_PATH\", \"key\": \"PATH\"}]}'",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "provides": [
+              "ci-step:4"
+            ]
+          },
+          "command_name": "builder-01-explore-step-10-ci-test-prereq-01",
+          "returncode": 1,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 7.513,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-3d0b30d55b4749b7b4ae3fb4834fe6ba",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-10-ci-test-prereq-01",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-3d0b30d55b4749b7b4ae3fb4834fe6ba.txt",
+              "sha256": "018ee36ba571dae7d457822bee6ccb9be979e35963c40f00390038eed358c089",
+              "bytes": 638,
+              "original_bytes": 638,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        }
+      ],
+      "preparation_checkpoint": {
+        "image": "repo-env-agent:checkpoint-a0b7aff33777",
+        "completed_steps": 9,
+        "candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c",
+        "scope": "successful_preparation_prefix"
+      }
+    },
+    "critic": {
+      "category": "unknown_provisioning_failure",
+      "retryable": true,
+      "diagnosis": "failure is not covered by deterministic rules",
+      "suggested_action": "use the execution log and repository evidence to propose a minimal repair",
+      "evidence": "",
+      "source": "deterministic_critic"
+    },
+    "transport_history": [],
+    "transport_evidence": {
+      "failed_packages": [],
+      "interruptions": [],
+      "incomplete_reads": [],
+      "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+      "detail": "ValueError: CI environment output does not match declared writes",
+      "proxy_failure": false,
+      "apt_state_incomplete": false
+    },
+    "last_activity": null,
+    "timeout_reason": null,
+    "transport_repair_requested": null,
+    "transport_retries_exhausted": false,
+    "exploration_runs": 1,
+    "repair_routing": {
+      "allowed": true,
+      "owner": "builder",
+      "reason": "diagnose_environment_with_llm"
+    },
+    "diagnostic_sources": [
+      {
+        "source_id": "evidence-3d0b30d55b4749b7b4ae3fb4834fe6ba",
+        "label": "failed-installation-command:part:1/1",
+        "context": {
+          "stage": "provisioning",
+          "step": {
+            "id": "ci-test-prereq-01",
+            "command": "/usr/local/bin/python -c 'import json,os,re,shlex,stat,subprocess,sys,tempfile\np=json.loads(sys.argv[1])\npattern=re.compile(r'\"'\"'\\$\\{\\{\\s*env\\.([A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\}'\"'\"')\ndef replace(match):\n    name=match.group(1)\n    value=os.environ.get(name)\n    if value is None or len(value)>4096 or not re.fullmatch(r'\"'\"'[A-Za-z0-9_./:+@= -]*'\"'\"',value):\n        raise ValueError('\"'\"'Missing or unsupported CI runtime environment binding: '\"'\"'+name)\n    return value\nsource=pattern.sub(replace,p['\"'\"'command'\"'\"'])\nwith tempfile.TemporaryDirectory(prefix='\"'\"'repo-env-files-'\"'\"',dir='\"'\"'/tmp'\"'\"') as directory:\n    env=dict(os.environ)\n    for key in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        env[key]=os.path.join(directory,key)\n        with open(env[key],'\"'\"'x'\"'\"'): pass\n    script=os.path.join(directory,'\"'\"'step.sh'\"'\"')\n    with open(script,'\"'\"'x'\"'\"',encoding='\"'\"'utf-8'\"'\"') as f:\n        f.write(source)\n    defaults={'\"'\"'bash'\"'\"':['\"'\"'bash'\"'\"','\"'\"'--noprofile'\"'\"','\"'\"'--norc'\"'\"','\"'\"'-eo'\"'\"','\"'\"'pipefail'\"'\"'],'\"'\"'sh'\"'\"':['\"'\"'sh'\"'\"','\"'\"'-e'\"'\"']}\n    shell=defaults.get(p['\"'\"'shell'\"'\"'],p['\"'\"'shell'\"'\"'].split()[:-1])\n    status=subprocess.call(['\"'\"'/bin/'\"'\"'+shell[0]]+shell[1:]+[script],env=env)\n    if status:\n        sys.exit(status if status>0 else 128-status)\n    pending={}\n    paths=[]\n    for destination in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        fd=os.open(env[destination],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)\n        with os.fdopen(fd,'\"'\"'r'\"'\"',encoding='\"'\"'utf-8'\"'\"',newline='\"'\"''\"'\"') as f:\n            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):\n                raise ValueError('\"'\"'CI environment output must be a regular file'\"'\"')\n            content=f.read(65537)\n        if len(content)>65536 or '\"'\"'\\0'\"'\"' in content or '\"'\"'\\r'\"'\"' in content:\n            raise ValueError('\"'\"'Unsupported CI environment output'\"'\"')\n        lines=content.split('\"'\"'\\n'\"'\"')\n        if lines[-1]=='\"'\"''\"'\"': lines.pop()\n        expected=[w['\"'\"'key'\"'\"'] for w in p['\"'\"'writes'\"'\"'] if w['\"'\"'destination'\"'\"']==destination]\n        if len(lines)!=len(expected):\n            raise ValueError('\"'\"'CI environment output does not match declared writes'\"'\"')\n        for key,line in zip(expected,lines):\n            if destination=='\"'\"'GITHUB_PATH'\"'\"':\n                paths.insert(0,line)\n            else:\n                actual,separator,value=line.partition('\"'\"'='\"'\"')\n                if not separator or actual!=key:\n                    raise ValueError('\"'\"'CI environment output changed its declared key'\"'\"')\n                pending[key]=value\n    if paths:\n        pending['\"'\"'PATH'\"'\"']='\"'\"':'\"'\"'.join(paths+[pending.get('\"'\"'PATH'\"'\"',os.environ.get('\"'\"'PATH'\"'\"','\"'\"''\"'\"'))])\n    exports='\"'\"''\"'\"'.join('\"'\"'export '\"'\"'+key+'\"'\"'='\"'\"'+shlex.quote(value)+'\"'\"'\\n'\"'\"' for key,value in pending.items())\n    with open('\"'\"'/opt/env-agent-runtime.env'\"'\"','\"'\"'a'\"'\"') as f:\n        f.write(exports)' '{\"command\": \"curl -LsSf https://astral.sh/uv/install.sh | sh\\nuv venv .venv\\necho \\\"VIRTUAL_ENV=.venv\\\" >> $GITHUB_ENV\\necho \\\"$PWD/.venv/bin\\\" >> $GITHUB_PATH\\n\", \"shell\": \"bash\", \"writes\": [{\"destination\": \"GITHUB_ENV\", \"key\": \"VIRTUAL_ENV\"}, {\"destination\": \"GITHUB_PATH\", \"key\": \"PATH\"}]}'",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "provides": [
+              "ci-step:4"
+            ]
+          },
+          "returncode": 1,
+          "timed_out": false,
+          "execution_environment": {
+            "base_image": "python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+            "platform": "linux/amd64",
+            "os_release": {
+              "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+              "VERSION_ID": "12",
+              "VERSION_CODENAME": "bookworm",
+              "ID": "debian"
+            },
+            "inventory_owner": {
+              "python": "/opt/venv/bin/python",
+              "source": "main_interpreter_fallback",
+              "fallback": true,
+              "roles": [
+                "project_fallback"
+              ],
+              "ownership_status": "interpreter_verified",
+              "available": true,
+              "probe": {
+                "returncode": 0,
+                "timed_out": false,
+                "cancelled": false,
+                "timeout_reason": null,
+                "output_truncated": false,
+                "log_truncated": false,
+                "duration_seconds": 0.341,
+                "evidence_artifact": {
+                  "artifact_id": "evidence-020e9f8c0678479c8a71cb5955e7ea19",
+                  "kind": "package_inventory_probe",
+                  "name": "builder-01-explore-failed-package-inventory-1",
+                  "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-020e9f8c0678479c8a71cb5955e7ea19.txt",
+                  "sha256": "8af664e9c058b5218472d95bad08693656d85e6093d38709c615c99c386d3900",
+                  "bytes": 700,
+                  "original_bytes": 700,
+                  "truncated": false
+                },
+                "packages_complete": true,
+                "metadata_errors": []
+              }
+            },
+            "interpreters": [
+              {
+                "python": "/opt/venv/bin/python",
+                "source": "main_interpreter_fallback",
+                "fallback": true,
+                "roles": [
+                  "project_fallback"
+                ],
+                "ownership_status": "interpreter_verified",
+                "available": true,
+                "probe": {
+                  "returncode": 0,
+                  "timed_out": false,
+                  "cancelled": false,
+                  "timeout_reason": null,
+                  "output_truncated": false,
+                  "log_truncated": false,
+                  "duration_seconds": 0.341,
+                  "evidence_artifact": {
+                    "artifact_id": "evidence-020e9f8c0678479c8a71cb5955e7ea19",
+                    "kind": "package_inventory_probe",
+                    "name": "builder-01-explore-failed-package-inventory-1",
+                    "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-MinishLab/logs/evidence/evidence-020e9f8c0678479c8a71cb5955e7ea19.txt",
+                    "sha256": "8af664e9c058b5218472d95bad08693656d85e6093d38709c615c99c386d3900",
+                    "bytes": 700,
+                    "original_bytes": 700,
+                    "truncated": false
+                  },
+                  "packages_complete": true,
+                  "metadata_errors": []
+                },
+                "python_metadata": {
+                  "version": "3.12.16",
+                  "executable": "/opt/venv/bin/python",
+                  "prefix": "/opt/venv",
+                  "base_prefix": "/usr/local",
+                  "paths": {
+                    "purelib": "/opt/venv/lib/python3.12/site-packages",
+                    "platlib": "/opt/venv/lib/python3.12/site-packages",
+                    "scripts": "/opt/venv/bin"
+                  }
+                }
+              }
+            ]
+          },
+          "command_log_part": 1,
+          "command_log_parts": 1
+        },
+        "candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c",
+        "source_complete": true
+      }
+    ],
+    "candidate_plan_sha256": "0a550656844a297133e59cd92505ac9f34681bab3f3300beffaa8b2e73791d1c"
+  },
+  "execution_index": 1
+}

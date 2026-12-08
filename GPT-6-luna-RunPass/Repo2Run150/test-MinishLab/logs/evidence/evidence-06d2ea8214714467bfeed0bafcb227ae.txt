@@ -1,0 +1,51 @@
+{
+  "kind": "publisher_document",
+  "name": "https://astral.sh/uv/install.sh",
+  "search": "GITHUB_PATH",
+  "start_line": 1,
+  "max_lines": 171,
+  "available": true,
+  "truncated": false,
+  "value": {
+    "url": "https://astral.sh/uv/install.sh",
+    "final_url": "https://releases.astral.sh/installers/uv/latest/uv-installer.sh",
+    "status": "ok",
+    "sha256": "51781aafe6950cc659f79873e1bdca55fbb9da6e0ef650bf98093a0f0aaaf453",
+    "text": "    local _install_dir=\"$1\"\n\n    # If GITHUB_PATH is present, then write install_dir to the file it refs.\n    # After each GitHub Action, the contents will be added to PATH.\n    # So if you put a curl | sh for this script in its own \"run\" step,\n    # the next step will have this dir on PATH.\n    #\n    # Note that GITHUB_PATH will not resolve any variables, so we in fact\n    # want to write install_dir and not install_dir_expr\n    if [ -n \"${GITHUB_PATH:-}\" ]; then\n        ensure echo \"$_install_dir\" >> \"$GITHUB_PATH\"\n    fi\n}\n\nadd_install_dir_to_path() {\n    # Edit rcfiles ($HOME/.profile) to add install_dir to $PATH\n    #\n    # We do this slightly indirectly by creating an \"env\" shell script which checks if install_dir\n    # is on $PATH already, and prepends it if not. The actual line we then add to rcfiles\n    # is to just source that script. This allows us to blast it into lots of different rcfiles and\n    # have it run multiple times without causing problems. It's also specifically compatible\n    # with the system rustup uses, so that we don't conflict with it.\n    local _install_dir_expr=\"$1\"\n    local _env_script_path=\"$2\"\n    local _env_script_path_expr=\"$3\"\n    local _rcfiles=\"$4\"\n    local _shell=\"$5\"\n\n    if [ -n \"${INFERRED_HOME:-}\" ]; then\n        local _target\n        local _home\n\n        # Find the first file in the array that exists and choose\n        # that as our target to write to\n        for _rcfile_relative in $_rcfiles; do\n            _home=\"$(print_home_for_script \"$_rcfile_relative\")\"\n            local _rcfile=\"$_home/$_rcfile_relative\"\n\n            if [ -f \"$_rcfile\" ]; then\n                _target=\"$_rcfile\"\n                break\n            fi\n        done\n\n        # If we didn't find anything, pick the first entry in the\n        # list as the default to create and write to\n        if [ -z \"${_target:-}\" ]; then\n            local _rcfile_relative\n            _rcfile_relative=\"$(echo \"$_rcfiles\" | awk '{ print $1 }')\"\n            _home=\"$(print_home_for_script \"$_rcfile_relative\")\"\n            _target=\"$_home/$_rcfile_relative\"\n        fi\n\n        # `source x` is an alias for `. x`, and the latter is more portable/actually-posix.\n        # This apparently comes up a lot on freebsd. It's easy enough to always add\n        # the more robust line to rcfiles, but when telling the user to apply the change\n        # to their current shell \". x\" is pretty easy to misread/miscopy, so we use the\n        # prettier \"source x\" line there. Hopefully people with Weird Shells are aware\n        # this is a thing and know to tweak it (or just restart their shell).\n        local _robust_line=\". \\\"$_env_script_path_expr\\\"\"\n        local _pretty_line=\"source \\\"$_env_script_path_expr\\\"\"\n\n        # Add the env script if it doesn't already exist\n        if [ ! -f \"$_env_script_path\" ]; then\n            say_verbose \"creating $_env_script_path\"\n            if [ \"$_shell\" = \"sh\" ]; then\n                write_env_script_sh \"$_install_dir_expr\" \"$_env_script_path\"\n            else\n                write_env_script_fish \"$_install_dir_expr\" \"$_env_script_path\"\n            fi\n        else\n            say_verbose \"$_env_script_path already exists\"\n        fi\n\n        # Check if the line is already in the rcfile\n        # grep: 0 if matched, 1 if no match, and 2 if an error occurred\n        #\n        # Ideally we could use quiet grep (-q), but that makes \"match\" and \"error\"\n        # have the same behaviour, when we want \"no match\" and \"error\" to be the same\n        # (on error we want to create the file, which >> conveniently does)\n        #\n        # We search for both kinds of line here just to do the right thing in more cases.\n        if ! grep -F \"$_robust_line\" \"$_target\" > /dev/null 2>/dev/null && \\\n           ! grep -F \"$_pretty_line\" \"$_target\" > /dev/null 2>/dev/null\n        then\n            # If the script now exists, add the line to source it to the rcfile\n            # (This will also create the rcfile if it doesn't exist)\n            if [ -f \"$_env_script_path\" ]; then\n                local _line\n                # Fish has deprecated `.` as an alias for `source` and\n                # it will be removed in a later version.\n                # https://fishshell.com/docs/current/cmds/source.html\n                # By contrast, `.` is the traditional syntax in sh and\n                # `source` isn't always supported in all circumstances.\n                if [ \"$_shell\" = \"fish\" ]; then\n                    _line=\"$_pretty_line\"\n                else\n                    _line=\"$_robust_line\"\n                fi\n                say_verbose \"adding $_line to $_target\"\n                # prepend an extra newline in case the user's file is missing a trailing one\n                ensure echo \"\" >> \"$_target\"\n                ensure echo \"$_line\" >> \"$_target\"\n                return 1\n            fi\n        else\n            say_verbose \"$_install_dir already on PATH\"\n        fi\n    fi\n}\n\nshotgun_install_dir_to_path() {\n    # Edit rcfiles ($HOME/.profile) to add install_dir to $PATH\n    # (Shotgun edition - write to all provided files that exist rather than just the first)\n    local _install_dir_expr=\"$1\"\n    local _env_script_path=\"$2\"\n    local _env_script_path_expr=\"$3\"\n    local _rcfiles=\"$4\"\n    local _shell=\"$5\"\n\n    if [ -n \"${INFERRED_HOME:-}\" ]; then\n        local _found=false\n        local _home\n\n        for _rcfile_relative in $_rcfiles; do\n            _home=\"$(print_home_for_script \"$_rcfile_relative\")\"\n            local _rcfile_abs=\"$_home/$_rcfile_relative\"\n\n            if [ -f \"$_rcfile_abs\" ]; then\n                _found=true\n                add_install_dir_to_path \"$_install_dir_expr\" \"$_env_script_path\" \"$_env_script_path_expr\" \"$_rcfile_relative\" \"$_shell\"\n            fi\n        done\n\n        # Fall through to previous \"create + write to first file in list\" behavior\n\t    if [ \"$_found\" = false ]; then\n            add_install_dir_to_path \"$_install_dir_expr\" \"$_env_script_path\" \"$_env_script_path_expr\" \"$_rcfiles\" \"$_shell\"\n        fi\n    fi\n}\n\nwrite_env_script_sh() {\n    # write this env script to the given path (this cat/EOF stuff is a \"heredoc\" string)\n    local _install_dir_expr=\"$1\"\n    local _env_script_path=\"$2\"\n    ensure cat <<EOF > \"$_env_script_path\"\n#!/bin/sh\n# add binaries to PATH if they aren't added yet\n# affix colons on either side of \\$PATH to simplify matching\ncase \":\\${PATH}:\" in\n    *:\"$_install_dir_expr\":*)\n        ;;\n    *)\n        # Prepending path in case a system-installed binary needs to be overridden\n        export PATH=\"$_install_dir_expr:\\$PATH\"\n        ;;\nesac\nEOF\n}\n\nwrite_env_script_fish() {\n    # write this env script to the given path (this cat/EOF stuff is a \"heredoc\" string)\n    local _install_dir_expr=\"$1\"\n    local _env_script_path=\"$2\"\n    ensure cat <<EOF > \"$_env_script_path\"\nif not contains \"$_install_dir_expr\" \\$PATH\n    # Prepending path in case a system-installed binary needs to be overridden\n    set -x PATH \"$_install_dir_expr\" \\$PATH\nend\nEOF\n}",
+    "text_truncated": false,
+    "links": [
+      "https://opensource.org/licenses/MIT",
+      "https://releases.astral.sh/github/uv/releases/download/0.13.10",
+      "https://github.com/astral-sh/uv/releases/download/0.13.10",
+      "https://github.com/astral-sh/uv/issues/6965#issuecomment-2915796022",
+      "https://fishshell.com/docs/current/cmds/source.html",
+      "https://gist.github.com/xen0n/5ee04aaa6cecc5c7794b9a0c3b65fc7f",
+      "https://support.apple.com/en-us/HT208436",
+      "https://github.com/boukendesho/curl-snap/issues/1"
+    ],
+    "request_attempts": 1,
+    "request_budget_exhausted": false,
+    "source_url": "https://astral.sh/uv/install.sh",
+    "available": true,
+    "fetch_outcome_fixed": true,
+    "observation_scope": "publisher_document_not_execution",
+    "authority": "unverified_research_lead",
+    "query_budget": {
+      "used": 1,
+      "limit": 32
+    },
+    "citation_file": "https://astral.sh/uv/install.sh",
+    "checksums": [],
+    "total_links": 8,
+    "next_link_offset": null,
+    "start_line": 1473,
+    "start_column": 1,
+    "total_lines": 2191,
+    "end_of_file": false,
+    "next_start_line": 1644,
+    "next_start_column": 1,
+    "fetched_text_complete": true,
+    "truncated": true,
+    "search_found": true
+  }
+}
