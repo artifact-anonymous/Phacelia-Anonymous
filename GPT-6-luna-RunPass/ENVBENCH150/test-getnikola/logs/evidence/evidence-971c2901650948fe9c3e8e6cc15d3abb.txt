@@ -1,0 +1,1154 @@
+{
+  "plan": {
+    "python_version": "3.8",
+    "manager": "pip",
+    "rationale": "The selected CI job fixes Python 3.8 and runs `py.test --color=yes tests/`; the plan preserves that interpreter, command, and test scope. Its ordered setup installs the CI Python packages and Nikola, provides Temurin Java 11 and the exact CI PlantUML JAR, and sets the existing `PLANTUML_EXEC` runtime variable. The inspected fixtures create local temporary sites and reset locale state; PlantUML tests invoke the configured executable, while the Ditaa test mocks its subprocess. This evidence supports local prerequisites, not an external daemon or service, so no service amendment is warranted.",
+    "tool_versions": {
+      "pip": "25.0.1",
+      "uv": "0.6.17",
+      "poetry": "1.8.5",
+      "pdm": "2.20.1",
+      "pipenv": "2024.4.1",
+      "hatch": "1.13.0",
+      "micromamba": "2.0.5",
+      "pytest": "8.3.5",
+      "tox": "4.23.2",
+      "nox": "2024.10.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.0.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '8']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --upgrade-strategy eager -U setuptools wheel pytest requests",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "prepare-vcs-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends ca-certificates git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends ca-certificates git) || (sleep 2 && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends ca-certificates git))",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "vcs-package:ca-certificates",
+          "vcs-package:git"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install 'git+https://github.com/getnikola/nikola.git#egg=Nikola'",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "vcs-package:ca-certificates",
+          "vcs-package:git"
+        ],
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-03",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pybtex",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:5"
+        ]
+      },
+      {
+        "id": "prepare-command-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends ca-certificates wget && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends ca-certificates wget) || (sleep 2 && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends ca-certificates wget))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "recipe-install-temurin-11",
+        "command": "apt-get update\napt-get install -y --no-install-recommends ca-certificates wget tar\nmkdir -p /opt/java\ncd /tmp\nwget -O OpenJDK11U-jdk_x64_linux_hotspot_11.0.32.1_1.tar.gz 'https://github.com/adoptium/temurin11-binaries/releases/download/jdk-11.0.32.1%2B1/OpenJDK11U-jdk_x64_linux_hotspot_11.0.32.1_1.tar.gz'\nwget -O OpenJDK11U-jdk_x64_linux_hotspot_11.0.32.1_1.tar.gz.sha256.txt 'https://github.com/adoptium/temurin11-binaries/releases/download/jdk-11.0.32.1%2B1/OpenJDK11U-jdk_x64_linux_hotspot_11.0.32.1_1.tar.gz.sha256.txt'\nsha256sum -c OpenJDK11U-jdk_x64_linux_hotspot_11.0.32.1_1.tar.gz.sha256.txt\ntar -xzf OpenJDK11U-jdk_x64_linux_hotspot_11.0.32.1_1.tar.gz -C /opt/java --strip-components=1\nprintf '%s\\n' \"export JAVA_HOME='/opt/java'\" \"export PATH='/opt/java/bin':\\\"\\$PATH\\\"\" >> /opt/env-agent-runtime.env",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:6"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-04",
+        "command": "# Not using \"apt-get install plantuml\" because it's usually an old version\nwget -q -O \"/workspace/plantuml.jar\" \"https://repo1.maven.org/maven2/net/sourceforge/plantuml/plantuml/1.2020.24/plantuml-1.2020.24.jar\"\n",
+        "cwd": ".",
+        "env": {
+          "PLANTUML_VERSION": "1.2020.24"
+        },
+        "provides": [
+          "ci-step:7"
+        ]
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "py.test --color=yes tests/",
+      "per_test_timeout": 300,
+      "env": {
+        "PLANTUML_EXEC": "java -Djava.awt.headless=true -jar /workspace/plantuml.jar"
+      },
+      "services": []
+    },
+    "warnings": [
+      "No recognized installable package or requirements: source-only import/test discovery may need a custom plan",
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/ci.yml: py.test --color=yes tests/"
+    ]
+  },
+  "feedback": {
+    "stage": "provisioning",
+    "mode": "checkpointed_exploration",
+    "failed_step": "ci-test-prereq-02",
+    "failed_step_index": 7,
+    "completed_steps": 7,
+    "reused_steps": 0,
+    "returncode": 1,
+    "command_returncode": 1,
+    "integrity": {
+      "kind": "integrity",
+      "ok": true,
+      "checked": 749,
+      "changed": [],
+      "schema_version": 3,
+      "git_metadata_protected": true,
+      "symlink_policy": "preserve-no-follow-v1",
+      "added": [],
+      "ci_generated_files": {
+        "status": "recorded",
+        "step": 7,
+        "added": [],
+        "source": null
+      },
+      "probe_provenance": {
+        "runtime_id": "287809466d28430aa8c9bc33efe6e23a",
+        "version": "0.21.196",
+        "source": "execution/runtime_probe.py",
+        "sha256": "3a282d428a33fc439ea8d7f94d1ef812b95240e2d22c39012e1e23647280fa32",
+        "bytes": 595337,
+        "origin": "package_import_snapshot"
+      }
+    },
+    "timed_out": false,
+    "cancelled": false,
+    "log_tail": "Looking in links: /opt/env-agent-wheels\nCollecting Nikola\n  Cloning https://github.com/getnikola/nikola.git to /tmp/pip-install-jqtl5n6b/nikola_13f0d398257f4f7ba2dd3f607d0a2bb3\n  Running command git clone --filter=blob:none --quiet https://github.com/getnikola/nikola.git /tmp/pip-install-jqtl5n6b/nikola_13f0d398257f4f7ba2dd3f607d0a2bb3\n  Resolved https://github.com/getnikola/nikola.git to commit 17ee421fee1deb8bf86cddff0feb96f23be14c73\n  Installing build dependencies: started\n  Installing build dependencies: finished with status 'done'\n  Getting requirements to build wheel: started\n  Getting requirements to build wheel: finished with status 'done'\n  Preparing metadata (pyproject.toml): started\n  Preparing metadata (pyproject.toml): finished with status 'done'\nCollecting doit>=0.33.1 (from Nikola)\n  Using cached doit-0.36.0-py3-none-any.whl.metadata (4.9 kB)\nCollecting Pygments>=2.4.2 (from Nikola)\n  Using cached pygments-2.19.2-py3-none-any.whl.metadata (2.5 kB)\nCollecting Pillow>=9.1.0 (from Nikola)\n  Using cached pillow-10.4.0-cp38-cp38-manylinux_2_28_x86_64.whl.metadata (9.2 kB)\nCollecting python-dateutil>=2.8.2 (from Nikola)\n  Using cached python_dateutil-3.0.0-py2.py3-none-any.whl.metadata (8.2 kB)\nCollecting docutils>=0.19 (from Nikola)\n  Using cached docutils-0.20.1-py3-none-any.whl.metadata (2.8 kB)\nCollecting mako>=1.0.9 (from Nikola)\n  Using cached mako-1.3.12-py3-none-any.whl.metadata (2.9 kB)\nCollecting Markdown>=3.0 (from Nikola)\n  Using cached Markdown-3.7-py3-none-any.whl.metadata (7.0 kB)\nCollecting unidecode>=0.4.16 (from Nikola)\n  Using cached Unidecode-1.4.0-py3-none-any.whl.metadata (13 kB)\nCollecting lxml>=4.5.2 (from Nikola)\n  Using cached lxml-6.1.3-cp38-cp38-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl.metadata (3.0 kB)\nCollecting PyRSS2Gen>=1.1 (from Nikola)\n  Using cached pyrss2gen-1.1-py3-none-any.whl\nCollecting blinker>=1.3 (from Nikola)\n  Using cached blinker-1.8.2-py3-none-any.whl.metadata (1.6 kB)\nCollecting natsort>=5.1.0 (from Nikola)\n  Using cached natsort-8.4.0-py3-none-any.whl.metadata (21 kB)\nRequirement already satisfied: requests>=2.31.0 in /opt/venv/lib/python3.8/site-packages (from Nikola) (2.32.4)\nCollecting piexif>=1.0.3 (from Nikola)\n  Using cached piexif-1.1.3-py2.py3-none-any.whl.metadata (3.7 kB)\nCollecting Babel>=2.12.0 (from Nikola)\n  Using cached babel-2.18.0-py3-none-any.whl.metadata (2.2 kB)\nINFO: pip is looking at multiple versions of nikola to determine which version is compatible with other requirements. This could take a while.\nERROR: Package 'nikola' requires a different Python: 3.8.20 not in '>=3.10'\n",
+    "failure_detail": "ERROR: Package 'nikola' requires a different Python: 3.8.20 not in '>=3.10'",
+    "build_context": {},
+    "log_path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-getnikola/logs/run.log",
+    "output_truncated": false,
+    "log_truncated": false,
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-0095f8944bd64c5facf72c78f3eccd48",
+        "kind": "command_output",
+        "name": "builder-01-explore-step-08-ci-test-prereq-02",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-getnikola/logs/evidence/evidence-0095f8944bd64c5facf72c78f3eccd48.txt",
+        "sha256": "23da9fa7c89146b6cacd21f3affec0e5e3d9bebe9c0da35f4c4981e3ba6bed2c",
+        "bytes": 2607,
+        "original_bytes": 2607,
+        "truncated": false,
+        "source_output_truncated": false
+      }
+    ],
+    "failed_command": {
+      "id": "ci-test-prereq-02",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install 'git+https://github.com/getnikola/nikola.git#egg=Nikola'",
+      "cwd": ".",
+      "env": {},
+      "requires": [
+        "vcs-package:ca-certificates",
+        "vcs-package:git"
+      ],
+      "provides": [
+        "ci-step:4"
+      ]
+    },
+    "bootstrap_phase": null,
+    "execution_environment": {
+      "base_image": "python:3.8-slim-bookworm@sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f",
+      "platform": "linux/amd64",
+      "provisioning_policy": {
+        "user": "0:0",
+        "exploration_no_new_privileges": true,
+        "scope": "bootstrap_installation_and_constructed_image",
+        "owner": "controller"
+      },
+      "installation_cache": {
+        "volume": null,
+        "volumes": {
+          "pip": "repo-env-agent-install-661e6b07b9562fe995074ad01a827e15-pip",
+          "uv": "repo-env-agent-install-661e6b07b9562fe995074ad01a827e15-uv",
+          "poetry": "repo-env-agent-install-661e6b07b9562fe995074ad01a827e15-poetry",
+          "apt": "repo-env-agent-install-661e6b07b9562fe995074ad01a827e15-apt"
+        },
+        "reused": true,
+        "layout": "installer_directories_v2",
+        "policy": "shared",
+        "contents": "installer_downloads_and_built_artifacts"
+      },
+      "os_release": {
+        "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+        "VERSION_ID": "12",
+        "VERSION_CODENAME": "bookworm",
+        "ID": "debian"
+      },
+      "inventories": [
+        {
+          "python": "/opt/venv/bin/python",
+          "source": "literal_installer_environment",
+          "roles": [
+            "installer_recipient",
+            "log_candidate"
+          ],
+          "ownership_status": "interpreter_verified",
+          "available": true,
+          "probe": {
+            "returncode": 0,
+            "timed_out": false,
+            "cancelled": false,
+            "timeout_reason": null,
+            "output_truncated": false,
+            "log_truncated": false,
+            "duration_seconds": 0.153,
+            "evidence_artifact": {
+              "artifact_id": "evidence-bf6ae1717eb249ca8f6154f085576551",
+              "kind": "package_inventory_probe",
+              "name": "builder-01-explore-failed-package-inventory-1",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-getnikola/logs/evidence/evidence-bf6ae1717eb249ca8f6154f085576551.txt",
+              "sha256": "eababd6839f5578e0fff8fa2d955c3903ab2d75b3eec14b6ef0c2af3120bfe0d",
+              "bytes": 8278,
+              "original_bytes": 8278,
+              "truncated": false
+            },
+            "packages_complete": true,
+            "metadata_errors": []
+          },
+          "inventory": {
+            "python": {
+              "version": "3.8.20",
+              "executable": "/opt/venv/bin/python",
+              "prefix": "/opt/venv",
+              "base_prefix": "/usr/local",
+              "paths": {
+                "purelib": "/opt/venv/lib/python3.8/site-packages",
+                "platlib": "/opt/venv/lib/python3.8/site-packages",
+                "scripts": "/opt/venv/bin"
+              }
+            },
+            "observation_scope": "post_failure_inventory_not_failed_process_environment",
+            "packages": [
+              {
+                "name": "exceptiongroup",
+                "version": "1.3.1",
+                "requires_dist": [
+                  "typing-extensions >= 4.6.0; python_version < '3.13'",
+                  "pytest >= 6 ; extra == \"test\""
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Changelog, https://github.com/agronholm/exceptiongroup/blob/main/CHANGES.rst",
+                  "Issue Tracker, https://github.com/agronholm/exceptiongroup/issues",
+                  "Source code, https://github.com/agronholm/exceptiongroup"
+                ]
+              },
+              {
+                "name": "pip",
+                "version": "23.0.1",
+                "requires_dist": [],
+                "homepage": "https://pip.pypa.io/",
+                "project_urls": [
+                  "Documentation, https://pip.pypa.io",
+                  "Source, https://github.com/pypa/pip",
+                  "Changelog, https://pip.pypa.io/en/stable/news/"
+                ]
+              },
+              {
+                "name": "requests",
+                "version": "2.32.4",
+                "requires_dist": [
+                  "charset_normalizer<4,>=2",
+                  "idna<4,>=2.5",
+                  "urllib3<3,>=1.21.1",
+                  "certifi>=2017.4.17",
+                  "PySocks!=1.5.7,>=1.5.6; extra == \"socks\"",
+                  "chardet<6,>=3.0.2; extra == \"use-chardet-on-py3\""
+                ],
+                "homepage": "https://requests.readthedocs.io",
+                "project_urls": [
+                  "Documentation, https://requests.readthedocs.io",
+                  "Source, https://github.com/psf/requests"
+                ]
+              },
+              {
+                "name": "tomli",
+                "version": "2.5.0",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Changelog, https://github.com/hukkin/tomli/blob/master/CHANGELOG.md",
+                  "Homepage, https://github.com/hukkin/tomli"
+                ]
+              },
+              {
+                "name": "packaging",
+                "version": "26.2",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Documentation, https://packaging.pypa.io/",
+                  "Source, https://github.com/pypa/packaging"
+                ]
+              },
+              {
+                "name": "charset-normalizer",
+                "version": "3.5.2",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Changelog, https://github.com/jawah/charset_normalizer/blob/master/CHANGELOG.md",
+                  "Documentation, https://charset-normalizer.readthedocs.io/",
+                  "Code, https://github.com/jawah/charset_normalizer",
+                  "Issue tracker, https://github.com/jawah/charset_normalizer/issues"
+                ]
+              },
+              {
+                "name": "urllib3",
+                "version": "2.2.3",
+                "requires_dist": [
+                  "brotli>=1.0.9; (platform_python_implementation == 'CPython') and extra == 'brotli'",
+                  "brotlicffi>=0.8.0; (platform_python_implementation != 'CPython') and extra == 'brotli'",
+                  "h2<5,>=4; extra == 'h2'",
+                  "pysocks!=1.5.7,<2.0,>=1.5.6; extra == 'socks'",
+                  "zstandard>=0.18.0; extra == 'zstd'"
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Changelog, https://github.com/urllib3/urllib3/blob/main/CHANGES.rst",
+                  "Documentation, https://urllib3.readthedocs.io",
+                  "Code, https://github.com/urllib3/urllib3",
+                  "Issue tracker, https://github.com/urllib3/urllib3/issues"
+                ]
+              },
+              {
+                "name": "wheel",
+                "version": "0.45.1",
+                "requires_dist": [
+                  "pytest >= 6.0.0 ; extra == \"test\"",
+                  "setuptools >= 65 ; extra == \"test\""
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Changelog, https://wheel.readthedocs.io/en/stable/news.html",
+                  "Documentation, https://wheel.readthedocs.io/",
+                  "Issue Tracker, https://github.com/pypa/wheel/issues",
+                  "Source, https://github.com/pypa/wheel"
+                ]
+              },
+              {
+                "name": "pluggy",
+                "version": "1.5.0",
+                "requires_dist": [
+                  "pre-commit ; extra == 'dev'",
+                  "tox ; extra == 'dev'",
+                  "pytest ; extra == 'testing'",
+                  "pytest-benchmark ; extra == 'testing'"
+                ],
+                "homepage": "https://github.com/pytest-dev/pluggy",
+                "project_urls": []
+              },
+              {
+                "name": "iniconfig",
+                "version": "2.1.0",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Homepage, https://github.com/pytest-dev/iniconfig"
+                ]
+              },
+              {
+                "name": "setuptools",
+                "version": "75.3.4",
+                "requires_dist": [
+                  "pytest-checkdocs >=2.4 ; extra == 'check'",
+                  "pytest-ruff >=0.2.1 ; (sys_platform != \"cygwin\") and extra == 'check'",
+                  "ruff >=0.5.2 ; (sys_platform != \"cygwin\") and extra == 'check'",
+                  "packaging >=24 ; extra == 'core'",
+                  "more-itertools >=8.8 ; extra == 'core'",
+                  "jaraco.text >=3.7 ; extra == 'core'",
+                  "wheel >=0.43.0 ; extra == 'core'",
+                  "platformdirs >=4.2.2 ; extra == 'core'",
+                  "jaraco.collections ; extra == 'core'",
+                  "jaraco.functools ; extra == 'core'",
+                  "packaging ; extra == 'core'",
+                  "more-itertools ; extra == 'core'",
+                  "importlib-metadata >=6 ; (python_version < \"3.10\") and extra == 'core'",
+                  "tomli >=2.0.1 ; (python_version < \"3.11\") and extra == 'core'",
+                  "importlib-resources >=5.10.2 ; (python_version < \"3.9\") and extra == 'core'",
+                  "pytest-cov ; extra == 'cover'",
+                  "sphinx >=3.5 ; extra == 'doc'",
+                  "jaraco.packaging >=9.3 ; extra == 'doc'",
+                  "rst.linker >=1.9 ; extra == 'doc'",
+                  "furo ; extra == 'doc'",
+                  "sphinx-lint ; extra == 'doc'",
+                  "jaraco.tidelift >=1.4 ; extra == 'doc'",
+                  "pygments-github-lexers ==0.0.5 ; extra == 'doc'",
+                  "sphinx-favicon ; extra == 'doc'",
+                  "sphinx-inline-tabs ; extra == 'doc'",
+                  "sphinx-reredirects ; extra == 'doc'",
+                  "sphinxcontrib-towncrier ; extra == 'doc'",
+                  "sphinx-notfound-page <2,>=1 ; extra == 'doc'",
+                  "pyproject-hooks !=1.1 ; extra == 'doc'",
+                  "towncrier <24.7 ; extra == 'doc'",
+                  "pytest-enabler >=2.2 ; extra == 'enabler'",
+                  "pytest !=8.1.*,>=6 ; extra == 'test'",
+                  "virtualenv >=13.0.0 ; extra == 'test'",
+                  "wheel >=0.44.0 ; extra == 'test'",
+                  "pip >=19.1 ; extra == 'test'",
+                  "packaging >=23.2 ; extra == 'test'",
+                  "jaraco.envs >=2.2 ; extra == 'test'",
+                  "pytest-xdist >=3 ; extra == 'test'",
+                  "jaraco.path >=3.2.0 ; extra == 'test'",
+                  "build[virtualenv] >=1.0.3 ; extra == 'test'",
+                  "filelock >=3.4.0 ; extra == 'test'",
+                  "ini2toml[lite] >=0.14 ; extra == 'test'",
+                  "tomli-w >=1.0.0 ; extra == 'test'",
+                  "pytest-timeout ; extra == 'test'",
+                  "pytest-home >=0.5 ; extra == 'test'",
+                  "pytest-subprocess ; extra == 'test'",
+                  "pyproject-hooks !=1.1 ; extra == 'test'",
+                  "jaraco.test >=5.5 ; extra == 'test'",
+                  "ruff <=0.7.1 ; extra == 'test'",
+                  "jaraco.develop >=7.21 ; (python_version >= \"3.9\" and sys_platform != \"cygwin\") and extra == 'test'",
+                  "pytest-perf ; (sys_platform != \"cygwin\") and extra == 'test'",
+                  "pytest-mypy ; extra == 'type'",
+                  "mypy ==1.12.* ; extra == 'type'",
+                  "importlib-metadata >=7.0.2 ; (python_version < \"3.10\") and extra == 'type'",
+                  "jaraco.develop >=7.21 ; (sys_platform != \"cygwin\") and extra == 'type'"
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Source, https://github.com/pypa/setuptools",
+                  "Documentation, https://setuptools.pypa.io/",
+                  "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+                ]
+              },
+              {
+                "name": "certifi",
+                "version": "2026.10.23",
+                "requires_dist": [],
+                "homepage": "https://github.com/certifi/python-certifi",
+                "project_urls": [
+                  "Source, https://github.com/certifi/python-certifi"
+                ]
+              },
+              {
+                "name": "typing_extensions",
+                "version": "4.13.2",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Bug Tracker, https://github.com/python/typing_extensions/issues",
+                  "Changes, https://github.com/python/typing_extensions/blob/main/CHANGELOG.md",
+                  "Documentation, https://typing-extensions.readthedocs.io/",
+                  "Home, https://github.com/python/typing_extensions",
+                  "Q & A, https://github.com/python/typing/discussions",
+                  "Repository, https://github.com/python/typing_extensions"
+                ]
+              },
+              {
+                "name": "idna",
+                "version": "3.15",
+                "requires_dist": [
+                  "ruff >= 0.6.2 ; extra == \"all\"",
+                  "mypy >= 1.11.2 ; extra == \"all\"",
+                  "pytest >= 8.3.2 ; extra == \"all\""
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Changelog, https://github.com/kjd/idna/blob/master/HISTORY.md",
+                  "Issue tracker, https://github.com/kjd/idna/issues",
+                  "Source, https://github.com/kjd/idna"
+                ]
+              },
+              {
+                "name": "pytest",
+                "version": "8.3.5",
+                "requires_dist": [
+                  "colorama; sys_platform == \"win32\"",
+                  "exceptiongroup>=1.0.0rc8; python_version < \"3.11\"",
+                  "iniconfig",
+                  "packaging",
+                  "pluggy<2,>=1.5",
+                  "tomli>=1; python_version < \"3.11\"",
+                  "argcomplete; extra == \"dev\"",
+                  "attrs>=19.2; extra == \"dev\"",
+                  "hypothesis>=3.56; extra == \"dev\"",
+                  "mock; extra == \"dev\"",
+                  "pygments>=2.7.2; extra == \"dev\"",
+                  "requests; extra == \"dev\"",
+                  "setuptools; extra == \"dev\"",
+                  "xmlschema; extra == \"dev\""
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Changelog, https://docs.pytest.org/en/stable/changelog.html",
+                  "Contact, https://docs.pytest.org/en/stable/contact.html",
+                  "Funding, https://docs.pytest.org/en/stable/sponsor.html",
+                  "Homepage, https://docs.pytest.org/en/latest/",
+                  "Source, https://github.com/pytest-dev/pytest",
+                  "Tracker, https://github.com/pytest-dev/pytest/issues"
+                ]
+              }
+            ],
+            "packages_complete": true,
+            "errors": [],
+            "metadata_provider": "importlib.metadata"
+          }
+        },
+        {
+          "python": "/opt/tools/pip/bin/python",
+          "source": "literal_installer_environment",
+          "roles": [
+            "installer_launcher",
+            "log_candidate"
+          ],
+          "ownership_status": "interpreter_verified",
+          "available": true,
+          "probe": {
+            "returncode": 0,
+            "timed_out": false,
+            "cancelled": false,
+            "timeout_reason": null,
+            "output_truncated": false,
+            "log_truncated": false,
+            "duration_seconds": 0.143,
+            "evidence_artifact": {
+              "artifact_id": "evidence-ec2400d1ede54827baf23838a568caf3",
+              "kind": "package_inventory_probe",
+              "name": "builder-01-explore-failed-package-inventory-2",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-getnikola/logs/evidence/evidence-ec2400d1ede54827baf23838a568caf3.txt",
+              "sha256": "f5eb7a6d5384d3720ba7b7ae76ad02aa118b4fd070ba80203365ab19a10d08a9",
+              "bytes": 2092,
+              "original_bytes": 2092,
+              "truncated": false
+            },
+            "packages_complete": true,
+            "metadata_errors": []
+          },
+          "inventory": {
+            "python": {
+              "version": "3.8.20",
+              "executable": "/opt/tools/pip/bin/python",
+              "prefix": "/opt/tools/pip",
+              "base_prefix": "/usr/local",
+              "paths": {
+                "purelib": "/opt/tools/pip/lib/python3.8/site-packages",
+                "platlib": "/opt/tools/pip/lib/python3.8/site-packages",
+                "scripts": "/opt/tools/pip/bin"
+              }
+            },
+            "observation_scope": "post_failure_inventory_not_failed_process_environment",
+            "packages": [
+              {
+                "name": "pip",
+                "version": "25.0.1",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Homepage, https://pip.pypa.io/",
+                  "Documentation, https://pip.pypa.io",
+                  "Source, https://github.com/pypa/pip",
+                  "Changelog, https://pip.pypa.io/en/stable/news/"
+                ]
+              },
+              {
+                "name": "setuptools",
+                "version": "56.0.0",
+                "requires_dist": [
+                  "certifi (==2016.9.26) ; extra == 'certs'",
+                  "sphinx ; extra == 'docs'",
+                  "jaraco.packaging (>=8.2) ; extra == 'docs'",
+                  "rst.linker (>=1.9) ; extra == 'docs'",
+                  "pygments-github-lexers (==0.0.5) ; extra == 'docs'",
+                  "sphinx-inline-tabs ; extra == 'docs'",
+                  "wincertstore (==0.2) ; (sys_platform == \"win32\") and extra == 'ssl'",
+                  "pytest (>=4.6) ; extra == 'testing'",
+                  "pytest-checkdocs (>=2.4) ; extra == 'testing'",
+                  "pytest-flake8 ; extra == 'testing'",
+                  "pytest-cov ; extra == 'testing'",
+                  "pytest-enabler (>=1.0.1) ; extra == 'testing'",
+                  "mock ; extra == 'testing'",
+                  "flake8-2020 ; extra == 'testing'",
+                  "virtualenv (>=13.0.0) ; extra == 'testing'",
+                  "pytest-virtualenv (>=1.2.7) ; extra == 'testing'",
+                  "wheel ; extra == 'testing'",
+                  "paver ; extra == 'testing'",
+                  "pip (>=19.1) ; extra == 'testing'",
+                  "jaraco.envs ; extra == 'testing'",
+                  "pytest-xdist ; extra == 'testing'",
+                  "sphinx ; extra == 'testing'",
+                  "jaraco.path (>=3.2.0) ; extra == 'testing'",
+                  "pytest-black (>=0.3.7) ; (platform_python_implementation != \"PyPy\" and python_version < \"3.10\") and extra == 'testing'",
+                  "pytest-mypy ; (platform_python_implementation != \"PyPy\" and python_version < \"3.10\") and extra == 'testing'"
+                ],
+                "homepage": "https://github.com/pypa/setuptools",
+                "project_urls": [
+                  "Documentation, https://setuptools.readthedocs.io/"
+                ]
+              }
+            ],
+            "packages_complete": true,
+            "errors": [],
+            "metadata_provider": "importlib.metadata"
+          }
+        }
+      ],
+      "inventory": {
+        "python": {
+          "version": "3.8.20",
+          "executable": "/opt/venv/bin/python",
+          "prefix": "/opt/venv",
+          "base_prefix": "/usr/local",
+          "paths": {
+            "purelib": "/opt/venv/lib/python3.8/site-packages",
+            "platlib": "/opt/venv/lib/python3.8/site-packages",
+            "scripts": "/opt/venv/bin"
+          }
+        },
+        "observation_scope": "post_failure_inventory_not_failed_process_environment",
+        "packages": [
+          {
+            "name": "exceptiongroup",
+            "version": "1.3.1",
+            "requires_dist": [
+              "typing-extensions >= 4.6.0; python_version < '3.13'",
+              "pytest >= 6 ; extra == \"test\""
+            ],
+            "homepage": "",
+            "project_urls": [
+              "Changelog, https://github.com/agronholm/exceptiongroup/blob/main/CHANGES.rst",
+              "Issue Tracker, https://github.com/agronholm/exceptiongroup/issues",
+              "Source code, https://github.com/agronholm/exceptiongroup"
+            ]
+          },
+          {
+            "name": "pip",
+            "version": "23.0.1",
+            "requires_dist": [],
+            "homepage": "https://pip.pypa.io/",
+            "project_urls": [
+              "Documentation, https://pip.pypa.io",
+              "Source, https://github.com/pypa/pip",
+              "Changelog, https://pip.pypa.io/en/stable/news/"
+            ]
+          },
+          {
+            "name": "requests",
+            "version": "2.32.4",
+            "requires_dist": [
+              "charset_normalizer<4,>=2",
+              "idna<4,>=2.5",
+              "urllib3<3,>=1.21.1",
+              "certifi>=2017.4.17",
+              "PySocks!=1.5.7,>=1.5.6; extra == \"socks\"",
+              "chardet<6,>=3.0.2; extra == \"use-chardet-on-py3\""
+            ],
+            "homepage": "https://requests.readthedocs.io",
+            "project_urls": [
+              "Documentation, https://requests.readthedocs.io",
+              "Source, https://github.com/psf/requests"
+            ]
+          },
+          {
+            "name": "tomli",
+            "version": "2.5.0",
+            "requires_dist": [],
+            "homepage": "",
+            "project_urls": [
+              "Changelog, https://github.com/hukkin/tomli/blob/master/CHANGELOG.md",
+              "Homepage, https://github.com/hukkin/tomli"
+            ]
+          },
+          {
+            "name": "packaging",
+            "version": "26.2",
+            "requires_dist": [],
+            "homepage": "",
+            "project_urls": [
+              "Documentation, https://packaging.pypa.io/",
+              "Source, https://github.com/pypa/packaging"
+            ]
+          },
+          {
+            "name": "charset-normalizer",
+            "version": "3.5.2",
+            "requires_dist": [],
+            "homepage": "",
+            "project_urls": [
+              "Changelog, https://github.com/jawah/charset_normalizer/blob/master/CHANGELOG.md",
+              "Documentation, https://charset-normalizer.readthedocs.io/",
+              "Code, https://github.com/jawah/charset_normalizer",
+              "Issue tracker, https://github.com/jawah/charset_normalizer/issues"
+            ]
+          },
+          {
+            "name": "urllib3",
+            "version": "2.2.3",
+            "requires_dist": [
+              "brotli>=1.0.9; (platform_python_implementation == 'CPython') and extra == 'brotli'",
+              "brotlicffi>=0.8.0; (platform_python_implementation != 'CPython') and extra == 'brotli'",
+              "h2<5,>=4; extra == 'h2'",
+              "pysocks!=1.5.7,<2.0,>=1.5.6; extra == 'socks'",
+              "zstandard>=0.18.0; extra == 'zstd'"
+            ],
+            "homepage": "",
+            "project_urls": [
+              "Changelog, https://github.com/urllib3/urllib3/blob/main/CHANGES.rst",
+              "Documentation, https://urllib3.readthedocs.io",
+              "Code, https://github.com/urllib3/urllib3",
+              "Issue tracker, https://github.com/urllib3/urllib3/issues"
+            ]
+          },
+          {
+            "name": "wheel",
+            "version": "0.45.1",
+            "requires_dist": [
+              "pytest >= 6.0.0 ; extra == \"test\"",
+              "setuptools >= 65 ; extra == \"test\""
+            ],
+            "homepage": "",
+            "project_urls": [
+              "Changelog, https://wheel.readthedocs.io/en/stable/news.html",
+              "Documentation, https://wheel.readthedocs.io/",
+              "Issue Tracker, https://github.com/pypa/wheel/issues",
+              "Source, https://github.com/pypa/wheel"
+            ]
+          },
+          {
+            "name": "pluggy",
+            "version": "1.5.0",
+            "requires_dist": [
+              "pre-commit ; extra == 'dev'",
+              "tox ; extra == 'dev'",
+              "pytest ; extra == 'testing'",
+              "pytest-benchmark ; extra == 'testing'"
+            ],
+            "homepage": "https://github.com/pytest-dev/pluggy",
+            "project_urls": []
+          },
+          {
+            "name": "iniconfig",
+            "version": "2.1.0",
+            "requires_dist": [],
+            "homepage": "",
+            "project_urls": [
+              "Homepage, https://github.com/pytest-dev/iniconfig"
+            ]
+          },
+          {
+            "name": "setuptools",
+            "version": "75.3.4",
+            "requires_dist": [
+              "pytest-checkdocs >=2.4 ; extra == 'check'",
+              "pytest-ruff >=0.2.1 ; (sys_platform != \"cygwin\") and extra == 'check'",
+              "ruff >=0.5.2 ; (sys_platform != \"cygwin\") and extra == 'check'",
+              "packaging >=24 ; extra == 'core'",
+              "more-itertools >=8.8 ; extra == 'core'",
+              "jaraco.text >=3.7 ; extra == 'core'",
+              "wheel >=0.43.0 ; extra == 'core'",
+              "platformdirs >=4.2.2 ; extra == 'core'",
+              "jaraco.collections ; extra == 'core'",
+              "jaraco.functools ; extra == 'core'",
+              "packaging ; extra == 'core'",
+              "more-itertools ; extra == 'core'",
+              "importlib-metadata >=6 ; (python_version < \"3.10\") and extra == 'core'",
+              "tomli >=2.0.1 ; (python_version < \"3.11\") and extra == 'core'",
+              "importlib-resources >=5.10.2 ; (python_version < \"3.9\") and extra == 'core'",
+              "pytest-cov ; extra == 'cover'",
+              "sphinx >=3.5 ; extra == 'doc'",
+              "jaraco.packaging >=9.3 ; extra == 'doc'",
+              "rst.linker >=1.9 ; extra == 'doc'",
+              "furo ; extra == 'doc'",
+              "sphinx-lint ; extra == 'doc'",
+              "jaraco.tidelift >=1.4 ; extra == 'doc'",
+              "pygments-github-lexers ==0.0.5 ; extra == 'doc'",
+              "sphinx-favicon ; extra == 'doc'",
+              "sphinx-inline-tabs ; extra == 'doc'",
+              "sphinx-reredirects ; extra == 'doc'",
+              "sphinxcontrib-towncrier ; extra == 'doc'",
+              "sphinx-notfound-page <2,>=1 ; extra == 'doc'",
+              "pyproject-hooks !=1.1 ; extra == 'doc'",
+              "towncrier <24.7 ; extra == 'doc'",
+              "pytest-enabler >=2.2 ; extra == 'enabler'",
+              "pytest !=8.1.*,>=6 ; extra == 'test'",
+              "virtualenv >=13.0.0 ; extra == 'test'",
+              "wheel >=0.44.0 ; extra == 'test'",
+              "pip >=19.1 ; extra == 'test'",
+              "packaging >=23.2 ; extra == 'test'",
+              "jaraco.envs >=2.2 ; extra == 'test'",
+              "pytest-xdist >=3 ; extra == 'test'",
+              "jaraco.path >=3.2.0 ; extra == 'test'",
+              "build[virtualenv] >=1.0.3 ; extra == 'test'",
+              "filelock >=3.4.0 ; extra == 'test'",
+              "ini2toml[lite] >=0.14 ; extra == 'test'",
+              "tomli-w >=1.0.0 ; extra == 'test'",
+              "pytest-timeout ; extra == 'test'",
+              "pytest-home >=0.5 ; extra == 'test'",
+              "pytest-subprocess ; extra == 'test'",
+              "pyproject-hooks !=1.1 ; extra == 'test'",
+              "jaraco.test >=5.5 ; extra == 'test'",
+              "ruff <=0.7.1 ; extra == 'test'",
+              "jaraco.develop >=7.21 ; (python_version >= \"3.9\" and sys_platform != \"cygwin\") and extra == 'test'",
+              "pytest-perf ; (sys_platform != \"cygwin\") and extra == 'test'",
+              "pytest-mypy ; extra == 'type'",
+              "mypy ==1.12.* ; extra == 'type'",
+              "importlib-metadata >=7.0.2 ; (python_version < \"3.10\") and extra == 'type'",
+              "jaraco.develop >=7.21 ; (sys_platform != \"cygwin\") and extra == 'type'"
+            ],
+            "homepage": "",
+            "project_urls": [
+              "Source, https://github.com/pypa/setuptools",
+              "Documentation, https://setuptools.pypa.io/",
+              "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+            ]
+          },
+          {
+            "name": "certifi",
+            "version": "2026.10.23",
+            "requires_dist": [],
+            "homepage": "https://github.com/certifi/python-certifi",
+            "project_urls": [
+              "Source, https://github.com/certifi/python-certifi"
+            ]
+          },
+          {
+            "name": "typing_extensions",
+            "version": "4.13.2",
+            "requires_dist": [],
+            "homepage": "",
+            "project_urls": [
+              "Bug Tracker, https://github.com/python/typing_extensions/issues",
+              "Changes, https://github.com/python/typing_extensions/blob/main/CHANGELOG.md",
+              "Documentation, https://typing-extensions.readthedocs.io/",
+              "Home, https://github.com/python/typing_extensions",
+              "Q & A, https://github.com/python/typing/discussions",
+              "Repository, https://github.com/python/typing_extensions"
+            ]
+          },
+          {
+            "name": "idna",
+            "version": "3.15",
+            "requires_dist": [
+              "ruff >= 0.6.2 ; extra == \"all\"",
+              "mypy >= 1.11.2 ; extra == \"all\"",
+              "pytest >= 8.3.2 ; extra == \"all\""
+            ],
+            "homepage": "",
+            "project_urls": [
+              "Changelog, https://github.com/kjd/idna/blob/master/HISTORY.md",
+              "Issue tracker, https://github.com/kjd/idna/issues",
+              "Source, https://github.com/kjd/idna"
+            ]
+          },
+          {
+            "name": "pytest",
+            "version": "8.3.5",
+            "requires_dist": [
+              "colorama; sys_platform == \"win32\"",
+              "exceptiongroup>=1.0.0rc8; python_version < \"3.11\"",
+              "iniconfig",
+              "packaging",
+              "pluggy<2,>=1.5",
+              "tomli>=1; python_version < \"3.11\"",
+              "argcomplete; extra == \"dev\"",
+              "attrs>=19.2; extra == \"dev\"",
+              "hypothesis>=3.56; extra == \"dev\"",
+              "mock; extra == \"dev\"",
+              "pygments>=2.7.2; extra == \"dev\"",
+              "requests; extra == \"dev\"",
+              "setuptools; extra == \"dev\"",
+              "xmlschema; extra == \"dev\""
+            ],
+            "homepage": "",
+            "project_urls": [
+              "Changelog, https://docs.pytest.org/en/stable/changelog.html",
+              "Contact, https://docs.pytest.org/en/stable/contact.html",
+              "Funding, https://docs.pytest.org/en/stable/sponsor.html",
+              "Homepage, https://docs.pytest.org/en/latest/",
+              "Source, https://github.com/pytest-dev/pytest",
+              "Tracker, https://github.com/pytest-dev/pytest/issues"
+            ]
+          }
+        ],
+        "packages_complete": true,
+        "errors": [],
+        "metadata_provider": "importlib.metadata"
+      },
+      "inventory_owner": {
+        "python": "/opt/venv/bin/python",
+        "source": "literal_installer_environment",
+        "roles": [
+          "installer_recipient",
+          "log_candidate"
+        ],
+        "ownership_status": "interpreter_verified",
+        "available": true,
+        "probe": {
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "timeout_reason": null,
+          "output_truncated": false,
+          "log_truncated": false,
+          "duration_seconds": 0.153,
+          "evidence_artifact": {
+            "artifact_id": "evidence-bf6ae1717eb249ca8f6154f085576551",
+            "kind": "package_inventory_probe",
+            "name": "builder-01-explore-failed-package-inventory-1",
+            "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-getnikola/logs/evidence/evidence-bf6ae1717eb249ca8f6154f085576551.txt",
+            "sha256": "eababd6839f5578e0fff8fa2d955c3903ab2d75b3eec14b6ef0c2af3120bfe0d",
+            "bytes": 8278,
+            "original_bytes": 8278,
+            "truncated": false
+          },
+          "packages_complete": true,
+          "metadata_errors": []
+        }
+      }
+    },
+    "critic": {
+      "category": "python_version_conflict",
+      "retryable": true,
+      "diagnosis": "matched provisioning failure evidence",
+      "suggested_action": "reconsider the Python version against repository metadata and CI evidence",
+      "evidence": "requires a different Python",
+      "source": "deterministic_critic",
+      "component": "environment",
+      "confidence": "evidence_matched",
+      "recovery_route": "replan_environment"
+    },
+    "transport_history": [],
+    "transport_evidence": {
+      "failed_packages": [],
+      "interruptions": [],
+      "incomplete_reads": [],
+      "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+      "detail": "ERROR: Package 'nikola' requires a different Python: 3.8.20 not in '>=3.10'",
+      "proxy_failure": false,
+      "apt_state_incomplete": false
+    },
+    "last_activity": null,
+    "timeout_reason": null,
+    "transport_repair_requested": null,
+    "transport_retries_exhausted": false,
+    "exploration_runs": 1,
+    "repair_routing": {
+      "allowed": true,
+      "owner": "builder",
+      "reason": "diagnose_environment_with_llm"
+    },
+    "diagnostic_sources": [
+      {
+        "source_id": "evidence-0095f8944bd64c5facf72c78f3eccd48",
+        "label": "failed-installation-command",
+        "context": {
+          "stage": "provisioning",
+          "step": {
+            "id": "ci-test-prereq-02",
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install 'git+https://github.com/getnikola/nikola.git#egg=Nikola'",
+            "cwd": ".",
+            "env": {},
+            "requires": [
+              "vcs-package:ca-certificates",
+              "vcs-package:git"
+            ],
+            "provides": [
+              "ci-step:4"
+            ]
+          },
+          "returncode": 1,
+          "timed_out": false,
+          "execution_environment": {
+            "base_image": "python:3.8-slim-bookworm@sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f",
+            "platform": "linux/amd64",
+            "os_release": {
+              "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+              "VERSION_ID": "12",
+              "VERSION_CODENAME": "bookworm",
+              "ID": "debian"
+            },
+            "inventory_owner": {
+              "python": "/opt/venv/bin/python",
+              "source": "literal_installer_environment",
+              "roles": [
+                "installer_recipient",
+                "log_candidate"
+              ],
+              "ownership_status": "interpreter_verified",
+              "available": true,
+              "probe": {
+                "returncode": 0,
+                "timed_out": false,
+                "cancelled": false,
+                "timeout_reason": null,
+                "output_truncated": false,
+                "log_truncated": false,
+                "duration_seconds": 0.153,
+                "evidence_artifact": {
+                  "artifact_id": "evidence-bf6ae1717eb249ca8f6154f085576551",
+                  "kind": "package_inventory_probe",
+                  "name": "builder-01-explore-failed-package-inventory-1",
+                  "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-getnikola/logs/evidence/evidence-bf6ae1717eb249ca8f6154f085576551.txt",
+                  "sha256": "eababd6839f5578e0fff8fa2d955c3903ab2d75b3eec14b6ef0c2af3120bfe0d",
+                  "bytes": 8278,
+                  "original_bytes": 8278,
+                  "truncated": false
+                },
+                "packages_complete": true,
+                "metadata_errors": []
+              }
+            },
+            "interpreters": [
+              {
+                "python": "/opt/venv/bin/python",
+                "source": "literal_installer_environment",
+                "roles": [
+                  "installer_recipient",
+                  "log_candidate"
+                ],
+                "ownership_status": "interpreter_verified",
+                "available": true,
+                "probe": {
+                  "returncode": 0,
+                  "timed_out": false,
+                  "cancelled": false,
+                  "timeout_reason": null,
+                  "output_truncated": false,
+                  "log_truncated": false,
+                  "duration_seconds": 0.153,
+                  "evidence_artifact": {
+                    "artifact_id": "evidence-bf6ae1717eb249ca8f6154f085576551",
+                    "kind": "package_inventory_probe",
+                    "name": "builder-01-explore-failed-package-inventory-1",
+                    "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-getnikola/logs/evidence/evidence-bf6ae1717eb249ca8f6154f085576551.txt",
+                    "sha256": "eababd6839f5578e0fff8fa2d955c3903ab2d75b3eec14b6ef0c2af3120bfe0d",
+                    "bytes": 8278,
+                    "original_bytes": 8278,
+                    "truncated": false
+                  },
+                  "packages_complete": true,
+                  "metadata_errors": []
+                },
+                "python_metadata": {
+                  "version": "3.8.20",
+                  "executable": "/opt/venv/bin/python",
+                  "prefix": "/opt/venv",
+                  "base_prefix": "/usr/local",
+                  "paths": {
+                    "purelib": "/opt/venv/lib/python3.8/site-packages",
+                    "platlib": "/opt/venv/lib/python3.8/site-packages",
+                    "scripts": "/opt/venv/bin"
+                  }
+                }
+              },
+              {
+                "python": "/opt/tools/pip/bin/python",
+                "source": "literal_installer_environment",
+                "roles": [
+                  "installer_launcher",
+                  "log_candidate"
+                ],
+                "ownership_status": "interpreter_verified",
+                "available": true,
+                "probe": {
+                  "returncode": 0,
+                  "timed_out": false,
+                  "cancelled": false,
+                  "timeout_reason": null,
+                  "output_truncated": false,
+                  "log_truncated": false,
+                  "duration_seconds": 0.143,
+                  "evidence_artifact": {
+                    "artifact_id": "evidence-ec2400d1ede54827baf23838a568caf3",
+                    "kind": "package_inventory_probe",
+                    "name": "builder-01-explore-failed-package-inventory-2",
+                    "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-getnikola/logs/evidence/evidence-ec2400d1ede54827baf23838a568caf3.txt",
+                    "sha256": "f5eb7a6d5384d3720ba7b7ae76ad02aa118b4fd070ba80203365ab19a10d08a9",
+                    "bytes": 2092,
+                    "original_bytes": 2092,
+                    "truncated": false
+                  },
+                  "packages_complete": true,
+                  "metadata_errors": []
+                },
+                "python_metadata": {
+                  "version": "3.8.20",
+                  "executable": "/opt/tools/pip/bin/python",
+                  "prefix": "/opt/tools/pip",
+                  "base_prefix": "/usr/local",
+                  "paths": {
+                    "purelib": "/opt/tools/pip/lib/python3.8/site-packages",
+                    "platlib": "/opt/tools/pip/lib/python3.8/site-packages",
+                    "scripts": "/opt/tools/pip/bin"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "candidate_plan_sha256": "39f660e9915dda80df495143c2df586d90b72ad4581f5e96a3842b7e4c99e342",
+        "source_complete": true
+      }
+    ],
+    "candidate_plan_sha256": "39f660e9915dda80df495143c2df586d90b72ad4581f5e96a3842b7e4c99e342"
+  },
+  "execution_index": 1
+}
