@@ -1,0 +1,527 @@
+{
+  "plan": {
+    "python_version": "3.10.11",
+    "manager": "poetry",
+    "rationale": "The selected CI job fixes Python 3.10.11 and runs `poetry install --with dev` followed by `make test`; the plan retains that Python, Poetry preparation and install order, and the unchanged `make test` command. The repository Makefile defines `test` to run `poetry run pytest ... tests/`, and the plan installs `make` and prepares the project environment. The active service-discovery gap does not warrant a service: the test fixtures load models through `AutoModelForCausalLM.from_pretrained(...)` and create a Transformers pipeline, with no service endpoint or daemon lifecycle. For example, `return AutoModelForCausalLM.from_pretrained(\"MaxJeblick/llama2-0b-unit-test\").eval()` describes model-data retrieval, not a service prerequisite. The plan’s empty service list is therefore appropriate.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/env-agent-tools/bin:/opt/venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "POETRY_VERSION": "2.1.2",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends make && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends make) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends make))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-poetry",
+        "command": "/usr/local/bin/python -m venv /opt/tools/poetry && /opt/tools/pip/bin/python -m pip --python /opt/tools/poetry/bin/python install --no-input poetry==2.1.2 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/poetry/bin/poetry /opt/env-agent-tools/bin/poetry",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "prepare-command-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends ca-certificates curl && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates curl) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates curl))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/usr/local/bin/python -c 'import json,os,re,shlex,stat,subprocess,sys,tempfile\np=json.loads(sys.argv[1])\npattern=re.compile(r'\"'\"'\\$\\{\\{\\s*env\\.([A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\}'\"'\"')\ndef replace(match):\n    name=match.group(1)\n    value=os.environ.get(name)\n    if value is None or len(value)>4096 or not re.fullmatch(r'\"'\"'[A-Za-z0-9_./:+@= -]*'\"'\"',value):\n        raise ValueError('\"'\"'Missing or unsupported CI runtime environment binding: '\"'\"'+name)\n    return value\nsource=pattern.sub(replace,p['\"'\"'command'\"'\"'])\nwith tempfile.TemporaryDirectory(prefix='\"'\"'repo-env-files-'\"'\"',dir='\"'\"'/tmp'\"'\"') as directory:\n    env=dict(os.environ)\n    for key in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        env[key]=os.path.join(directory,key)\n        with open(env[key],'\"'\"'x'\"'\"'): pass\n    script=os.path.join(directory,'\"'\"'step.sh'\"'\"')\n    with open(script,'\"'\"'x'\"'\"',encoding='\"'\"'utf-8'\"'\"') as f:\n        f.write(source)\n    defaults={'\"'\"'bash'\"'\"':['\"'\"'bash'\"'\"','\"'\"'--noprofile'\"'\"','\"'\"'--norc'\"'\"','\"'\"'-eo'\"'\"','\"'\"'pipefail'\"'\"'],'\"'\"'sh'\"'\"':['\"'\"'sh'\"'\"','\"'\"'-e'\"'\"']}\n    shell=defaults.get(p['\"'\"'shell'\"'\"'],p['\"'\"'shell'\"'\"'].split()[:-1])\n    status=subprocess.call(['\"'\"'/bin/'\"'\"'+shell[0]]+shell[1:]+[script],env=env)\n    if status:\n        sys.exit(status if status>0 else 128-status)\n    pending={}\n    paths=[]\n    for destination in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        fd=os.open(env[destination],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)\n        with os.fdopen(fd,'\"'\"'r'\"'\"',encoding='\"'\"'utf-8'\"'\"',newline='\"'\"''\"'\"') as f:\n            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):\n                raise ValueError('\"'\"'CI environment output must be a regular file'\"'\"')\n            content=f.read(65537)\n        if len(content)>65536 or '\"'\"'\\0'\"'\"' in content or '\"'\"'\\r'\"'\"' in content:\n            raise ValueError('\"'\"'Unsupported CI environment output'\"'\"')\n        lines=content.split('\"'\"'\\n'\"'\"')\n        if lines[-1]=='\"'\"''\"'\"': lines.pop()\n        expected=[w['\"'\"'key'\"'\"'] for w in p['\"'\"'writes'\"'\"'] if w['\"'\"'destination'\"'\"']==destination]\n        if len(lines)!=len(expected):\n            raise ValueError('\"'\"'CI environment output does not match declared writes'\"'\"')\n        for key,line in zip(expected,lines):\n            if destination=='\"'\"'GITHUB_PATH'\"'\"':\n                paths.insert(0,line)\n            else:\n                actual,separator,value=line.partition('\"'\"'='\"'\"')\n                if not separator or actual!=key:\n                    raise ValueError('\"'\"'CI environment output changed its declared key'\"'\"')\n                pending[key]=value\n    if paths:\n        pending['\"'\"'PATH'\"'\"']='\"'\"':'\"'\"'.join(paths+[pending.get('\"'\"'PATH'\"'\"',os.environ.get('\"'\"'PATH'\"'\"','\"'\"''\"'\"'))])\n    exports='\"'\"''\"'\"'.join('\"'\"'export '\"'\"'+key+'\"'\"'='\"'\"'+shlex.quote(value)+'\"'\"'\\n'\"'\"' for key,value in pending.items())\n    with open('\"'\"'/opt/env-agent-runtime.env'\"'\"','\"'\"'a'\"'\"') as f:\n        f.write(exports)' '{\"command\": \"curl -sSL https://install.python-poetry.org | python3 -\\necho \\\"$HOME/.local/bin\\\" >> $GITHUB_PATH  # Add Poetry to the PATH\\n\", \"shell\": \"bash\", \"writes\": [{\"destination\": \"GITHUB_PATH\", \"key\": \"PATH\"}]}'",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "controller-tool-keypath-poetry",
+        "command": "/opt/tools/poetry/bin/python -I -c 'def runtime_tool_probe(tool, modules, installer_python=None):\n    \"\"\"Observe this interpreter and exercise its installed tool/plugin cohort.\n\n    Self-contained for delivery to an isolated tool interpreter. Probe files are\n    temporary; repository configuration, commands and tests are never replaced.\n    A passing probe covers only the named capabilities, not project acceptance.\n    \"\"\"\n    import hashlib\n    import importlib\n    try:\n        import importlib.metadata as metadata\n    except ImportError:\n        import importlib_metadata as metadata\n    import json\n    import os\n    from pathlib import Path\n    import platform\n    import signal\n    import subprocess\n    import sys\n    import tempfile\n    import traceback\n\n    def digest(value):\n        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()\n\n    groups = {'\"'\"'tox'\"'\"': ['\"'\"'tox'\"'\"'], '\"'\"'nox'\"'\"': [], '\"'\"'pdm'\"'\"': ['\"'\"'pdm'\"'\"'],\n              '\"'\"'poetry'\"'\"': ['\"'\"'poetry.plugin'\"'\"', '\"'\"'poetry.application.plugin'\"'\"'],\n              '\"'\"'hatch'\"'\"': ['\"'\"'hatch'\"'\"'], '\"'\"'pipenv'\"'\"': []}.get(tool, [])\n    packages, plugins = [], []\n    for dist in metadata.distributions():\n        package = {'\"'\"'name'\"'\"': dist.metadata.get('\"'\"'Name'\"'\"'), '\"'\"'version'\"'\"': dist.version}\n        if not package['\"'\"'name'\"'\"']:\n            continue\n        packages.append(package)\n        for entry in dist.entry_points:\n            if entry.group in groups:\n                plugins.append({**package, '\"'\"'group'\"'\"': entry.group, '\"'\"'entry_point'\"'\"': entry.name,\n                                '\"'\"'value'\"'\"': entry.value, '\"'\"'requires_dist'\"'\"': list(dist.requires or [])})\n    packages.sort(key=lambda value: (value['\"'\"'name'\"'\"'].lower(), value['\"'\"'version'\"'\"']))\n    plugins.sort(key=lambda value: (value['\"'\"'group'\"'\"'], value['\"'\"'name'\"'\"'], value['\"'\"'entry_point'\"'\"']))\n    policy = {key: value for key, value in os.environ.items()\n              if key.startswith(('\"'\"'PIP_'\"'\"', '\"'\"'UV_'\"'\"', '\"'\"'TOX_'\"'\"', '\"'\"'NOX_'\"'\"', '\"'\"'PDM_'\"'\"', '\"'\"'POETRY_'\"'\"', '\"'\"'HATCH_'\"'\"', '\"'\"'PIPENV_'\"'\"',\n                                 '\"'\"'PYTHON'\"'\"', '\"'\"'VIRTUALENV_'\"'\"')) or key in {'\"'\"'PATH'\"'\"', '\"'\"'VIRTUAL_ENV'\"'\"'}}\n    identity = {'\"'\"'tool'\"'\"': tool, '\"'\"'python'\"'\"': sys.executable, '\"'\"'environment'\"'\"': sys.prefix,\n                '\"'\"'python_version'\"'\"': platform.python_version(), '\"'\"'platform'\"'\"': sys.platform,\n                '\"'\"'machine'\"'\"': platform.machine(), '\"'\"'packages_sha256'\"'\"': digest(packages),\n                '\"'\"'policy_sha256'\"'\"': digest(policy), '\"'\"'probe_schema'\"'\"': 1}\n    record = {'\"'\"'kind'\"'\"': '\"'\"'tool_compatibility'\"'\"', **identity, '\"'\"'combination_id'\"'\"': digest([identity, plugins]),\n              '\"'\"'plugins'\"'\"': plugins, '\"'\"'capabilities'\"'\"': [], '\"'\"'status'\"'\"': '\"'\"'checking'\"'\"',\n              '\"'\"'scope'\"'\"': '\"'\"'temporary_capability_probe_not_repository_test_result'\"'\"'}\n    print(json.dumps({'\"'\"'kind'\"'\"': '\"'\"'tool_dependency_inventory'\"'\"', **identity, '\"'\"'packages'\"'\"': packages}), flush=True)\n    print(json.dumps(record), flush=True)\n    stage = '\"'\"'tool_metadata'\"'\"'\n\n    def invoke(argv, directory, *, environment=None, capability, plugin_receipt=None):\n        nonlocal stage\n        stage = capability\n        with subprocess.Popen(argv, cwd=directory, env=environment, start_new_session=True,\n                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:\n            try:\n                stdout, stderr = process.communicate(timeout=60)\n            except subprocess.TimeoutExpired:\n                # Native tools create children too; a timed-out check must not\n                # leave installers or environment creation running behind it.\n                try:\n                    os.killpg(process.pid, signal.SIGKILL)\n                except ProcessLookupError:\n                    pass\n                stdout, stderr = process.communicate()\n                record['\"'\"'native_error_tail'\"'\"'] = (stdout + stderr)[-6000:]\n                raise\n            result = subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)\n        if result.stdout:\n            print(result.stdout, end='\"'\"''\"'\"' if result.stdout.endswith('\"'\"'\\n'\"'\"') else '\"'\"'\\n'\"'\"', flush=True)\n        if result.stderr:\n            print(result.stderr, end='\"'\"''\"'\"' if result.stderr.endswith('\"'\"'\\n'\"'\"') else '\"'\"'\\n'\"'\"', file=sys.stderr, flush=True)\n        observed = {'\"'\"'capability'\"'\"': capability, '\"'\"'returncode'\"'\"': result.returncode,\n                    '\"'\"'status'\"'\"': '\"'\"'passed'\"'\"' if result.returncode == 0 else '\"'\"'failed'\"'\"'}\n        if plugin_receipt is not None:\n            if plugin_receipt.is_file():\n                observed['\"'\"'loaded_plugins'\"'\"'] = json.loads(plugin_receipt.read_text())\n            elif result.returncode == 0:\n                raise RuntimeError('\"'\"'Native tool exited without completing the plugin observation'\"'\"')\n        record['\"'\"'capabilities'\"'\"'].append(observed)\n        if result.returncode:\n            record['\"'\"'native_error_tail'\"'\"'] = (result.stdout + result.stderr)[-6000:]\n            raise RuntimeError('\"'\"'Tool capability failed: '\"'\"' + capability + '\"'\"' (exit '\"'\"' + str(result.returncode) + '\"'\"')'\"'\"')\n\n    try:\n        dist = metadata.distribution(tool)\n        record['\"'\"'version'\"'\"'] = dist.version\n        files = {str(path) for path in dist.files or []}\n        selected = [name for name in modules if name.replace('\"'\"'.'\"'\"', '\"'\"'/'\"'\"') + '\"'\"'.py'\"'\"' in files\n                    or name.replace('\"'\"'.'\"'\"', '\"'\"'/'\"'\"') + '\"'\"'/__init__.py'\"'\"' in files]\n        stage = '\"'\"'keypath_imports'\"'\"'\n        for name in selected:\n            importlib.import_module(name)\n        record['\"'\"'capabilities'\"'\"'].append({'\"'\"'capability'\"'\"': stage, '\"'\"'modules'\"'\"': selected,\n                                      '\"'\"'status'\"'\"': '\"'\"'passed'\"'\"' if selected else '\"'\"'unverified'\"'\"'})\n        with tempfile.TemporaryDirectory(prefix='\"'\"'rea-tool-probe-'\"'\"', dir='\"'\"'/tmp'\"'\"') as folder:\n            root = Path(folder)\n            if installer_python:\n                invoke([installer_python, '\"'\"'-m'\"'\"', '\"'\"'pip'\"'\"', '\"'\"'--python'\"'\"', sys.executable, '\"'\"'check'\"'\"'], root,\n                       capability='\"'\"'declared_dependency_consistency'\"'\"')\n            # Plugin discovery belongs to the host CLI. Observe modules actually\n            # loaded by that process, rather than calling entry points ourselves.\n            launcher = root / '\"'\"'observe_tool.py'\"'\"'\n            receipt = root / '\"'\"'loaded-plugins.json'\"'\"'\n            launcher.write_text('\"'\"'import json, runpy, sys\\n'\"'\"'\n                '\"'\"'tool, receipt, plugins = sys.argv[1:4]\\n'\"'\"'\n                '\"'\"'sys.argv = [tool] + sys.argv[4:]\\n'\"'\"'\n                '\"'\"'try:\\n    runpy.run_module(tool, run_name=\"__main__\", alter_sys=True)\\n'\"'\"'\n                '\"'\"'finally:\\n'\"'\"'\n                '\"'\"'    loaded = [p for p in json.loads(plugins) if p[\"value\"].split(\":\", 1)[0] in sys.modules]\\n'\"'\"'\n                '\"'\"'    with open(receipt, \"w\") as f: json.dump(loaded, f)\\n'\"'\"')\n            environment = dict(os.environ)\n            # The synthetic operation must not be redirected into a checkout\n            # by user-level native configuration selectors. Actual repository\n            # execution still receives its original configuration/environment.\n            removed = [key for key in environment if key.startswith(('\"'\"'TOX_'\"'\"', '\"'\"'NOX_'\"'\"')) or key == '\"'\"'TOXENV'\"'\"']\n            for key in removed:\n                environment.pop(key)\n            record['\"'\"'probe_only_removed_selectors'\"'\"'] = sorted(removed)\n            environment.update(PIP_NO_INDEX='\"'\"'1'\"'\"', PIP_DISABLE_PIP_VERSION_CHECK='\"'\"'1'\"'\"',\n                               VIRTUALENV_DOWNLOAD='\"'\"'0'\"'\"', VIRTUALENV_OVERRIDE_APP_DATA=str(root / '\"'\"'virtualenv-cache'\"'\"'))\n            environment['\"'\"'PATH'\"'\"'] = str(Path(sys.executable).parent) + os.pathsep + environment.get('\"'\"'PATH'\"'\"', '\"'\"''\"'\"')\n            argv = [sys.executable, str(launcher), tool, str(receipt), json.dumps(plugins)]\n            native_report = root / '\"'\"'native-report.json'\"'\"'\n            if tool == '\"'\"'tox'\"'\"':\n                config = root / '\"'\"'tox.ini'\"'\"'\n                config.write_text('\"'\"'[tox]\\nenvlist = rea-probe\\nskipsdist = true\\n'\"'\"'\n                    '\"'\"'[testenv]\\nbasepython = '\"'\"' + sys.executable + '\"'\"'\\n'\"'\"'\n                    '\"'\"'skip_install = true\\npackage = skip\\n'\"'\"')\n                invoke([*argv, '\"'\"'-c'\"'\"', str(config), '\"'\"'-e'\"'\"', '\"'\"'rea-probe'\"'\"', '\"'\"'--notest'\"'\"',\n                        '\"'\"'--result-json'\"'\"', str(native_report)], root, environment=environment,\n                       capability='\"'\"'environment_setup_and_dependency_report'\"'\"', plugin_receipt=receipt)\n                stage = '\"'\"'native_report_validation'\"'\"'\n                report = json.loads(native_report.read_text())\n                native = report['\"'\"'testenvs'\"'\"']['\"'\"'rea-probe'\"'\"']\n                # Older tox reports commands rather than an aggregate result.\n                result = native.get('\"'\"'result'\"'\"')\n                if (not native.get('\"'\"'python'\"'\"') or '\"'\"'installed_packages'\"'\"' not in native\n                        or result is not None and (result.get('\"'\"'success'\"'\"') is not True or result.get('\"'\"'skipped'\"'\"'))):\n                    raise RuntimeError('\"'\"'Native tool report does not prove completed environment preparation'\"'\"')\n            elif tool == '\"'\"'nox'\"'\"':\n                config = root / '\"'\"'noxfile.py'\"'\"'\n                config.write_text('\"'\"'import nox, sys\\n@nox.session(python=False)\\n'\"'\"'\n                    '\"'\"'def compatibility(session):\\n'\"'\"'\n                    '\"'\"'    session.run(sys.executable, \"-c\", \"print(42)\", external=True)\\n'\"'\"')\n                invoke([*argv, '\"'\"'-f'\"'\"', str(config), '\"'\"'-s'\"'\"', '\"'\"'compatibility'\"'\"', '\"'\"'--report'\"'\"', str(native_report)], root,\n                       environment=environment, capability='\"'\"'native_session_dispatch'\"'\"', plugin_receipt=receipt)\n                stage = '\"'\"'native_report_validation'\"'\"'\n                sessions = json.loads(native_report.read_text()).get('\"'\"'sessions'\"'\"', [])\n                if not sessions or any(session.get('\"'\"'result'\"'\"') != '\"'\"'success'\"'\"' for session in sessions):\n                    raise RuntimeError('\"'\"'Native tool report does not prove completed session dispatch'\"'\"')\n            else:\n                invoke([*argv, '\"'\"'--version'\"'\"'], root, environment=environment,\n                       capability='\"'\"'cli_startup'\"'\"', plugin_receipt=receipt)\n        record['\"'\"'status'\"'\"'] = '\"'\"'passed'\"'\"' if selected else '\"'\"'unverified'\"'\"'\n    except Exception as exc:\n        record.update(status='\"'\"'unverified'\"'\"' if isinstance(exc, subprocess.TimeoutExpired) else '\"'\"'failed'\"'\"',\n                      failed_capability=stage, error_type=type(exc).__name__, error=str(exc))\n        traceback.print_exc()\n        print(json.dumps(record), flush=True)\n        raise SystemExit(1)\n    print(json.dumps(record), flush=True)\n\nruntime_tool_probe('\"'\"'poetry'\"'\"', ['\"'\"'poetry.utils.authenticator'\"'\"', '\"'\"'poetry.repositories.http_repository'\"'\"'], installer_python=\"/opt/tools/pip/bin/python\")'",
+        "cwd": ".",
+        "env": {
+          "PYTHONHOME": "",
+          "PYTHONNOUSERSITE": "1",
+          "PYTHONPATH": ""
+        },
+        "requires": [
+          "tool-install-boundary:poetry:bootstrap-poetry"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "poetry install --with dev",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "POETRY_INSTALLER_MAX_WORKERS": "4",
+          "POETRY_NO_INTERACTION": "1",
+          "POETRY_REQUESTS_MAX_RETRIES": "5",
+          "POETRY_VIRTUALENVS_CREATE": "false",
+          "VIRTUAL_ENV": "/opt/venv"
+        },
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.10']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nif version != '3.10.11': raise RuntimeError(('Python patch version changed', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels poetry-core",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "make test",
+      "per_test_timeout": 300,
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true"
+      },
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/test.yml: make test"
+    ]
+  },
+  "feedback": {
+    "stage": "provisioning",
+    "mode": "checkpointed_exploration",
+    "failed_step": "controller-artifact-tools",
+    "failed_step_index": 2,
+    "completed_steps": 2,
+    "reused_steps": 0,
+    "returncode": 100,
+    "command_returncode": 100,
+    "integrity": {
+      "kind": "integrity",
+      "ok": true,
+      "checked": 196,
+      "changed": [],
+      "schema_version": 3,
+      "git_metadata_protected": true,
+      "symlink_policy": "preserve-no-follow-v1",
+      "added": [],
+      "ci_generated_files": {
+        "status": "recorded",
+        "step": 2,
+        "added": [],
+        "updated_locks": [],
+        "source": null
+      },
+      "probe_provenance": {
+        "runtime_id": "9dd4013afcef4aabac93d3d6c1540fcf",
+        "version": "0.21.312",
+        "source": "execution/runtime_probe.py",
+        "sha256": "41d56b15a12d1370a54a2f17384271ff1cdaa11905f4d03c3942fed125829c4a",
+        "bytes": 1004872,
+        "origin": "package_import_snapshot"
+      }
+    },
+    "discarded_preparation": null,
+    "timed_out": false,
+    "cancelled": false,
+    "log_tail": "Get:1 https://deb.debian.org/debian bullseye InRelease [75.1 kB]\nGet:2 https://deb.debian.org/debian-security bullseye-security InRelease [27.1 kB]\nGet:3 https://deb.debian.org/debian bullseye-updates InRelease [44.0 kB]\nGet:4 https://deb.debian.org/debian bullseye/main amd64 Packages [8066 kB]\nGet:5 https://deb.debian.org/debian-security bullseye-security/main amd64 Packages [475 kB]\nGet:6 https://deb.debian.org/debian bullseye-updates/main amd64 Packages [18.8 kB]\nFetched 8706 kB in 4s (2264 kB/s)\nReading package lists...\nReading package lists...\nBuilding dependency tree...\nReading state information...\n0 upgraded, 0 newly installed, 0 to remove and 46 not upgraded.\nReading package lists...\nBuilding dependency tree...\nReading state information...\nThe following additional packages will be installed:\n  git-man libbrotli1 libcurl3-gnutls liberror-perl libgdbm-compat4\n  libldap-2.4-2 libnghttp2-14 libperl5.32 libpsl5 librtmp1 libsasl2-2\n  libsasl2-modules-db libssh2-1 perl perl-base perl-modules-5.32\nSuggested packages:\n  gettext-base git-daemon-run | git-daemon-sysvinit git-doc git-el git-email\n  git-gui gitk gitweb git-cvs git-mediawiki git-svn sensible-utils perl-doc\n  libterm-readline-gnu-perl | libterm-readline-perl-perl make\n  libtap-harness-archive-perl\nRecommended packages:\n  patch less ssh-client libldap-common publicsuffix libsasl2-modules\nThe following NEW packages will be installed:\n  git git-man libbrotli1 libcurl3-gnutls liberror-perl libgdbm-compat4\n  libldap-2.4-2 libnghttp2-14 libperl5.32 libpsl5 librtmp1 libsasl2-2\n  libsasl2-modules-db libssh2-1 perl perl-modules-5.32\nThe following packages will be upgraded:\n  perl-base\n1 upgraded, 16 newly installed, 0 to remove and 45 not upgraded.\nInst perl-base [5.32.1-4+deb11u2] (5.32.1-4+deb11u5 Debian-Security:11/oldoldstable-security [amd64])\nConf perl-base (5.32.1-4+deb11u5 Debian-Security:11/oldoldstable-security [amd64])\nInst perl-modules-5.32 (5.32.1-4+deb11u5 Debian-Security:11/oldoldstable-security [all])\nInst libgdbm-compat4 (1.19-2 Debian:11.11/oldoldstable [amd64])\nInst libperl5.32 (5.32.1-4+deb11u5 Debian-Security:11/oldoldstable-security [amd64])\nInst perl (5.32.1-4+deb11u5 Debian-Security:11/oldoldstable-security [amd64])\nInst libbrotli1 (1.0.9-2+b2 Debian:11.11/oldoldstable [amd64])\nInst libsasl2-modules-db (2.1.27+dfsg-2.1+deb11u1 Debian:11.11/oldoldstable, Debian-Security:11/oldoldstable-security [amd64])\nInst libsasl2-2 (2.1.27+dfsg-2.1+deb11u1 Debian:11.11/oldoldstable, Debian-Security:11/oldoldstable-security [amd64])\nInst libldap-2.4-2 (2.4.57+dfsg-3+deb11u1 Debian:11.11/oldoldstable, Debian-Security:11/oldoldstable-security [amd64])\nInst libnghttp2-14 (1.43.0-1+deb11u3 Debian-Security:11/oldoldstable-security [amd64])\nInst libpsl5 (0.21.0-1.2 Debian:11.11/oldoldstable [amd64])\nInst librtmp1 (2.4+20151223.gitfa8646d.1-2+b2 Debian:11.11/oldoldstable [amd64])\nInst libssh2-1 (1.9.0-2+deb11u1 Debian:11.11/oldoldstable [amd64])\nInst libcurl3-gnutls (7.74.0-1.3+deb11u16 Debian-Security:11/oldoldstable-security [amd64])\nInst liberror-perl (0.17029-1 Debian:11.11/oldoldstable [all])\nInst git-man (1:2.30.2-1+deb11u5 Debian-Security:11/oldoldstable-security [all])\nInst git (1:2.30.2-1+deb11u5 Debian-Security:11/oldoldstable-security [amd64])\nConf perl-modules-5.32 (5.32.1-4+deb11u5 Debian-Security:11/oldoldstable-security [all])\nConf libgdbm-compat4 (1.19-2 Debian:11.11/oldoldstable [amd64])\nConf libperl5.32 (5.32.1-4+deb11u5 Debian-Security:11/oldoldstable-security [amd64])\nConf perl (5.32.1-4+deb11u5 Debian-Security:11/oldoldstable-security [amd64])\nConf libbrotli1 (1.0.9-2+b2 Debian:11.11/oldoldstable [amd64])\nConf libsasl2-modules-db (2.1.27+dfsg-2.1+deb11u1 Debian:11.11/oldoldstable, Debian-Security:11/oldoldstable-security [amd64])\nConf libsasl2-2 (2.1.27+dfsg-2.1+deb11u1 Debian:11.11/oldoldstable, Debian-Security:11/oldoldstable-security [amd64])\nConf libldap-2.4-2 (2.4.57+dfsg-3+deb11u1 Debian:11.11/oldoldstable, Debian-Security:11/oldoldstable-security [amd64])\nConf libnghttp2-14 (1.43.0-1+deb11u3 Debian-Security:11/oldoldstable-security [amd64])\nConf libpsl5 (0.21.0-1.2 Debian:11.11/oldoldstable [amd64])\nConf librtmp1 (2.4+20151223.gitfa8646d.1-2+b2 Debian:11.11/oldoldstable [amd64])\nConf libssh2-1 (1.9.0-2+deb11u1 Debian:11.11/oldoldstable [amd64])\nConf libcurl3-gnutls (7.74.0-1.3+deb11u16 Debian-Security:11/oldoldstable-security [amd64])\nConf liberror-perl (0.17029-1 Debian:11.11/oldoldstable [all])\nConf git-man (1:2.30.2-1+deb11u5 Debian-Security:11/oldoldstable-security [all])\nConf git (1:2.30.2-1+deb11u5 Debian-Security:11/oldoldstable-security [amd64])\nReading package lists...\nBuilding dependency tree...\nReading state information...\nThe following additional packages will be installed:\n  git-man libbrotli1 libcurl3-gnutls liberror-perl libgdbm-compat4\n  libldap-2.4-2 libnghttp2-14 libperl5.32 libpsl5 librtmp1 libsasl2-2\n  libsasl2-modules-db libssh2-1 perl perl-base perl-modules-5.32\nSuggested packages:\n  gettext-base git-daemon-run | git-daemon-sysvinit git-doc git-el git-email\n  git-gui gitk gitweb git-cvs git-mediawiki git-svn sensible-utils perl-doc\n  libterm-readline-gnu-perl | libterm-readline-perl-perl make\n  libtap-harness-archive-perl\nRecommended packages:\n  patch less ssh-client libldap-common publicsuffix libsasl2-modules\nThe following NEW packages will be installed:\n  git git-man libbrotli1 libcurl3-gnutls liberror-perl libgdbm-compat4\n  libldap-2.4-2 libnghttp2-14 libperl5.32 libpsl5 librtmp1 libsasl2-2\n  libsasl2-modules-db libssh2-1 perl perl-modules-5.32\nThe following packages will be upgraded:\n  perl-base\n1 upgraded, 16 newly installed, 0 to remove and 45 not upgraded.\nNeed to get 17.7 MB of archives.\nAfter this operation, 88.5 MB of additional disk space will be used.\nErr:1 https://deb.debian.org/debian-security bullseye-security/main amd64 perl-base amd64 5.32.1-4+deb11u5\n  404  Not Found [IP: 199.232.162.132 443]\nErr:2 https://deb.debian.org/debian-security bullseye-security/main amd64 perl-modules-5.32 all 5.32.1-4+deb11u5\n  404  Not Found [IP: 199.232.162.132 443]\nGet:3 https://deb.debian.org/debian bullseye/main amd64 libgdbm-compat4 amd64 1.19-2 [44.7 kB]\nErr:4 https://deb.debian.org/debian-security bullseye-security/main amd64 libperl5.32 amd64 5.32.1-4+deb11u5\n  404  Not Found [IP: 199.232.162.132 443]\nErr:5 https://deb.debian.org/debian-security bullseye-security/main amd64 perl amd64 5.32.1-4+deb11u5\n  404  Not Found [IP: 199.232.162.132 443]\nGet:6 https://deb.debian.org/debian bullseye/main amd64 libbrotli1 amd64 1.0.9-2+b2 [279 kB]\nGet:7 https://deb.debian.org/debian bullseye/main amd64 libsasl2-modules-db amd64 2.1.27+dfsg-2.1+deb11u1 [69.1 kB]\nGet:8 https://deb.debian.org/debian bullseye/main amd64 libsasl2-2 amd64 2.1.27+dfsg-2.1+deb11u1 [106 kB]\nGet:9 https://deb.debian.org/debian bullseye/main amd64 libldap-2.4-2 amd64 2.4.57+dfsg-3+deb11u1 [232 kB]\nErr:10 https://deb.debian.org/debian-security bullseye-security/main amd64 libnghttp2-14 amd64 1.43.0-1+deb11u3\n  404  Not Found [IP: 199.232.162.132 443]\nGet:11 https://deb.debian.org/debian bullseye/main amd64 libpsl5 amd64 0.21.0-1.2 [57.3 kB]\nGet:12 https://deb.debian.org/debian bullseye/main amd64 librtmp1 amd64 2.4+20151223.gitfa8646d.1-2+b2 [60.8 kB]\nGet:13 https://deb.debian.org/debian bullseye/main amd64 libssh2-1 amd64 1.9.0-2+deb11u1 [156 kB]\nErr:14 https://deb.debian.org/debian-security bullseye-security/main amd64 libcurl3-gnutls amd64 7.74.0-1.3+deb11u16\n  404  Not Found [IP: 199.232.162.132 443]\nGet:15 https://deb.debian.org/debian bullseye/main amd64 liberror-perl all 0.17029-1 [31.0 kB]\nErr:16 https://deb.debian.org/debian-security bullseye-security/main amd64 git-man all 1:2.30.2-1+deb11u5\n  404  Not Found [IP: 199.232.162.132 443]\nErr:17 https://deb.debian.org/debian-security bullseye-security/main amd64 git amd64 1:2.30.2-1+deb11u5\n  404  Not Found [IP: 199.232.162.132 443]\nFetched 1035 kB in 4s (288 kB/s)\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl-base_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl-modules-5.32_5.32.1-4%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/libperl5.32_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/n/nghttp2/libnghttp2-14_1.43.0-1%2bdeb11u3_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/c/curl/libcurl3-gnutls_7.74.0-1.3%2bdeb11u16_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git-man_2.30.2-1%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git_2.30.2-1%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?\nHit:1 https://deb.debian.org/debian bullseye InRelease\nHit:2 https://deb.debian.org/debian-security bullseye-security InRelease\nHit:3 https://deb.debian.org/debian bullseye-updates InRelease\nReading package lists...\nReading package lists...\nBuilding dependency tree...\nReading state information...\nThe following additional packages will be installed:\n  git-man libbrotli1 libcurl3-gnutls liberror-perl libgdbm-compat4\n  libldap-2.4-2 libnghttp2-14 libperl5.32 libpsl5 librtmp1 libsasl2-2\n  libsasl2-modules-db libssh2-1 perl perl-base perl-modules-5.32\nSuggested packages:\n  gettext-base git-daemon-run | git-daemon-sysvinit git-doc git-el git-email\n  git-gui gitk gitweb git-cvs git-mediawiki git-svn sensible-utils perl-doc\n  libterm-readline-gnu-perl | libterm-readline-perl-perl make\n  libtap-harness-archive-perl\nRecommended packages:\n  patch less ssh-client libldap-common publicsuffix libsasl2-modules\nThe following NEW packages will be installed:\n  git git-man libbrotli1 libcurl3-gnutls liberror-perl libgdbm-compat4\n  libldap-2.4-2 libnghttp2-14 libperl5.32 libpsl5 librtmp1 libsasl2-2\n  libsasl2-modules-db libssh2-1 perl perl-modules-5.32\nThe following packages will be upgraded:\n  perl-base\n1 upgraded, 16 newly installed, 0 to remove and 45 not upgraded.\nNeed to get 16.7 MB/17.7 MB of archives.\nAfter this operation, 88.5 MB of additional disk space will be used.\nErr:1 https://deb.debian.org/debian-security bullseye-security/main amd64 perl-base amd64 5.32.1-4+deb11u5\n  404  Not Found [IP: 199.232.162.132 443]\nErr:2 https://deb.debian.org/debian-security bullseye-security/main amd64 perl-modules-5.32 all 5.32.1-4+deb11u5\n  404  Not Found [IP: 199.232.162.132 443]\nErr:3 https://deb.debian.org/debian-security bullseye-security/main amd64 libperl5.32 amd64 5.32.1-4+deb11u5\n  404  Not Found [IP: 199.232.162.132 443]\nErr:4 https://deb.debian.org/debian-security bullseye-security/main amd64 perl amd64 5.32.1-4+deb11u5\n  404  Not Found [IP: 199.232.162.132 443]\nErr:5 https://deb.debian.org/debian-security bullseye-security/main amd64 libnghttp2-14 amd64 1.43.0-1+deb11u3\n  404  Not Found [IP: 199.232.162.132 443]\nErr:6 https://deb.debian.org/debian-security bullseye-security/main amd64 libcurl3-gnutls amd64 7.74.0-1.3+deb11u16\n  404  Not Found [IP: 199.232.162.132 443]\nErr:7 https://deb.debian.org/debian-security bullseye-security/main amd64 git-man all 1:2.30.2-1+deb11u5\n  404  Not Found [IP: 199.232.162.132 443]\nErr:8 https://deb.debian.org/debian-security bullseye-security/main amd64 git amd64 1:2.30.2-1+deb11u5\n  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl-base_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl-modules-5.32_5.32.1-4%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/libperl5.32_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/n/nghttp2/libnghttp2-14_1.43.0-1%2bdeb11u3_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/c/curl/libcurl3-gnutls_7.74.0-1.3%2bdeb11u16_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git-man_2.30.2-1%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git_2.30.2-1%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?\n",
+    "failure_detail": "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git-man_2.30.2-1%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git_2.30.2-1%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
+    "build_context": {},
+    "log_path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-NVIDIA/logs/run.log",
+    "output_truncated": false,
+    "log_truncated": false,
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-61c599c08a1b42f1aefde86d406812dd",
+        "kind": "command_output",
+        "name": "builder-01-explore-step-03-controller-artifact-tools",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-NVIDIA/logs/evidence/evidence-61c599c08a1b42f1aefde86d406812dd.txt",
+        "sha256": "36d52811f3ad243c2ddf990641fca02c29714d583571adef66c69788e392dfb1",
+        "bytes": 13336,
+        "original_bytes": 13336,
+        "truncated": false,
+        "command_log_part": 1,
+        "command_log_parts": 1,
+        "source_output_truncated": false
+      }
+    ],
+    "failed_command": {
+      "id": "controller-artifact-tools",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+      "cwd": ".",
+      "env": {}
+    },
+    "bootstrap_phase": null,
+    "execution_environment": {
+      "base_image": "python:3.10.11-slim-bullseye@sha256:fd86924ba14682eb11a3c244f60a35b5dfe3267cbf26d883fb5c14813ce926f1",
+      "platform": "linux/amd64",
+      "provisioning_dns": [
+        "202.120.80.2"
+      ],
+      "provisioning_policy": {
+        "user": "0:0",
+        "exploration_no_new_privileges": true,
+        "scope": "bootstrap_installation_and_constructed_image",
+        "owner": "controller"
+      },
+      "installation_cache": {
+        "volume": null,
+        "volumes": {
+          "pip": "repo-env-agent-install-f23f8eca78e77b0b6997991877bc1314-pip",
+          "uv": "repo-env-agent-install-f23f8eca78e77b0b6997991877bc1314-uv",
+          "poetry": "repo-env-agent-install-f23f8eca78e77b0b6997991877bc1314-poetry",
+          "apt": "repo-env-agent-install-f23f8eca78e77b0b6997991877bc1314-apt"
+        },
+        "reused": true,
+        "layout": "installer_directories_v2",
+        "policy": "shared",
+        "contents": "installer_downloads_and_built_artifacts"
+      },
+      "os_release": {
+        "PRETTY_NAME": "Debian GNU/Linux 11 (bullseye)",
+        "VERSION_ID": "11",
+        "VERSION_CODENAME": "bullseye",
+        "ID": "debian"
+      },
+      "inventories": [
+        {
+          "python": "/opt/venv/bin/python",
+          "source": "main_interpreter_fallback",
+          "fallback": true,
+          "roles": [
+            "project_fallback"
+          ],
+          "ownership_status": "candidate_until_probe",
+          "available": false,
+          "probe": {
+            "returncode": 127,
+            "timed_out": false,
+            "cancelled": false,
+            "timeout_reason": null,
+            "output_truncated": false,
+            "log_truncated": false,
+            "duration_seconds": 0.035,
+            "evidence_artifact": {
+              "artifact_id": "evidence-b8c12ce5cdf34749ac1eaf66bc75c960",
+              "kind": "package_inventory_probe",
+              "name": "builder-01-explore-failed-package-inventory-1",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-NVIDIA/logs/evidence/evidence-b8c12ce5cdf34749ac1eaf66bc75c960.txt",
+              "sha256": "6e70fdcde8d7e59ef87f2e3616b6d3f61ea31fdb5078569c98a24a2ed0b9e8d5",
+              "bytes": 157,
+              "original_bytes": 157,
+              "truncated": false
+            },
+            "error": "probe_execution_failed"
+          }
+        }
+      ],
+      "dependency_syntax": [],
+      "installation_candidate_plan_sha256": "ade4eb1c52694eb7ad4ff8d19dc38a10efe9d4cfb23fc47c0b3d205aae44c765",
+      "installation_steps": [
+        {
+          "origin_candidate_plan_sha256": "ade4eb1c52694eb7ad4ff8d19dc38a10efe9d4cfb23fc47c0b3d205aae44c765",
+          "step_prefix_sha256": "a519eafc3f0c149469d75f4cbcdb23f1f9256a9a2def09c7bdff98fb4691b42e",
+          "step_index": 0,
+          "step": {
+            "id": "prepare-build-wheel-directory",
+            "command": "mkdir -p /opt/env-agent-wheels",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.109,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-926d3854dc7a48aea6bd38774fc18150",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-NVIDIA/logs/evidence/evidence-926d3854dc7a48aea6bd38774fc18150.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "ade4eb1c52694eb7ad4ff8d19dc38a10efe9d4cfb23fc47c0b3d205aae44c765",
+          "step_prefix_sha256": "e27cd66838ae666313e296c38cd873d86fb0febb46194d5aa686ceb3b18cc806",
+          "step_index": 1,
+          "step": {
+            "id": "configure-debian-https",
+            "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-02-configure-debian-https",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.196,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-f9382d94af664319b864e0d6351d6613",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-02-configure-debian-https",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-NVIDIA/logs/evidence/evidence-f9382d94af664319b864e0d6351d6613.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "ade4eb1c52694eb7ad4ff8d19dc38a10efe9d4cfb23fc47c0b3d205aae44c765",
+          "step_prefix_sha256": "7923d2de3f1e45b2817769148bb4131f72e31634531797fdff53b158b31e4b3f",
+          "step_index": 2,
+          "step": {
+            "id": "controller-artifact-tools",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-03-controller-artifact-tools",
+          "returncode": 100,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 20.534,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-61c599c08a1b42f1aefde86d406812dd",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-03-controller-artifact-tools",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-NVIDIA/logs/evidence/evidence-61c599c08a1b42f1aefde86d406812dd.txt",
+              "sha256": "36d52811f3ad243c2ddf990641fca02c29714d583571adef66c69788e392dfb1",
+              "bytes": 13336,
+              "original_bytes": 13336,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        }
+      ],
+      "preparation_checkpoint": {
+        "image": "repo-env-agent:checkpoint-edefe5fb5bce",
+        "completed_steps": 2,
+        "candidate_plan_sha256": "ade4eb1c52694eb7ad4ff8d19dc38a10efe9d4cfb23fc47c0b3d205aae44c765",
+        "scope": "successful_preparation_prefix"
+      }
+    },
+    "critic": {
+      "category": "external_endpoint",
+      "retryable": true,
+      "diagnosis": "The APT index selected a package archive unavailable at the download endpoint.",
+      "suggested_action": "Refresh signed indexes for the configured suite before repairing dpkg. If the archive still fails, inspect the mirror or proxy and use an evidenced HTTPS publisher endpoint for the same suite and architecture, retaining signature checks.",
+      "http_status": 404,
+      "evidence": "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git_2.30.2-1%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+      "source": "deterministic_critic",
+      "component": "environment",
+      "confidence": "evidence_matched",
+      "recovery_route": "repair_environment"
+    },
+    "transport_history": [],
+    "transport_evidence": {
+      "failed_packages": [
+        "perl-base",
+        "perl-modules-5.32",
+        "libperl5.32",
+        "perl",
+        "libnghttp2-14",
+        "libcurl3-gnutls",
+        "git-man",
+        "git"
+      ],
+      "interruptions": [
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl-base_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl-modules-5.32_5.32.1-4%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/libperl5.32_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/n/nghttp2/libnghttp2-14_1.43.0-1%2bdeb11u3_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/c/curl/libcurl3-gnutls_7.74.0-1.3%2bdeb11u16_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git-man_2.30.2-1%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git_2.30.2-1%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]"
+      ],
+      "incomplete_reads": [],
+      "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+      "detail": "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git-man_2.30.2-1%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git_2.30.2-1%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
+      "proxy_failure": false,
+      "apt_state_incomplete": false
+    },
+    "last_activity": {
+      "network_rx_bytes": 9917992,
+      "write_bytes": 29802496,
+      "cpu_ticks": 8,
+      "active_files": [],
+      "summary": "已采集容器活动基线"
+    },
+    "timeout_reason": null,
+    "transport_repair_requested": null,
+    "transport_retries_exhausted": false,
+    "exploration_runs": 1,
+    "repair_routing": {
+      "allowed": true,
+      "owner": "builder",
+      "reason": "diagnose_environment_with_llm"
+    },
+    "diagnostic_sources": [
+      {
+        "source_id": "evidence-61c599c08a1b42f1aefde86d406812dd",
+        "label": "failed-installation-command:part:1/1",
+        "context": {
+          "stage": "provisioning",
+          "step": {
+            "id": "controller-artifact-tools",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+            "cwd": ".",
+            "env": {}
+          },
+          "returncode": 100,
+          "timed_out": false,
+          "execution_environment": {
+            "base_image": "python:3.10.11-slim-bullseye@sha256:fd86924ba14682eb11a3c244f60a35b5dfe3267cbf26d883fb5c14813ce926f1",
+            "platform": "linux/amd64",
+            "os_release": {
+              "PRETTY_NAME": "Debian GNU/Linux 11 (bullseye)",
+              "VERSION_ID": "11",
+              "VERSION_CODENAME": "bullseye",
+              "ID": "debian"
+            },
+            "interpreters": [
+              {
+                "python": "/opt/venv/bin/python",
+                "source": "main_interpreter_fallback",
+                "fallback": true,
+                "roles": [
+                  "project_fallback"
+                ],
+                "ownership_status": "candidate_until_probe",
+                "available": false,
+                "probe": {
+                  "returncode": 127,
+                  "timed_out": false,
+                  "cancelled": false,
+                  "timeout_reason": null,
+                  "output_truncated": false,
+                  "log_truncated": false,
+                  "duration_seconds": 0.035,
+                  "evidence_artifact": {
+                    "artifact_id": "evidence-b8c12ce5cdf34749ac1eaf66bc75c960",
+                    "kind": "package_inventory_probe",
+                    "name": "builder-01-explore-failed-package-inventory-1",
+                    "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-NVIDIA/logs/evidence/evidence-b8c12ce5cdf34749ac1eaf66bc75c960.txt",
+                    "sha256": "6e70fdcde8d7e59ef87f2e3616b6d3f61ea31fdb5078569c98a24a2ed0b9e8d5",
+                    "bytes": 157,
+                    "original_bytes": 157,
+                    "truncated": false
+                  },
+                  "error": "probe_execution_failed"
+                },
+                "python_metadata": null
+              }
+            ]
+          },
+          "command_log_part": 1,
+          "command_log_parts": 1
+        },
+        "candidate_plan_sha256": "ade4eb1c52694eb7ad4ff8d19dc38a10efe9d4cfb23fc47c0b3d205aae44c765",
+        "source_complete": true
+      }
+    ],
+    "candidate_plan_sha256": "ade4eb1c52694eb7ad4ff8d19dc38a10efe9d4cfb23fc47c0b3d205aae44c765"
+  },
+  "execution_index": 1
+}

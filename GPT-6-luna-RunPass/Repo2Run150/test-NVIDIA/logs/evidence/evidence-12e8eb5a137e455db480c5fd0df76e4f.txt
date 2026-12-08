@@ -1,0 +1,114 @@
+unit_test_model_output_attention = LlamaForCausalLM(
+  (model): LlamaModel(
+    (embed_tokens): Embedding(32000, 12)
+    (layers): ModuleList(
+      (0-1...-06)
+    (rotary_emb): LlamaRotaryEmbedding()
+  )
+  (lm_head): Linear(in_features=12, out_features=32000, bias=False)
+)
+
+    def test_presses_run_observed_attention(unit_test_model_output_attention):  # noqa: F811
+        for cls in [ObservedAttentionPress]:
+            for compresion_ratio in [0.2, 0.4, 0.6, 0.8]:
+                press = cls(compression_ratio=compresion_ratio)
+                with press(unit_test_model_output_attention):
+                    input_ids = unit_test_model_output_attention.dummy_inputs["input_ids"]
+>                   unit_test_model_output_attention(input_ids, past_key_values=DynamicCache()).past_key_values
+
+tests/presses/test_presses.py:55: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py:1783: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py:1794: in _call_impl
+    return forward_call(*args, **kwargs)
+/opt/venv/lib/python3.10/site-packages/transformers/utils/generic.py:918: in wrapper
+    output = func(self, *args, **kwargs)
+/opt/venv/lib/python3.10/site-packages/transformers/models/llama/modeling_llama.py:459: in forward
+    outputs: BaseModelOutputWithPast = self.model(
+/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py:1783: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py:1794: in _call_impl
+    return forward_call(*args, **kwargs)
+/opt/venv/lib/python3.10/site-packages/transformers/utils/generic.py:1072: in wrapper
+    outputs = func(self, *args, **kwargs)
+/opt/venv/lib/python3.10/site-packages/transformers/models/llama/modeling_llama.py:395: in forward
+    hidden_states = decoder_layer(
+/opt/venv/lib/python3.10/site-packages/transformers/modeling_layers.py:94: in __call__
+    return super().__call__(*args, **kwargs)
+/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py:1783: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py:1794: in _call_impl
+    return forward_call(*args, **kwargs)
+/opt/venv/lib/python3.10/site-packages/transformers/utils/deprecation.py:172: in wrapped_func
+    return func(*args, **kwargs)
+/opt/venv/lib/python3.10/site-packages/transformers/models/llama/modeling_llama.py:294: in forward
+    hidden_states, _ = self.self_attn(
+/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py:1783: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py:1889: in _call_impl
+    return inner()
+/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py:1848: in inner
+    hook_result = hook(self, args, kwargs, result)
+kvpress/presses/observed_attention_press.py:53: in forward_hook
+    output = super().forward_hook(module, input, kwargs, output)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = ObservedAttentionPress(compression_ratio=0.2, output_attentions=False)
+module = LlamaAttention(
+  (q_proj): Linear(in_features=12, out_features=12, bias=False)
+  (k_proj): Linear(in_features=12, out...: Linear(in_features=12, out_features=12, bias=False)
+  (o_proj): Linear(in_features=12, out_features=12, bias=False)
+)
+input = ()
+kwargs = {'attention_mask': tensor([[[[ 0.0000e+00, -3.4028e+38, -3.4028e+38, -3.4028e+38, -3.4028e+38],
+          [ 0.0000e+00...5583, -0.4104,  1.5421]]],
+       grad_fn=<MulBackward0>), 'past_key_values': DynamicCache(layers=[DynamicLayer]), ...}
+output = (tensor([[[-2.1213e-03, -4.1938e-03, -1.1429e-03,  2.9451e-03,  3.7274e-03,
+           7.5053e-03, -3.0906e-03, -7.878...05, 0.2524, 0.2492, 0.0000],
+          [0.1980, 0.1990, 0.2013, 0.2003, 0.2014]]]],
+       grad_fn=<SoftmaxBackward0>))
+
+    def forward_hook(self, module: nn.Module, input: list[torch.Tensor], kwargs: dict, output: list):
+        """
+        Default forward hook called after the forward pass of an attention layer.
+        The hook calls the compress method to compress the KV cache while ensuring:
+            - compression is only applied only during the pre-filling phase
+            - KV cache quantization is handled correctly
+    
+        Parameters
+        ----------
+        module :
+            Transformer attention layer.
+        input :
+            Input to the hook. This is the input to the forward pass of the layer.
+        kwargs :
+            Keyword arguments, as given to the forward pass of the layer.
+        output :
+            Output of the hook. This is the original output of the forward pass of the layer.
+    
+        Returns
+        -------
+            Modified output of the forward pass of the layer.
+    
+        """
+        # See e.g. LlamaDecoderLayer.forward for the output structure
+        if len(output) == 3:
+            _, attentions, cache = output
+        else:
+            attentions, cache = None, output[-1]
+    
+        hidden_states = kwargs["hidden_states"]
+        q_len = hidden_states.shape[1]
+    
+        # Don't compress after pre-filling
+>       if cache.seen_tokens > q_len:
+E       AttributeError: 'Tensor' object has no attribute 'seen_tokens'
+
+kvpress/presses/base_press.py:99: AttributeError
+
+--- Captured log call ---
+WARNING  kvpress.presses.observed_attention_press:observed_attention_press.py:29 Model will not return attentions in its output to save memory. Please use DefaultPruner if attentions are needed in the output.
+
+--- Observed exception object graph ---
+{"schema_version": 1, "source": "observed_exception_object", "python": "/opt/venv/bin/python", "root": "0", "nodes": [{"id": "0", "type": "builtins.AttributeError", "message": "'Tensor' object has no attribute 'seen_tokens'", "children": [], "traceback_tail_observed": true, "frames": [{"file": "/opt/venv/lib/python3.10/site-packages/pluggy/_execution.py", "line": 167, "function": "_multicall"}, {"file": "/opt/venv/lib/python3.10/site-packages/pluggy/_execution.py", "line": 64, "function": "run_old_style_hookwrapper"}, {"file": "/opt/venv/lib/python3.10/site-packages/pluggy/_result.py", "line": 103, "function": "get_result"}, {"file": "/opt/venv/lib/python3.10/site-packages/pluggy/_execution.py", "line": 49, "function": "run_old_style_hookwrapper"}, {"file": "/opt/venv/lib/python3.10/site-packages/pluggy/_execution.py", "line": 147, "function": "_multicall"}, {"file": "/opt/venv/lib/python3.10/site-packages/_pytest/runner.py", "line": 177, "function": "pytest_runtest_call"}, {"file": "/opt/venv/lib/python3.10/site-packages/_pytest/runner.py", "line": 169, "function": "pytest_runtest_call"}, {"file": "/opt/venv/lib/python3.10/site-packages/_pytest/python.py", "line": 1792, "function": "runtest"}, {"file": "/opt/venv/lib/python3.10/site-packages/pluggy/_caller.py", "line": 197, "function": "__call__"}, {"file": "/opt/venv/lib/python3.10/site-packages/pluggy/_manager.py", "line": 183, "function": "_hookexec"}, {"file": "/opt/venv/lib/python3.10/site-packages/pluggy/_execution.py", "line": 195, "function": "_multicall"}, {"file": "/opt/venv/lib/python3.10/site-packages/pluggy/_execution.py", "line": 147, "function": "_multicall"}, {"file": "/opt/venv/lib/python3.10/site-packages/_pytest/python.py", "line": 194, "function": "pytest_pyfunc_call"}, {"file": "/workspace/tests/presses/test_presses.py", "line": 55, "function": "test_presses_run_observed_attention"}, {"file": "/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py", "line": 1783, "function": "_wrapped_call_impl"}, {"file": "/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py", "line": 1794, "function": "_call_impl"}, {"file": "/opt/venv/lib/python3.10/site-packages/transformers/utils/generic.py", "line": 918, "function": "wrapper"}, {"file": "/opt/venv/lib/python3.10/site-packages/transformers/models/llama/modeling_llama.py", "line": 459, "function": "forward"}, {"file": "/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py", "line": 1783, "function": "_wrapped_call_impl"}, {"file": "/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py", "line": 1794, "function": "_call_impl"}, {"file": "/opt/venv/lib/python3.10/site-packages/transformers/utils/generic.py", "line": 1072, "function": "wrapper"}, {"file": "/opt/venv/lib/python3.10/site-packages/transformers/models/llama/modeling_llama.py", "line": 395, "function": "forward"}, {"file": "/opt/venv/lib/python3.10/site-packages/transformers/modeling_layers.py", "line": 94, "function": "__call__"}, {"file": "/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py", "line": 1783, "function": "_wrapped_call_impl"}, {"file": "/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py", "line": 1794, "function": "_call_impl"}, {"file": "/opt/venv/lib/python3.10/site-packages/transformers/utils/deprecation.py", "line": 172, "function": "wrapped_func"}, {"file": "/opt/venv/lib/python3.10/site-packages/transformers/models/llama/modeling_llama.py", "line": 294, "function": "forward"}, {"file": "/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py", "line": 1783, "function": "_wrapped_call_impl"}, {"file": "/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py", "line": 1889, "function": "_call_impl"}, {"file": "/opt/venv/lib/python3.10/site-packages/torch/nn/modules/module.py", "line": 1848, "function": "inner"}, {"file": "/workspace/kvpress/presses/observed_attention_press.py", "line": 53, "function": "forward_hook"}, {"file": "/workspace/kvpress/presses/base_press.py", "line": 99, "function": "forward_hook"}], "notes": [], "suppress_context": false}], "complete": false, "completeness_scope": "structured_exception_summary", "limitations": ["exception_frames_truncated"], "limits": {"nodes": 64, "depth": 16, "frames_per_node": 32, "text_characters": 65536, "argument_context_characters": 8192}, "reproduction": {"source": "stored_failure_frame_values", "records": [], "complete": true, "instruction": "Observed settings/seeds, not a guaranteed reproducer. Notes may contain a failing example or reproduce_failure blob. External state and timing can still vary. Absent values are unknown; no settings, random state or example database were changed."}}
