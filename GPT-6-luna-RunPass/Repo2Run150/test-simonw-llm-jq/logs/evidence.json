@@ -1,0 +1,2295 @@
+{
+  "schema_version": 1,
+  "files": {
+    "pyproject.toml": "[project]\nname = \"llm-jq\"\nversion = \"0.1.1\"\ndescription = \"Write and execute jq programs with the help of LLM\"\nreadme = \"README.md\"\nauthors = [{name = \"Simon Willison\"}]\nlicense = {text = \"Apache-2.0\"}\nclassifiers = [\n    \"License :: OSI Approved :: Apache Software License\"\n]\nrequires-python = \">=3.9\"\ndependencies = [\n    \"llm\"\n]\n\n[build-system]\nrequires = [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project.urls]\nHomepage = \"https://github.com/simonw/llm-jq\"\nChangelog = \"https://github.com/simonw/llm-jq/releases\"\nIssues = \"https://github.com/simonw/llm-jq/issues\"\nCI = \"https://github.com/simonw/llm-jq/actions\"\n\n[project.entry-points.llm]\njq = \"llm_jq\"\n\n[project.optional-dependencies]\ntest = [\"pytest\"]\n",
+    ".github/workflows/publish.yml": "name: Publish Python Package\n\non:\n  release:\n    types: [created]\n\npermissions:\n  contents: read\n\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version: [\"3.9\", \"3.10\", \"3.11\", \"3.12\", \"3.13\"]\n    steps:\n    - uses: actions/checkout@v4\n    - name: Set up Python ${{ matrix.python-version }}\n      uses: actions/setup-python@v5\n      with:\n        python-version: ${{ matrix.python-version }}\n        cache: pip\n        cache-dependency-path: pyproject.toml\n    - name: Install dependencies\n      run: |\n        pip install -e '.[test]'\n    - name: Run tests\n      run: |\n        python -m pytest\n  deploy:\n    runs-on: ubuntu-latest\n    needs: [test]\n    environment: release\n    permissions:\n      id-token: write\n    steps:\n    - uses: actions/checkout@v4\n    - name: Set up Python\n      uses: actions/setup-python@v5\n      with:\n        python-version: \"3.13\"\n        cache: pip\n        cache-dependency-path: pyproject.toml\n    - name: Install dependencies\n      run: |\n        pip install setuptools wheel build\n    - name: Build\n      run: |\n        python -m build\n    - name: Publish\n      uses: pypa/gh-action-pypi-publish@release/v1\n",
+    ".github/workflows/test.yml": "name: Test\n\non: [push, pull_request]\n\npermissions:\n  contents: read\n\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version: [\"3.9\", \"3.10\", \"3.11\", \"3.12\", \"3.13\"]\n    steps:\n    - uses: actions/checkout@v4\n    - name: Set up Python ${{ matrix.python-version }}\n      uses: actions/setup-python@v5\n      with:\n        python-version: ${{ matrix.python-version }}\n        cache: pip\n        cache-dependency-path: pyproject.toml\n    - name: Install dependencies\n      run: |\n        pip install -e '.[test]'\n    - name: Run tests\n      run: |\n        python -m pytest\n",
+    "README.md": "# llm-jq\n\n[![PyPI](https://img.shields.io/pypi/v/llm-jq.svg)](https://pypi.org/project/llm-jq/)\n[![Changelog](https://img.shields.io/github/v/release/simonw/llm-jq?include_prereleases&label=changelog)](https://github.com/simonw/llm-jq/releases)\n[![Tests](https://github.com/simonw/llm-jq/actions/workflows/test.yml/badge.svg)](https://github.com/simonw/llm-jq/actions/workflows/test.yml)\n[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](https://github.com/simonw/llm-jq/blob/main/LICENSE)\n\nWrite and execute jq programs with the help of LLM\n\nSee [Run a prompt to generate and execute jq programs using llm-jq](https://simonwillison.net/2024/Oct/27/llm-jq/) for background on this project.\n\n## Installation\n\nInstall this plugin in the same environment as [LLM](https://llm.datasette.io/).\n```bash\nllm install llm-jq\n```\n## Usage\n\nPipe JSON directly into `llm jq` and describe the result you would like:\n\n```bash\ncurl -s https://api.github.com/repos/simonw/datasette/issues | \\\n  llm jq 'count by user.login, top 3'\n```\nOutput:\n```json\n[\n  {\n    \"login\": \"simonw\",\n    \"count\": 11\n  },\n  {\n    \"login\": \"king7532\",\n    \"count\": 5\n  },\n  {\n    \"login\": \"dependabot[bot]\",\n    \"count\": 2\n  }\n]\n```\n```\ngroup_by(.user.login) | map({login: .[0].user.login, count: length}) | sort_by(-.count) | .[0:3]\n```\nThe JSON is printed to standard output, the jq program is printed to standard error.\n\nOptions:\n\n- `-s/--silent`: Do not print the jq program to standard error\n- `-o/--output`: Output just the jq program, do not run it\n- `-v/--verbose`: Show the prompt sent to the model and the response\n- `-m/--model X`: Use a model other than the configured LLM default model\n- `-l/--length X`: Use a length of the input other than 1024 as the example\n\nBy default, the first 1024 bytes of JSON will be sent to the model as an example along with your description. You can use `-l` to send more or less example data.\n\n## Development\n\nTo set up this plugin locally, first checkout the code. Then create a new virtual environment:\n```bash\ncd llm-jq\npython -m venv venv\nsource venv/bin/activate\n```\nNow install the dependencies and test dependencies:\n```bash\nllm install -e '.[test]'\n```\nTo run the tests:\n```bash\npython -m pytest\n```\n",
+    "tests/test_jq.py": "from click.testing import CliRunner\n\n\ndef test_plugin():\n    import llm\n    from llm.plugins import pm\n\n    class MockModel(llm.Model):\n        model_id = \"demo\"\n\n        def __init__(self, response_text=\"\"):\n            self.response_text = response_text\n            self.last_prompt = None\n\n        def execute(self, prompt, stream, response, conversation):\n            self.last_prompt = prompt\n            return [self.response_text]\n\n    mock_model = MockModel()\n\n    class TestPlugin:\n        __name__ = \"TestPlugin\"\n\n        @llm.hookimpl\n        def register_models(self, register):\n            register(mock_model)\n\n    pm.register(TestPlugin(), name=\"undo\")\n    try:\n        from llm.cli import cli\n\n        runner = CliRunner(mix_stderr=False)\n        mock_model.response_text = \".people[0].name\"\n        result = runner.invoke(\n            cli,\n            [\"jq\", \"do something\", \"-m\", \"demo\"],\n            input='{\"people\": [{\"name\": \"Alice\"}]}',\n        )\n        assert result.exit_code == 0\n        assert result.output == '\"Alice\"\\n'\n        assert result.stderr == \".people[0].name\\n\"\n    finally:\n        pm.unregister(name=\"undo\")\n\n    # Check prompt and response\n    assert mock_model.last_prompt.prompt == (\n        \"do something\\n\\n\"\n        + \"Example JSON snippet:\\n\"\n        + '{\"people\": [{\"name\": \"Alice\"}]}'\n    )\n"
+  },
+  "file_inventory": [
+    ".gitignore",
+    "LICENSE",
+    "README.md",
+    "llm_jq.py",
+    "pyproject.toml",
+    ".github/workflows/publish.yml",
+    ".github/workflows/test.yml",
+    "tests/test_jq.py"
+  ],
+  "manifests": {
+    "pyproject.toml": true,
+    "setup.py": false,
+    "setup.cfg": false,
+    "uv.lock": false,
+    "poetry.lock": false,
+    "pdm.lock": false,
+    "Pipfile": false,
+    "Pipfile.lock": false,
+    "hatch.toml": false,
+    "environment.yml": false,
+    "environment.yaml": false,
+    "conda-lock.yml": false,
+    "conda-lock.yaml": false,
+    "pylock.toml": false,
+    "pixi.toml": false,
+    "pixi.lock": false
+  },
+  "pixi_locks": {},
+  "dependency_profiles": {
+    "torch_lock": false
+  },
+  "dependency_inputs": {
+    "files": {
+      "pyproject.toml": "[project]\nname = \"llm-jq\"\nversion = \"0.1.1\"\ndescription = \"Write and execute jq programs with the help of LLM\"\nreadme = \"README.md\"\nauthors = [{name = \"Simon Willison\"}]\nlicense = {text = \"Apache-2.0\"}\nclassifiers = [\n    \"License :: OSI Approved :: Apache Software License\"\n]\nrequires-python = \">=3.9\"\ndependencies = [\n    \"llm\"\n]\n\n[build-system]\nrequires = [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project.urls]\nHomepage = \"https://github.com/simonw/llm-jq\"\nChangelog = \"https://github.com/simonw/llm-jq/releases\"\nIssues = \"https://github.com/simonw/llm-jq/issues\"\nCI = \"https://github.com/simonw/llm-jq/actions\"\n\n[project.entry-points.llm]\njq = \"llm_jq\"\n\n[project.optional-dependencies]\ntest = [\"pytest\"]\n"
+    },
+    "unavailable": []
+  },
+  "project": {
+    "name": "llm-jq",
+    "build_backend": "setuptools.build_meta",
+    "has_build_system": true,
+    "build_requires": [
+      "setuptools"
+    ],
+    "native_build_files": {},
+    "native_build_evidence": [],
+    "packaging_test_evidence": [],
+    "native_build_requirements": [],
+    "build_commands": {
+      "requirements": [],
+      "files": {},
+      "gaps": []
+    },
+    "dynamic_version": false,
+    "scm_version": false,
+    "version_source": {
+      "status": "static_or_undeclared",
+      "requires_git": false,
+      "requires_history": false,
+      "requires_tags": false,
+      "declared_scm": false,
+      "consumers": [],
+      "evidence": [],
+      "providers": [],
+      "diagnostics": []
+    },
+    "installable": true,
+    "optional_dependencies": [
+      "test"
+    ],
+    "dependency_groups": [],
+    "dependency_group_requirements": {},
+    "tool_dev_dependencies": {},
+    "poetry_groups": [],
+    "pdm_dev_groups": [],
+    "hatch_envs": {},
+    "requirements_files": [],
+    "uv_workspace": false,
+    "dependencies": [
+      "llm"
+    ]
+  },
+  "python": {
+    "requires_python": ">=3.9",
+    "requires_python_source": "pyproject.toml:[project]",
+    "version_hint": null,
+    "ci_versions": [
+      "3.9",
+      "3.10",
+      "3.11",
+      "3.12",
+      "3.13"
+    ],
+    "recipe_constraints": [],
+    "selected_version": "3.13"
+  },
+  "managers": {
+    "uv": false,
+    "poetry": false,
+    "pdm": false,
+    "pipenv": false,
+    "hatch": false,
+    "pixi": false,
+    "conda": false,
+    "pip": true
+  },
+  "tests": {
+    "ci_reporting_environment": {
+      "complete": true,
+      "scan_complete": true,
+      "inventory_complete": true,
+      "incomplete_files": [],
+      "streamed_data_files": [],
+      "python_invocation_files": [],
+      "budgets": {
+        "source_bytes": 17875,
+        "source_limit_bytes": 16000000,
+        "source_file_limit_bytes": 1000000,
+        "resource_bytes": 0,
+        "resource_limit_bytes": 64000000,
+        "classification_bytes": 1129
+      },
+      "parse_diagnostics": [],
+      "dynamic_environment_files": [],
+      "references": {
+        "COVERALLS_REPO_TOKEN": [],
+        "GITHUB_TOKEN": []
+      },
+      "python_imports": [
+        {
+          "file": "llm_jq.py",
+          "line": 1,
+          "module": "click",
+          "names": []
+        },
+        {
+          "file": "llm_jq.py",
+          "line": 2,
+          "module": "llm",
+          "names": []
+        },
+        {
+          "file": "llm_jq.py",
+          "line": 3,
+          "module": "subprocess",
+          "names": []
+        },
+        {
+          "file": "llm_jq.py",
+          "line": 4,
+          "module": "sys",
+          "names": []
+        },
+        {
+          "file": "llm_jq.py",
+          "line": 5,
+          "module": "os",
+          "names": []
+        },
+        {
+          "file": "tests/test_jq.py",
+          "line": 1,
+          "module": "click.testing",
+          "names": [
+            "CliRunner"
+          ]
+        },
+        {
+          "file": "tests/test_jq.py",
+          "line": 5,
+          "module": "llm",
+          "names": []
+        },
+        {
+          "file": "tests/test_jq.py",
+          "line": 6,
+          "module": "llm.plugins",
+          "names": [
+            "pm"
+          ]
+        },
+        {
+          "file": "tests/test_jq.py",
+          "line": 30,
+          "module": "llm.cli",
+          "names": [
+            "cli"
+          ]
+        }
+      ],
+      "dynamic_import_files": [],
+      "import_scope": "static_repository_imports_not_execution_or_installed_state",
+      "omission_vetoes": {
+        "COVERALLS_REPO_TOKEN": [],
+        "GITHUB_TOKEN": []
+      },
+      "value_usage": {},
+      "implicit_github_consumers": []
+    },
+    "ci_environment_usage": {},
+    "runner": "pytest",
+    "runner_evidence": [
+      {
+        "file": ".github/workflows/publish.yml",
+        "line": 29,
+        "runner": "pytest"
+      },
+      {
+        "file": ".github/workflows/test.yml",
+        "line": 27,
+        "runner": "pytest"
+      }
+    ],
+    "runner_ambiguous": false,
+    "service_evidence": [
+      {
+        "file": "pyproject.toml",
+        "line": 21,
+        "text": "Homepage = \"https://github.com/simonw/llm-jq\""
+      },
+      {
+        "file": "pyproject.toml",
+        "line": 22,
+        "text": "Changelog = \"https://github.com/simonw/llm-jq/releases\""
+      },
+      {
+        "file": "pyproject.toml",
+        "line": 23,
+        "text": "Issues = \"https://github.com/simonw/llm-jq/issues\""
+      },
+      {
+        "file": "pyproject.toml",
+        "line": 24,
+        "text": "CI = \"https://github.com/simonw/llm-jq/actions\""
+      },
+      {
+        "file": "README.md",
+        "line": 3,
+        "text": "[![PyPI](https://img.shields.io/pypi/v/llm-jq.svg)](https://pypi.org/project/llm-jq/)"
+      },
+      {
+        "file": "README.md",
+        "line": 4,
+        "text": "[![Changelog](https://img.shields.io/github/v/release/simonw/llm-jq?include_prereleases&label=changelog)](https://github.com/simonw/llm-jq/releases)"
+      },
+      {
+        "file": "README.md",
+        "line": 5,
+        "text": "[![Tests](https://github.com/simonw/llm-jq/actions/workflows/test.yml/badge.svg)](https://github.com/simonw/llm-jq/actions/workflows/test.yml)"
+      },
+      {
+        "file": "README.md",
+        "line": 6,
+        "text": "[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](https://github.com/simonw/llm-jq/blob/main/LICENSE)"
+      },
+      {
+        "file": "README.md",
+        "line": 10,
+        "text": "See [Run a prompt to generate and execute jq programs using llm-jq](https://simonwillison.net/2024/Oct/27/llm-jq/) for background on this project."
+      },
+      {
+        "file": "README.md",
+        "line": 14,
+        "text": "Install this plugin in the same environment as [LLM](https://llm.datasette.io/)."
+      },
+      {
+        "file": "README.md",
+        "line": 23,
+        "text": "curl -s https://api.github.com/repos/simonw/datasette/issues | \\"
+      }
+    ],
+    "roots": [
+      "tests"
+    ],
+    "roots_from_testpaths": false,
+    "imports": [],
+    "local_import_candidates": [
+      "llm_jq"
+    ],
+    "service_files": {},
+    "runtime_files": {
+      ".github/workflows/publish.yml": "name: Publish Python Package\n\non:\n  release:\n    types: [created]\n\npermissions:\n  contents: read\n\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version: [\"3.9\", \"3.10\", \"3.11\", \"3.12\", \"3.13\"]\n    steps:\n    - uses: actions/checkout@v4\n    - name: Set up Python ${{ matrix.python-version }}\n      uses: actions/setup-python@v5\n      with:\n        python-version: ${{ matrix.python-version }}\n        cache: pip\n        cache-dependency-path: pyproject.toml\n    - name: Install dependencies\n      run: |\n        pip install -e '.[test]'\n    - name: Run tests\n      run: |\n        python -m pytest\n  deploy:\n    runs-on: ubuntu-latest\n    needs: [test]\n    environment: release\n    permissions:\n      id-token: write\n    steps:\n    - uses: actions/checkout@v4\n    - name: Set up Python\n      uses: actions/setup-python@v5\n      with:\n        python-version: \"3.13\"\n        cache: pip\n        cache-dependency-path: pyproject.toml\n    - name: Install dependencies\n      run: |\n        pip install setuptools wheel build\n    - name: Build\n      run: |\n        python -m build\n    - name: Publish\n      uses: pypa/gh-action-pypi-publish@release/v1\n",
+      ".github/workflows/test.yml": "name: Test\n\non: [push, pull_request]\n\npermissions:\n  contents: read\n\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version: [\"3.9\", \"3.10\", \"3.11\", \"3.12\", \"3.13\"]\n    steps:\n    - uses: actions/checkout@v4\n    - name: Set up Python ${{ matrix.python-version }}\n      uses: actions/setup-python@v5\n      with:\n        python-version: ${{ matrix.python-version }}\n        cache: pip\n        cache-dependency-path: pyproject.toml\n    - name: Install dependencies\n      run: |\n        pip install -e '.[test]'\n    - name: Run tests\n      run: |\n        python -m pytest\n",
+      "pyproject.toml": "[project]\nname = \"llm-jq\"\nversion = \"0.1.1\"\ndescription = \"Write and execute jq programs with the help of LLM\"\nreadme = \"README.md\"\nauthors = [{name = \"Simon Willison\"}]\nlicense = {text = \"Apache-2.0\"}\nclassifiers = [\n    \"License :: OSI Approved :: Apache Software License\"\n]\nrequires-python = \">=3.9\"\ndependencies = [\n    \"llm\"\n]\n\n[build-system]\nrequires = [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project.urls]\nHomepage = \"https://github.com/simonw/llm-jq\"\nChangelog = \"https://github.com/simonw/llm-jq/releases\"\nIssues = \"https://github.com/simonw/llm-jq/issues\"\nCI = \"https://github.com/simonw/llm-jq/actions\"\n\n[project.entry-points.llm]\njq = \"llm_jq\"\n\n[project.optional-dependencies]\ntest = [\"pytest\"]\n"
+    },
+    "documentation_files": {
+      "README.md": "# llm-jq\n\n[![PyPI](https://img.shields.io/pypi/v/llm-jq.svg)](https://pypi.org/project/llm-jq/)\n[![Changelog](https://img.shields.io/github/v/release/simonw/llm-jq?include_prereleases&label=changelog)](https://github.com/simonw/llm-jq/releases)\n[![Tests](https://github.com/simonw/llm-jq/actions/workflows/test.yml/badge.svg)](https://github.com/simonw/llm-jq/actions/workflows/test.yml)\n[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](https://github.com/simonw/llm-jq/blob/main/LICENSE)\n\nWrite and execute jq programs with the help of LLM\n\nSee [Run a prompt to generate and execute jq programs using llm-jq](https://simonwillison.net/2024/Oct/27/llm-jq/) for background on this project.\n\n## Installation\n\nInstall this plugin in the same environment as [LLM](https://llm.datasette.io/).\n```bash\nllm install llm-jq\n```\n## Usage\n\nPipe JSON directly into `llm jq` and describe the result you would like:\n\n```bash\ncurl -s https://api.github.com/repos/simonw/datasette/issues | \\\n  llm jq 'count by user.login, top 3'\n```\nOutput:\n```json\n[\n  {\n    \"login\": \"simonw\",\n    \"count\": 11\n  },\n  {\n    \"login\": \"king7532\",\n    \"count\": 5\n  },\n  {\n    \"login\": \"dependabot[bot]\",\n    \"count\": 2\n  }\n]\n```\n```\ngroup_by(.user.login) | map({login: .[0].user.login, count: length}) | sort_by(-.count) | .[0:3]\n```\nThe JSON is printed to standard output, the jq program is printed to standard error.\n\nOptions:\n\n- `-s/--silent`: Do not print the jq program to standard error\n- `-o/--output`: Output just the jq program, do not run it\n- `-v/--verbose`: Show the prompt sent to the model and the response\n- `-m/--model X`: Use a model other than the configured LLM default model\n- `-l/--length X`: Use a length of the input other than 1024 as the example\n\nBy default, the first 1024 bytes of JSON will be sent to the model as an example along with your description. You can use `-l` to send more or less example data.\n\n## Development\n\nTo set up this plugin locally, first checkout the code. Then create a new virtual environment:\n```bash\ncd llm-jq\npython -m venv venv\nsource venv/bin/activate\n```\nNow install the dependencies and test dependencies:\n```bash\nllm install -e '.[test]'\n```\nTo run the tests:\n```bash\npython -m pytest\n```\n"
+    },
+    "local_service_urls": [],
+    "service_requirements": [],
+    "static_imports": {
+      "click": 2,
+      "llm": 1,
+      "subprocess": 1,
+      "sys": 1,
+      "os": 1
+    },
+    "external_commands": {},
+    "sampled_source_files": 2,
+    "total_source_files": 2,
+    "limitations": "Static import hints are sampled; optional, conditional, dynamic and platform imports require runtime interpretation.",
+    "remote_workflows": {},
+    "remote_actions": {},
+    "entry_candidate_discovery": {
+      "discovered": 11,
+      "returned": 11,
+      "truncated": false,
+      "discovery_truncated": false,
+      "omitted_candidates": [],
+      "continuation": "Call test_entry_recipes with a larger limit to inspect further discovered candidates."
+    },
+    "selected_entry": {
+      "source": "github_actions",
+      "provider_context": {},
+      "invocation_scope": {
+        "kind": "ordinary_changes",
+        "source_file": ".github/workflows/test.yml",
+        "triggers": [
+          "push",
+          "pull_request"
+        ],
+        "job_condition": null,
+        "condition_resolved": true,
+        "ordinary_events": [
+          "push",
+          "pull_request"
+        ],
+        "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+      },
+      "event_context": {
+        "file": ".github/workflows/test.yml",
+        "possible_events": [
+          "pull_request",
+          "push"
+        ],
+        "binding": "declared_root_triggers"
+      },
+      "file": ".github/workflows/test.yml",
+      "job": "test",
+      "runs_on": "ubuntu-latest",
+      "container": null,
+      "post_validation": [],
+      "post_validation_evidence": [],
+      "discovered_test_steps": [
+        {
+          "ci_step_index": 4,
+          "name": "Run tests",
+          "command": "python -m pytest",
+          "validation_command": "python -m pytest",
+          "cwd": ".",
+          "source": {
+            "file": ".github/workflows/test.yml",
+            "definition_step_index": 4,
+            "call_chain": [],
+            "original_run": "python -m pytest\n",
+            "original_uses": ""
+          },
+          "execution": {
+            "kind": "native_python",
+            "blockers": []
+          }
+        }
+      ],
+      "runs_on_candidates": [],
+      "runner": "pytest",
+      "command": "python -m pytest",
+      "required_setup_gaps": [],
+      "original_command": "python -m pytest",
+      "citation_file": ".github/workflows/test.yml",
+      "citation_commands": [
+        "python -m pytest"
+      ],
+      "command_source": {
+        "file": ".github/workflows/test.yml",
+        "definition_step_index": 4,
+        "call_chain": [],
+        "original_run": "python -m pytest\n",
+        "original_uses": ""
+      },
+      "source_command": "python -m pytest",
+      "matrix_values": {
+        "python-version": "3.13"
+      },
+      "allow_failure": false,
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true"
+      },
+      "unresolved_env": [],
+      "compose": [],
+      "install_commands": [
+        "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'"
+      ],
+      "install_steps": [
+        {
+          "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+          "cwd": ".",
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true"
+          },
+          "ci_step_index": 3
+        }
+      ],
+      "manager_bootstraps": {},
+      "system_packages": [],
+      "project_preparation": [],
+      "preparation_packages": [],
+      "setup_actions": [
+        "actions/checkout@v4",
+        "actions/setup-python@v5"
+      ],
+      "source_requirements": {},
+      "python_runtime": {
+        "version": "3.13",
+        "architecture": "",
+        "file": ".github/workflows/test.yml",
+        "ci_step_index": 2,
+        "source": "actions/setup-python"
+      },
+      "controller_resolutions": [
+        {
+          "gap": "unmodeled_action:actions/checkout@v4#step-1",
+          "kind": "controller_satisfied",
+          "resource": "source-checkout",
+          "checkout_path": ".",
+          "repository": "https://github.com/simonw/llm-jq.git",
+          "commit": "beaada20d11dfc34618394c633bfa128a7c00a94",
+          "ref_binding": {
+            "mode": "default_source",
+            "inputs": {
+              "repository": "${{ github.repository }}",
+              "ref": "${{ github.sha }}"
+            },
+            "repository": "https://github.com/simonw/llm-jq.git",
+            "commit": "beaada20d11dfc34618394c633bfa128a7c00a94",
+            "requested_version": "beaada",
+            "selectors": [],
+            "event_ref_equality_verified": false
+          },
+          "file": ".github/workflows/test.yml",
+          "source_evidence": "actions/checkout@v4",
+          "rationale": "Replay the acquired fixed revision under the recorded source binding; historical event refs are not asserted equal. Verified source assets are retained; non-root destinations are materialized in an isolated CI workspace."
+        }
+      ],
+      "setup_order": {
+        "unmodeled_action:actions/checkout@v4#step-1": 1,
+        "unmodeled_action:actions/setup-python@v5#step-2": 2
+      },
+      "setup_gap_evidence": {
+        "unmodeled_action:actions/checkout@v4#step-1": {
+          "file": ".github/workflows/test.yml",
+          "definition_step_index": 1,
+          "call_chain": [],
+          "original_run": "",
+          "original_uses": "actions/checkout@v4",
+          "ci_step_index": 1,
+          "cwd": ".",
+          "uses": "actions/checkout@v4",
+          "with": {},
+          "needs": [],
+          "test_impact": {
+            "status": "unknown",
+            "reason": "No scoped result consumer; implementation effects remain unproven."
+          }
+        },
+        "unmodeled_action:actions/setup-python@v5#step-2": {
+          "file": ".github/workflows/test.yml",
+          "definition_step_index": 2,
+          "call_chain": [],
+          "original_run": "",
+          "original_uses": "actions/setup-python@v5",
+          "ci_step_index": 2,
+          "cwd": ".",
+          "uses": "actions/setup-python@v5",
+          "with": {
+            "python-version": "3.13",
+            "cache": "pip",
+            "cache-dependency-path": "pyproject.toml"
+          },
+          "needs": [],
+          "test_impact": {
+            "status": "unknown",
+            "reason": "No scoped result consumer; implementation effects remain unproven."
+          }
+        }
+      },
+      "ancillary_steps": [],
+      "services": {},
+      "runtime_services": [],
+      "service_checks": {},
+      "cwd": ".",
+      "semantic_gaps": [],
+      "test_scope_coverage": {
+        "status": "complete",
+        "basis": "static_repository_test_paths",
+        "paths": [
+          "."
+        ],
+        "missing_paths": [],
+        "path_basis": "repository_relative",
+        "discovery_complete": true,
+        "test_file_count": 1,
+        "member_count": 1
+      },
+      "test_intent": "confirmed",
+      "assessment": {
+        "structural_blockers": [],
+        "eligible": true,
+        "preparation_classifications": [],
+        "preparation_blockers": [],
+        "preparation_unknowns": [],
+        "selectable": true
+      },
+      "candidate_id": "entry-10",
+      "preflight": {
+        "remaining_gaps": [],
+        "blockers": [],
+        "initial_plan_gaps": [],
+        "execution_sha256": "a93e00578ceb298057bce99205a7bfe188fb1e7f85390cbafb6760f1096ddee2"
+      }
+    },
+    "entry_locked": true,
+    "entry_resolution_pending": false,
+    "unselected_ci_recipes": [
+      {
+        "candidate_id": "entry-1",
+        "source": "github_actions",
+        "file": ".github/workflows/publish.yml",
+        "job": "test",
+        "cwd": ".",
+        "command": "python -m pytest",
+        "original_command": "python -m pytest",
+        "matrix_values": {
+          "python-version": "3.9"
+        },
+        "python_runtime": {
+          "version": "3.9",
+          "architecture": "",
+          "file": ".github/workflows/publish.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "runs_on": "ubuntu-latest",
+        "allow_failure": false,
+        "invocation_scope": {
+          "kind": "event_restricted",
+          "source_file": ".github/workflows/publish.yml",
+          "triggers": {
+            "release": {
+              "types": [
+                "created"
+              ]
+            }
+          },
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "install_steps": [
+          {
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "ci_step_index": 3
+          }
+        ],
+        "system_packages": [],
+        "container": null,
+        "setup_gap_evidence": {
+          "unmodeled_action:actions/checkout@v4#step-1": {
+            "file": ".github/workflows/publish.yml",
+            "definition_step_index": 1,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/checkout@v4",
+            "ci_step_index": 1,
+            "cwd": ".",
+            "uses": "actions/checkout@v4",
+            "with": {},
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          },
+          "unmodeled_action:actions/setup-python@v5#step-2": {
+            "file": ".github/workflows/publish.yml",
+            "definition_step_index": 2,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/setup-python@v5",
+            "ci_step_index": 2,
+            "cwd": ".",
+            "uses": "actions/setup-python@v5",
+            "with": {
+              "python-version": "3.9",
+              "cache": "pip",
+              "cache-dependency-path": "pyproject.toml"
+            },
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          }
+        },
+        "required_setup_gaps": []
+      },
+      {
+        "candidate_id": "entry-2",
+        "source": "github_actions",
+        "file": ".github/workflows/publish.yml",
+        "job": "test",
+        "cwd": ".",
+        "command": "python -m pytest",
+        "original_command": "python -m pytest",
+        "matrix_values": {
+          "python-version": "3.10"
+        },
+        "python_runtime": {
+          "version": "3.10",
+          "architecture": "",
+          "file": ".github/workflows/publish.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "runs_on": "ubuntu-latest",
+        "allow_failure": false,
+        "invocation_scope": {
+          "kind": "event_restricted",
+          "source_file": ".github/workflows/publish.yml",
+          "triggers": {
+            "release": {
+              "types": [
+                "created"
+              ]
+            }
+          },
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "install_steps": [
+          {
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "ci_step_index": 3
+          }
+        ],
+        "system_packages": [],
+        "container": null,
+        "setup_gap_evidence": {
+          "unmodeled_action:actions/checkout@v4#step-1": {
+            "file": ".github/workflows/publish.yml",
+            "definition_step_index": 1,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/checkout@v4",
+            "ci_step_index": 1,
+            "cwd": ".",
+            "uses": "actions/checkout@v4",
+            "with": {},
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          },
+          "unmodeled_action:actions/setup-python@v5#step-2": {
+            "file": ".github/workflows/publish.yml",
+            "definition_step_index": 2,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/setup-python@v5",
+            "ci_step_index": 2,
+            "cwd": ".",
+            "uses": "actions/setup-python@v5",
+            "with": {
+              "python-version": "3.10",
+              "cache": "pip",
+              "cache-dependency-path": "pyproject.toml"
+            },
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          }
+        },
+        "required_setup_gaps": []
+      },
+      {
+        "candidate_id": "entry-3",
+        "source": "github_actions",
+        "file": ".github/workflows/publish.yml",
+        "job": "test",
+        "cwd": ".",
+        "command": "python -m pytest",
+        "original_command": "python -m pytest",
+        "matrix_values": {
+          "python-version": "3.11"
+        },
+        "python_runtime": {
+          "version": "3.11",
+          "architecture": "",
+          "file": ".github/workflows/publish.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "runs_on": "ubuntu-latest",
+        "allow_failure": false,
+        "invocation_scope": {
+          "kind": "event_restricted",
+          "source_file": ".github/workflows/publish.yml",
+          "triggers": {
+            "release": {
+              "types": [
+                "created"
+              ]
+            }
+          },
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "install_steps": [
+          {
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "ci_step_index": 3
+          }
+        ],
+        "system_packages": [],
+        "container": null,
+        "setup_gap_evidence": {
+          "unmodeled_action:actions/checkout@v4#step-1": {
+            "file": ".github/workflows/publish.yml",
+            "definition_step_index": 1,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/checkout@v4",
+            "ci_step_index": 1,
+            "cwd": ".",
+            "uses": "actions/checkout@v4",
+            "with": {},
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          },
+          "unmodeled_action:actions/setup-python@v5#step-2": {
+            "file": ".github/workflows/publish.yml",
+            "definition_step_index": 2,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/setup-python@v5",
+            "ci_step_index": 2,
+            "cwd": ".",
+            "uses": "actions/setup-python@v5",
+            "with": {
+              "python-version": "3.11",
+              "cache": "pip",
+              "cache-dependency-path": "pyproject.toml"
+            },
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          }
+        },
+        "required_setup_gaps": []
+      },
+      {
+        "candidate_id": "entry-4",
+        "source": "github_actions",
+        "file": ".github/workflows/publish.yml",
+        "job": "test",
+        "cwd": ".",
+        "command": "python -m pytest",
+        "original_command": "python -m pytest",
+        "matrix_values": {
+          "python-version": "3.12"
+        },
+        "python_runtime": {
+          "version": "3.12",
+          "architecture": "",
+          "file": ".github/workflows/publish.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "runs_on": "ubuntu-latest",
+        "allow_failure": false,
+        "invocation_scope": {
+          "kind": "event_restricted",
+          "source_file": ".github/workflows/publish.yml",
+          "triggers": {
+            "release": {
+              "types": [
+                "created"
+              ]
+            }
+          },
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "install_steps": [
+          {
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "ci_step_index": 3
+          }
+        ],
+        "system_packages": [],
+        "container": null,
+        "setup_gap_evidence": {
+          "unmodeled_action:actions/checkout@v4#step-1": {
+            "file": ".github/workflows/publish.yml",
+            "definition_step_index": 1,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/checkout@v4",
+            "ci_step_index": 1,
+            "cwd": ".",
+            "uses": "actions/checkout@v4",
+            "with": {},
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          },
+          "unmodeled_action:actions/setup-python@v5#step-2": {
+            "file": ".github/workflows/publish.yml",
+            "definition_step_index": 2,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/setup-python@v5",
+            "ci_step_index": 2,
+            "cwd": ".",
+            "uses": "actions/setup-python@v5",
+            "with": {
+              "python-version": "3.12",
+              "cache": "pip",
+              "cache-dependency-path": "pyproject.toml"
+            },
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          }
+        },
+        "required_setup_gaps": []
+      },
+      {
+        "candidate_id": "entry-5",
+        "source": "github_actions",
+        "file": ".github/workflows/publish.yml",
+        "job": "test",
+        "cwd": ".",
+        "command": "python -m pytest",
+        "original_command": "python -m pytest",
+        "matrix_values": {
+          "python-version": "3.13"
+        },
+        "python_runtime": {
+          "version": "3.13",
+          "architecture": "",
+          "file": ".github/workflows/publish.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "runs_on": "ubuntu-latest",
+        "allow_failure": false,
+        "invocation_scope": {
+          "kind": "event_restricted",
+          "source_file": ".github/workflows/publish.yml",
+          "triggers": {
+            "release": {
+              "types": [
+                "created"
+              ]
+            }
+          },
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "install_steps": [
+          {
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "ci_step_index": 3
+          }
+        ],
+        "system_packages": [],
+        "container": null,
+        "setup_gap_evidence": {
+          "unmodeled_action:actions/checkout@v4#step-1": {
+            "file": ".github/workflows/publish.yml",
+            "definition_step_index": 1,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/checkout@v4",
+            "ci_step_index": 1,
+            "cwd": ".",
+            "uses": "actions/checkout@v4",
+            "with": {},
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          },
+          "unmodeled_action:actions/setup-python@v5#step-2": {
+            "file": ".github/workflows/publish.yml",
+            "definition_step_index": 2,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/setup-python@v5",
+            "ci_step_index": 2,
+            "cwd": ".",
+            "uses": "actions/setup-python@v5",
+            "with": {
+              "python-version": "3.13",
+              "cache": "pip",
+              "cache-dependency-path": "pyproject.toml"
+            },
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          }
+        },
+        "required_setup_gaps": []
+      },
+      {
+        "candidate_id": "entry-6",
+        "source": "github_actions",
+        "file": ".github/workflows/test.yml",
+        "job": "test",
+        "cwd": ".",
+        "command": "python -m pytest",
+        "original_command": "python -m pytest",
+        "matrix_values": {
+          "python-version": "3.9"
+        },
+        "python_runtime": {
+          "version": "3.9",
+          "architecture": "",
+          "file": ".github/workflows/test.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "runs_on": "ubuntu-latest",
+        "allow_failure": false,
+        "invocation_scope": {
+          "kind": "ordinary_changes",
+          "source_file": ".github/workflows/test.yml",
+          "triggers": [
+            "push",
+            "pull_request"
+          ],
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [
+            "push",
+            "pull_request"
+          ],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "install_steps": [
+          {
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "ci_step_index": 3
+          }
+        ],
+        "system_packages": [],
+        "container": null,
+        "setup_gap_evidence": {
+          "unmodeled_action:actions/checkout@v4#step-1": {
+            "file": ".github/workflows/test.yml",
+            "definition_step_index": 1,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/checkout@v4",
+            "ci_step_index": 1,
+            "cwd": ".",
+            "uses": "actions/checkout@v4",
+            "with": {},
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          },
+          "unmodeled_action:actions/setup-python@v5#step-2": {
+            "file": ".github/workflows/test.yml",
+            "definition_step_index": 2,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/setup-python@v5",
+            "ci_step_index": 2,
+            "cwd": ".",
+            "uses": "actions/setup-python@v5",
+            "with": {
+              "python-version": "3.9",
+              "cache": "pip",
+              "cache-dependency-path": "pyproject.toml"
+            },
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          }
+        },
+        "required_setup_gaps": []
+      },
+      {
+        "candidate_id": "entry-7",
+        "source": "github_actions",
+        "file": ".github/workflows/test.yml",
+        "job": "test",
+        "cwd": ".",
+        "command": "python -m pytest",
+        "original_command": "python -m pytest",
+        "matrix_values": {
+          "python-version": "3.10"
+        },
+        "python_runtime": {
+          "version": "3.10",
+          "architecture": "",
+          "file": ".github/workflows/test.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "runs_on": "ubuntu-latest",
+        "allow_failure": false,
+        "invocation_scope": {
+          "kind": "ordinary_changes",
+          "source_file": ".github/workflows/test.yml",
+          "triggers": [
+            "push",
+            "pull_request"
+          ],
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [
+            "push",
+            "pull_request"
+          ],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "install_steps": [
+          {
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "ci_step_index": 3
+          }
+        ],
+        "system_packages": [],
+        "container": null,
+        "setup_gap_evidence": {
+          "unmodeled_action:actions/checkout@v4#step-1": {
+            "file": ".github/workflows/test.yml",
+            "definition_step_index": 1,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/checkout@v4",
+            "ci_step_index": 1,
+            "cwd": ".",
+            "uses": "actions/checkout@v4",
+            "with": {},
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          },
+          "unmodeled_action:actions/setup-python@v5#step-2": {
+            "file": ".github/workflows/test.yml",
+            "definition_step_index": 2,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/setup-python@v5",
+            "ci_step_index": 2,
+            "cwd": ".",
+            "uses": "actions/setup-python@v5",
+            "with": {
+              "python-version": "3.10",
+              "cache": "pip",
+              "cache-dependency-path": "pyproject.toml"
+            },
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          }
+        },
+        "required_setup_gaps": []
+      },
+      {
+        "candidate_id": "entry-8",
+        "source": "github_actions",
+        "file": ".github/workflows/test.yml",
+        "job": "test",
+        "cwd": ".",
+        "command": "python -m pytest",
+        "original_command": "python -m pytest",
+        "matrix_values": {
+          "python-version": "3.11"
+        },
+        "python_runtime": {
+          "version": "3.11",
+          "architecture": "",
+          "file": ".github/workflows/test.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "runs_on": "ubuntu-latest",
+        "allow_failure": false,
+        "invocation_scope": {
+          "kind": "ordinary_changes",
+          "source_file": ".github/workflows/test.yml",
+          "triggers": [
+            "push",
+            "pull_request"
+          ],
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [
+            "push",
+            "pull_request"
+          ],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "install_steps": [
+          {
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "ci_step_index": 3
+          }
+        ],
+        "system_packages": [],
+        "container": null,
+        "setup_gap_evidence": {
+          "unmodeled_action:actions/checkout@v4#step-1": {
+            "file": ".github/workflows/test.yml",
+            "definition_step_index": 1,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/checkout@v4",
+            "ci_step_index": 1,
+            "cwd": ".",
+            "uses": "actions/checkout@v4",
+            "with": {},
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          },
+          "unmodeled_action:actions/setup-python@v5#step-2": {
+            "file": ".github/workflows/test.yml",
+            "definition_step_index": 2,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/setup-python@v5",
+            "ci_step_index": 2,
+            "cwd": ".",
+            "uses": "actions/setup-python@v5",
+            "with": {
+              "python-version": "3.11",
+              "cache": "pip",
+              "cache-dependency-path": "pyproject.toml"
+            },
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          }
+        },
+        "required_setup_gaps": []
+      },
+      {
+        "candidate_id": "entry-9",
+        "source": "github_actions",
+        "file": ".github/workflows/test.yml",
+        "job": "test",
+        "cwd": ".",
+        "command": "python -m pytest",
+        "original_command": "python -m pytest",
+        "matrix_values": {
+          "python-version": "3.12"
+        },
+        "python_runtime": {
+          "version": "3.12",
+          "architecture": "",
+          "file": ".github/workflows/test.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "runs_on": "ubuntu-latest",
+        "allow_failure": false,
+        "invocation_scope": {
+          "kind": "ordinary_changes",
+          "source_file": ".github/workflows/test.yml",
+          "triggers": [
+            "push",
+            "pull_request"
+          ],
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [
+            "push",
+            "pull_request"
+          ],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "install_steps": [
+          {
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "ci_step_index": 3
+          }
+        ],
+        "system_packages": [],
+        "container": null,
+        "setup_gap_evidence": {
+          "unmodeled_action:actions/checkout@v4#step-1": {
+            "file": ".github/workflows/test.yml",
+            "definition_step_index": 1,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/checkout@v4",
+            "ci_step_index": 1,
+            "cwd": ".",
+            "uses": "actions/checkout@v4",
+            "with": {},
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          },
+          "unmodeled_action:actions/setup-python@v5#step-2": {
+            "file": ".github/workflows/test.yml",
+            "definition_step_index": 2,
+            "call_chain": [],
+            "original_run": "",
+            "original_uses": "actions/setup-python@v5",
+            "ci_step_index": 2,
+            "cwd": ".",
+            "uses": "actions/setup-python@v5",
+            "with": {
+              "python-version": "3.12",
+              "cache": "pip",
+              "cache-dependency-path": "pyproject.toml"
+            },
+            "needs": [],
+            "test_impact": {
+              "status": "unknown",
+              "reason": "No scoped result consumer; implementation effects remain unproven."
+            }
+          }
+        },
+        "required_setup_gaps": []
+      }
+    ],
+    "runtime_variants": {
+      "selected_candidate_id": "entry-10",
+      "recipe_sha256": "1f737e17928429a21e122435de20de522164b5eefd0188a4dd4407775dabe40b",
+      "variants": [
+        {
+          "version": "3.9",
+          "candidate_id": "entry-6",
+          "execution_sha256": "39852a523f28bffbfff93ae4fd2a830c00108a5bf3d8fe31c9cff4589ec86173"
+        },
+        {
+          "version": "3.10",
+          "candidate_id": "entry-7",
+          "execution_sha256": "030dcc53eed367f99a326478679316577660e729c6023179a986de2e30acc668"
+        },
+        {
+          "version": "3.11",
+          "candidate_id": "entry-8",
+          "execution_sha256": "2f733d0a23a77d897674e7f84ab3e791978126847bd4dc68ccd441186dc98a1f"
+        },
+        {
+          "version": "3.12",
+          "candidate_id": "entry-9",
+          "execution_sha256": "44bef27e7c598cc7aec313f50c559e5d5d5b29dbdc62f5fd6ee5e8526028a7db"
+        },
+        {
+          "version": "3.13",
+          "candidate_id": "entry-10",
+          "execution_sha256": "a93e00578ceb298057bce99205a7bfe188fb1e7f85390cbafb6760f1096ddee2"
+        }
+      ]
+    },
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "python -m pytest",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    }
+  },
+  "coverage": {
+    "text_chars": 6091,
+    "text_budget": 100000,
+    "truncated_files": [],
+    "skipped_large_or_unreadable": [],
+    "file_inventory_complete": true,
+    "untraversed_paths": [
+      ".git"
+    ]
+  },
+  "diagnostics": [],
+  "source_assets": {
+    "git_lfs": []
+  },
+  "hypothesis": {
+    "python": {
+      "requires_python": ">=3.9",
+      "version_hint": null,
+      "ci_versions": [
+        "3.9",
+        "3.10",
+        "3.11",
+        "3.12",
+        "3.13"
+      ]
+    },
+    "manager_candidates": [
+      {
+        "name": "pip",
+        "confidence": "fallback",
+        "reason": "universal Python fallback"
+      }
+    ],
+    "installable_project": true,
+    "requirements_files": [],
+    "test": {
+      "runner": "pytest",
+      "roots": [
+        "tests"
+      ],
+      "runner_evidence": [
+        {
+          "file": ".github/workflows/publish.yml",
+          "line": 29,
+          "runner": "pytest"
+        },
+        {
+          "file": ".github/workflows/test.yml",
+          "line": 27,
+          "runner": "pytest"
+        }
+      ]
+    },
+    "principle": "Prefer repository-authored constraints first; use runtime failures to revise only the uncertain parts."
+  },
+  "requirement_graph": {
+    "schema_version": 1,
+    "nodes": [
+      {
+        "id": "interpreter:python",
+        "kind": "interpreter",
+        "value": ">=3.9",
+        "source": "pyproject.toml:[project]",
+        "confidence": "explicit",
+        "required_by": [
+          "project"
+        ]
+      },
+      {
+        "id": "validation:test",
+        "kind": "validation",
+        "value": "python -m pytest",
+        "source": ".github/workflows/publish.yml",
+        "confidence": "explicit",
+        "required_by": [
+          "ready_verdict"
+        ]
+      }
+    ]
+  },
+  "source": {
+    "repository": "https://github.com/simonw/llm-jq.git",
+    "requested_version": "beaada",
+    "commit": "beaada20d11dfc34618394c633bfa128a7c00a94",
+    "commit_time_utc": "2024-10-27T17:35:32Z",
+    "warnings": [
+      "Shallow exact-ref checkout: unrecognized history-dependent version sources may need additional Git metadata."
+    ],
+    "submodules": {
+      "initialized": false,
+      "recursive": false,
+      "requested": false,
+      "source": "none"
+    },
+    "git_history": {
+      "complete": false,
+      "tags_complete": false,
+      "scm_required": false,
+      "version_source": {
+        "status": "static_or_undeclared",
+        "requires_git": false,
+        "requires_history": false,
+        "requires_tags": false,
+        "declared_scm": false,
+        "consumers": [],
+        "evidence": [],
+        "providers": [],
+        "diagnostics": []
+      },
+      "ci_requirements": {
+        "complete": false,
+        "tags": false,
+        "submodules": false,
+        "recursive_submodules": false,
+        "sources": []
+      },
+      "acquisition": {
+        "status": "not_needed",
+        "mandatory": false,
+        "commit": "beaada20d11dfc34618394c633bfa128a7c00a94",
+        "requested_complete": false,
+        "requested_tags": false
+      }
+    },
+    "host_architecture": "arm64",
+    "target_platform_source": "github_actions",
+    "target_platform_detail": ".github/workflows/test.yml:test runs-on='ubuntu-latest'",
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "python -m pytest",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    },
+    "ci_semantic_gaps": [],
+    "required_setup_gaps": [],
+    "recipe_resolution": {
+      "status": "resolved",
+      "selected": {
+        "source": "github_actions",
+        "file": ".github/workflows/test.yml",
+        "job": "test",
+        "command": "python -m pytest",
+        "cwd": ".",
+        "matrix_values": {
+          "python-version": "3.13"
+        },
+        "python_runtime": {
+          "version": "3.13",
+          "architecture": "",
+          "file": ".github/workflows/test.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "invocation_scope": {
+          "kind": "ordinary_changes",
+          "source_file": ".github/workflows/test.yml",
+          "triggers": [
+            "push",
+            "pull_request"
+          ],
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [
+            "push",
+            "pull_request"
+          ],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "event_context": {
+          "file": ".github/workflows/test.yml",
+          "possible_events": [
+            "pull_request",
+            "push"
+          ],
+          "binding": "declared_root_triggers"
+        }
+      },
+      "scope_changes_during_repair": false,
+      "test_scope_coverage": {
+        "status": "complete",
+        "basis": "static_repository_test_paths",
+        "paths": [
+          "."
+        ],
+        "missing_paths": [],
+        "path_basis": "repository_relative",
+        "discovery_complete": true,
+        "test_file_count": 1,
+        "member_count": 1
+      },
+      "test_scope_members": [],
+      "ancillary_actions": [],
+      "controller_resolutions": [
+        {
+          "gap": "unmodeled_action:actions/checkout@v4#step-1",
+          "kind": "controller_satisfied",
+          "resource": "source-checkout",
+          "checkout_path": ".",
+          "repository": "https://github.com/simonw/llm-jq.git",
+          "commit": "beaada20d11dfc34618394c633bfa128a7c00a94",
+          "ref_binding": {
+            "mode": "default_source",
+            "inputs": {
+              "repository": "${{ github.repository }}",
+              "ref": "${{ github.sha }}"
+            },
+            "repository": "https://github.com/simonw/llm-jq.git",
+            "commit": "beaada20d11dfc34618394c633bfa128a7c00a94",
+            "requested_version": "beaada",
+            "selectors": [],
+            "event_ref_equality_verified": false
+          },
+          "file": ".github/workflows/test.yml",
+          "source_evidence": "actions/checkout@v4",
+          "rationale": "Replay the acquired fixed revision under the recorded source binding; historical event refs are not asserted equal. Verified source assets are retained; non-root destinations are materialized in an isolated CI workspace."
+        }
+      ],
+      "gap_classifications": [],
+      "remaining_gaps": []
+    },
+    "dependency_profile": {},
+    "dns_selection": {
+      "mode": "auto",
+      "source": "host_dns_configuration",
+      "hostnames": [
+        "pypi.org"
+      ],
+      "target_source": "package_index_control",
+      "selected": [
+        "202.120.80.2"
+      ],
+      "attempts": [
+        {
+          "server": "198.18.0.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-bedad632cd51607b.invalid",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "198.18.0.23",
+                    "is_global": false,
+                    "synthetic_range": true
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "198.18.0.23",
+                        "is_global": false,
+                        "synthetic_range": true
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-bedad632cd51607b.invalid",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "not_attempted",
+                "answers": []
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "not_attempted",
+                "answers": []
+              }
+            ],
+            "findings": [
+              "synthetic_address"
+            ],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "198.18.0.2"
+            ],
+            "duration_seconds": 0.003,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-06T05:07:08.86945276Z",
+              "FinishedAt": "2026-12-06T05:07:09.534572552Z"
+            },
+            "container_image_id": "sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-simonw-llm-jq/logs/run.log",
+            "controller_command": "dns-auto-1-1"
+          }
+        },
+        {
+          "server": "202.120.80.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-82bebba708d67a37.invalid",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "151.101.192.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.0.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.64.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.128.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "151.101.192.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.0.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.64.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.128.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-82bebba708d67a37.invalid",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "2a04:4e42:400::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:600::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:200::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "2a04:4e42:400::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:600::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:200::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "findings": [],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "202.120.80.2"
+            ],
+            "duration_seconds": 0.022,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-06T05:07:09.740206386Z",
+              "FinishedAt": "2026-12-06T05:07:10.434572845Z"
+            },
+            "container_image_id": "sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-simonw-llm-jq/logs/run.log",
+            "controller_command": "dns-auto-2-1"
+          },
+          "https_control": {
+            "status": "verified",
+            "hostname": "pypi.org",
+            "attempts": [
+              {
+                "http_status": 200
+              },
+              {
+                "http_status": 200
+              },
+              {
+                "http_status": 200
+              }
+            ],
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-06T05:07:10.643350636Z",
+              "FinishedAt": "2026-12-06T05:07:13.955151221Z"
+            },
+            "container_image_id": "sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-simonw-llm-jq/logs/run.log",
+            "controller_command": "dns-https-2"
+          }
+        }
+      ],
+      "scope": "test_container_dns_preflight",
+      "retry_policy": {
+        "scope": "transient_queries_in_same_probe",
+        "query_attempts": 3,
+        "query_timeouts_seconds": [
+          0.75,
+          1.5,
+          3.0
+        ],
+        "total_seconds": 60
+      },
+      "causality": "DNS checks do not prove application connectivity or passing tests",
+      "candidates": [
+        "198.18.0.2",
+        "202.120.80.2",
+        "202.120.81.2"
+      ],
+      "probe_provenance": {
+        "runtime_id": "ef87e1819c754ca99b4ebff71db8dc53",
+        "version": "0.21.315",
+        "source": "execution/runtime_probe.py",
+        "sha256": "c40689f486c0bbf2bfe109e3ca92cb84c7bf28d433b13d5422288e27ad2118b3",
+        "bytes": 1072156,
+        "origin": "package_import_snapshot"
+      },
+      "status": "verified"
+    },
+    "runtime_contract": {
+      "schema_version": 7,
+      "platform": "linux/amd64",
+      "github_api_auth": {
+        "enabled": true,
+        "host": "api.github.com",
+        "mechanism": "netrc"
+      },
+      "huggingface_auth": {
+        "enabled": true,
+        "host": "huggingface.co",
+        "mechanism": "hf_token_environment_and_tmpfs_file"
+      },
+      "policy": {
+        "test_network": "bridge",
+        "memory": "16g",
+        "cpus": 12.0,
+        "pids_limit": 2048,
+        "test_timeout": 3600,
+        "collection_timeout": 1200,
+        "test_dns": [
+          "202.120.80.2"
+        ],
+        "native_setup_timeout": 1200,
+        "inventory_environment_mib": 8,
+        "inventory_total_mib": 64
+      },
+      "test_timeout_policy": {
+        "version": 9,
+        "default_seconds": 300,
+        "scope_resolution": {
+          "operation": "library_enforced_not_a_test_total",
+          "test": "explicit_controller_cap_then_repository_contract_then_fallback",
+          "suite": "original_shared_hard_deadline_including_continuations",
+          "declared_operations_without_test_total": "defer_default_test_watchdog_to_suite",
+          "unresolved_declarations": "retain_fallback_and_report_gap"
+        },
+        "extended_seconds": 1000,
+        "initial_extensions_per_test": 1,
+        "evidence": [
+          "test_process_data_file_progress",
+          "test_thread_computation_progress",
+          "test_http_response_body_progress",
+          "test_process_tcp_receive_progress",
+          "test_progress_counter"
+        ],
+        "http_transfer": {
+          "evidence": "test_http_response_body_progress",
+          "renewal_seconds": 120,
+          "maximum_test_seconds": 3600,
+          "minimum_bytes_per_sample": 65536,
+          "requires_matching_owner_and_response": true,
+          "bounded_by_suite": true
+        },
+        "sample_interval_seconds": 5.0,
+        "recent_window_seconds": 15.0,
+        "minimum_bytes": 65536,
+        "computation_history_seconds": 60.0,
+        "computation_min_cpu_ratio": 0.1,
+        "computation_min_locations": 3,
+        "computation_locations": "distinct_functions_or_distinct_immediate_caller_sites",
+        "computation_max_samples": 32,
+        "computation_progress_retention_seconds": 15.0,
+        "maximum_extended_tests": 100,
+        "outer_deadlines_retained": true,
+        "tcp_receive": {
+          "scope": "new_connections_in_active_worker",
+          "counter": "received_and_consumed_bytes",
+          "initial_grace_only": true
+        },
+        "progress_counter": {
+          "backend": "tqdm",
+          "samples": 3,
+          "maximum_interval_seconds": 60.0,
+          "initial_grace_only": true,
+          "freshness": "twice_last_interval_bounded_by_recent_window_and_maximum_interval"
+        }
+      },
+      "service_runtime_compatibility_policy": {
+        "schema_version": 1,
+        "enabled": true,
+        "max_retries_per_service": 1,
+        "deadline": "remaining_original_service_startup_budget",
+        "policies": [
+          {
+            "id": "erlang_jit_single_mapping_v1",
+            "runtime": "erlang",
+            "env": {
+              "ERL_AFLAGS": "+JMsingle true"
+            },
+            "reason": "Erlang native terminal driver failed under ARM64-to-AMD64 execution; try the upstream single-mapping JIT compatibility option once.",
+            "sources": [
+              "https://www.erlang.org/doc/apps/erts/erl_cmd.html",
+              "https://github.com/erlang/otp/issues/10355"
+            ],
+            "effect": "Use single-mapped RWX memory for service JIT code instead of dual W/X mappings. Container privileges, selected image/platform and test scope remain unchanged."
+          }
+        ]
+      },
+      "test": {
+        "python": "/opt/venv/bin/python",
+        "cwd": ".",
+        "roots": [
+          "tests"
+        ],
+        "imports": [],
+        "runner": "command",
+        "command": "python -m pytest",
+        "per_test_timeout": 300,
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "services": []
+      }
+    },
+    "ci_recipe_evidence_sha256": "784b517ea75861abc30f08d4e9163975a5b1e22f97aaa20571e824944b89b854",
+    "source_symlinks": {
+      "policy": "preserve-no-follow-v1",
+      "count": 0,
+      "links": [],
+      "external_targets_read": false,
+      "blocking": false
+    },
+    "builder_runtime": {
+      "version": "0.21.315",
+      "runtime_id": "ef87e1819c754ca99b4ebff71db8dc53",
+      "process_id": 64453,
+      "source_sha256": "feb2b8ff1a43a87cd7ae5ba705b8be201f0eb1a18c3b222dbeeb6bb14bb5ed0f",
+      "source_hash_scope": "package_import_snapshot",
+      "probe_sha256": "c40689f486c0bbf2bfe109e3ca92cb84c7bf28d433b13d5422288e27ad2118b3",
+      "probe_hash_scope": "package_import_snapshot; delivered harness hashes are recorded separately",
+      "loaded_code_sha256": "2b35356a194865b0e08f221a27239a6c7930813204c74fb1b4c4b6ba03ca0aad",
+      "loaded_source_state": "matches_startup_snapshot",
+      "module_execution_count": 369,
+      "disk_source_sha256": "feb2b8ff1a43a87cd7ae5ba705b8be201f0eb1a18c3b222dbeeb6bb14bb5ed0f",
+      "disk_version": "0.21.315",
+      "disk_changed_since_startup": false,
+      "disk_changed_files": [],
+      "module_loading_policy": "immutable_package_snapshot",
+      "acceptance_policy": "three-layers-passing-v2",
+      "validation_hostname": "repo-env-validation"
+    },
+    "base_image": "python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3",
+    "platform": "linux/amd64",
+    "dockerfile_format": 6,
+    "provisioning_policy": {
+      "user": "0:0",
+      "exploration_no_new_privileges": true,
+      "scope": "bootstrap_installation_and_constructed_image",
+      "owner": "controller"
+    },
+    "plan_sha256": "b131f63e4e718e1799ec637472628f4146016d090046bb16c0fb6a5af477496c",
+    "dockerfile_sha256": "7d7152b5f6e9e39c3ec8e4058ca2d3daa9a2c9b535e9fd72ebf03e6d7b1b4391",
+    "source_manifest_sha256": "de4e4b77dbdf3d15255d691fd5205d9f01e1e3cc8653256c4315bda86ea1c5ee",
+    "harness_delivery": "controller_temporary_copy",
+    "runtime_contract_sha256": "234fbf63ddca8bfa05a7bcd69d6e3bf3f02c14a67ca89ac376418b2997f803d1",
+    "github_api_auth_configured": true,
+    "approved_wheel_recipes": {},
+    "resolved_manifest_sha256": "46d9760bff042ff7178a987d14c4d4f121a21e31bfd2d65740eeaa7b130fec07",
+    "frozen_input_sha256": {
+      "ci-recipe-evidence.json": "87ea0f663b2a10ac1054906e431ade52cdc983562b078bc9b6e0827c7e54b5a3",
+      "project-constraints.txt": "22965c0a109d646afb09cec3b7e8a83fa28c6b8a4bad54ac972a102202fead93",
+      "wheels/setuptools-84.2.1-py3-none-any.whl": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+    },
+    "frozen_wheel_recipes": {
+      "83c3aad04ab02e98e08504feeffe4db63a54c88170fbc08c9751a2f778d70ceb": "mkdir -p /opt/env-agent-wheels",
+      "0bf7b3683ceb09936d271b1b023e94623223751a75319aa9163c0df51e3fdbef": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools"
+    },
+    "frozen_wheel_restores": {},
+    "frozen_local_archives": [],
+    "frozen_installation_scopes": [
+      {
+        "step": "bootstrap-pip",
+        "python": null,
+        "constrained": false,
+        "reason": "unsupported_installation"
+      },
+      {
+        "step": "resolve-downgrade-f6d40b7ddebb",
+        "python": "/opt/venv/bin/python",
+        "constrained": false,
+        "reason": "historical_installation_preserves_original_constraints"
+      },
+      {
+        "step": "ci-test-prereq-01",
+        "python": "/opt/venv/bin/python",
+        "constrained": false,
+        "reason": "later_installation_environment_not_proven"
+      },
+      {
+        "step": "repair-dependencies-49237aa0f399",
+        "python": null,
+        "constrained": false,
+        "reason": "unsupported_installation"
+      }
+    ],
+    "frozen_index_restorations": {
+      "restore-frozen-index-ab068d8c6a094eae": {
+        "step": {
+          "id": "restore-frozen-index-ab068d8c6a094eae",
+          "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --no-deps annotated-types===0.8.0 anyio===4.16.0 certifi===2026.11.20 click===8.1.8 click-default-group===1.2.4 condense-json===1.1 distro===1.9.0 h11===0.16.0 httpcore===1.0.9 httpx===0.29.0 idna===3.21 iniconfig===2.3.1 jiter===0.19.0 llm===0.30 openai===1.55.3 packaging===26.4 pip===26.2.2 pluggy===1.7.0 puremagic===2.3.0 pydantic===2.14.4 pydantic-core===2.50.5 pygments===2.21.0 pytest===9.2.0 python-dateutil===4.0.0 python-ulid===4.2.0 pyyaml===6.0.4 setuptools===84.2.1 sniffio===1.3.1 sqlite-fts4===1.0.3 sqlite-migrate===0.1b1 sqlite-utils===3.37 tabulate===0.10.0 tqdm===4.70.1 typing-extensions===4.16.0 typing-inspection===0.4.5 tzdata===2026.6 && /opt/tools/pip/bin/python -m pip --python /opt/tools/pip/bin/python install --no-input --no-deps pip===25.1.1",
+          "cwd": ".",
+          "env": {
+            "PIP_REQUIREMENT": "",
+            "PIP_EDITABLE": "",
+            "PIP_CONSTRAINT": ""
+          }
+        },
+        "sha256": "9013fad49d60f639cbb4a7c4006b53a1653ac2b1b3fd4987288c991a64166e09"
+      }
+    },
+    "frozen_index_coverage": [
+      {
+        "python": "/opt/venv/bin/python",
+        "restored": true,
+        "excluded_non_index_packages": [
+          "llm-jq"
+        ],
+        "packages": 36,
+        "policy": "exact_versions_no_dependency_solve",
+        "step": "restore-frozen-index-ab068d8c6a094eae"
+      },
+      {
+        "python": "/opt/tools/pip/bin/python",
+        "restored": true,
+        "excluded_non_index_packages": [],
+        "packages": 1,
+        "policy": "exact_versions_no_dependency_solve",
+        "step": "restore-frozen-index-ab068d8c6a094eae"
+      }
+    ],
+    "dependency_guarantee": "scoped_constraints_final_index_restoration_and_hashed_build_wheels_with_full_inventory_comparison",
+    "test_baseline_sha256": "3dafc3517624e8c027bd129a10dda00d541e4b48b07c4e68edbd3d24dfae8c88"
+  },
+  "tool_versions": {},
+  "controller": {
+    "requested_python": null,
+    "requested_platform": null,
+    "host_architecture": "arm64",
+    "builder_mode": "temporary_container_checkpointed",
+    "test_network": "bridge",
+    "dependency_profile": "auto",
+    "vcs_prerequisites": {
+      "requirements": [],
+      "deferred": [
+        {
+          "step_id": "repair-dependencies-49237aa0f399",
+          "source": "repair-dependencies-49237aa0f399",
+          "reason": "unknown installer option: --report"
+        }
+      ]
+    },
+    "repository_services_enabled": true,
+    "managed_debian_transport": true,
+    "native_build_prerequisites": {
+      "policy": "source-capable-installation-v1",
+      "baseline": [
+        "build-essential",
+        "patch",
+        "pkg-config"
+      ],
+      "packages": [
+        "build-essential",
+        "patch",
+        "pkg-config"
+      ],
+      "consumers": [
+        {
+          "step": "bootstrap-pip",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "resolve-downgrade-f6d40b7ddebb",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "ci-test-prereq-01",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "prepare-build-wheels",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "repair-dependencies-49237aa0f399",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        }
+      ],
+      "build_commands": [],
+      "scope": "System build capabilities for direct and transitive source builds; not repository dependency declarations or proof of build success."
+    },
+    "target_platform": "linux/amd64",
+    "target_platform_source": "github_actions",
+    "target_platform_detail": ".github/workflows/test.yml:test runs-on='ubuntu-latest'",
+    "runtime_capabilities": {
+      "plan_field": "test.runtime_capabilities",
+      "repair_field": "test_updates.runtime_capabilities",
+      "allowed": [
+        "SETUID",
+        "SETGID"
+      ],
+      "default": [],
+      "scope": "Explicit opt-in for container-local uid/gid transitions required by real installed programs, for example sudo. Supply repository or runtime evidence and retain the original commands. These capabilities do not install sudo or configure a supervisor.",
+      "policy": "The controller retains cap-drop ALL, no-new-privileges, private PID namespaces, existing network policy and no host mounts; adds only the listed capabilities to fresh project validation containers. No privileged mode or other capabilities are supported.",
+      "verification": "Configuration is a hypothesis. The original commands and tests must execute successfully in Builder and fresh Evaluator; no stubs or synthetic success."
+    },
+    "process_session": {
+      "supported": {
+        "login_identity": "current_user"
+      },
+      "plan_field": "test.process_session",
+      "repair_field": "test_updates.process_session",
+      "scope": "Initialize the real Linux process login identity before unchanged tests; available to Builder and clean Evaluator. Does not replace Python APIs or stdin.",
+      "verification": "Runtime reports the observed loginuid/getlogin result; configuration alone is not success."
+    },
+    "service_requirements": {
+      "status": "unknown",
+      "configured_services": [],
+      "observations": [],
+      "runtime_verified": false,
+      "instruction": "No detected/configured services does not mean no service requirements. Inspect the selected tests and fixture lifecycle. Propose missing service support when evidence warrants it, or explain how the existing test setup provides it. Unknown alone does not block execution; validate any proposal with the original tests."
+    }
+  },
+  "artifact_source_hints": [],
+  "artifact_source_cache": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/.artifact-sources",
+  "artifact_run_history": "/Users/bin/Desktop/auto-env-agent-evaluate/runs"
+}
