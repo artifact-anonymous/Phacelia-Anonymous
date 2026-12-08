@@ -1,0 +1,588 @@
+{
+  "lanes": [
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:tox",
+      "kind": "single_provider",
+      "packages": [
+        "tox"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:typing-extensions",
+      "kind": "single_provider",
+      "packages": [
+        "typing-extensions"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:uv",
+      "kind": "single_provider",
+      "packages": [
+        "uv"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:virtualenv",
+      "kind": "single_provider",
+      "packages": [
+        "virtualenv"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:coupled",
+      "kind": "coupled_providers",
+      "packages": [
+        "tox",
+        "typing-extensions",
+        "uv",
+        "virtualenv"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [
+        "resolver:34488f7b8f3aeaaf"
+      ],
+      "id": "owner-0:future-packages",
+      "kind": "future_resolution",
+      "packages": []
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [
+        "resolver:34488f7b8f3aeaaf"
+      ],
+      "id": "owner-0:combined",
+      "kind": "providers_and_future_resolution",
+      "packages": [
+        "tox",
+        "typing-extensions",
+        "uv",
+        "virtualenv"
+      ]
+    }
+  ],
+  "diagnosis": {
+    "groups": [
+      {
+        "behavior_id": "behavior:3a5a086f7ebf97cb",
+        "intentional_error_input": "[testenv]\npackage=skip\nuv_seed = true",
+        "causal_chain": [
+          "Intentional input: the test deliberately enables uv_seed under CI and expects a seeded venv to contain only pip/setuptools/wheel on Python <3.12.",
+          "Parent API conversion: tox_uv._venv.UvVenv.create_python_env translates uv_seed=true into child argv flag --seed and resolves the interpreter request to /workspace/.tox/3.11/bin/python.",
+          "Child argv: /workspace/.tox/3.11/bin/uv venv -p /workspace/.tox/3.11/bin/python --allow-existing --seed /tmp/.../.tox/py creates the environment.",
+          "Child exit: the child succeeds (returncode 0); no visible child error is present.",
+          "Parent translation: tox then runs uv pip freeze inside the created env and the assertion compares the observed package set to the test expectation. The mismatch is caused by an extra transitive package, packaging==26.3, present in the child environment even though pip/setuptools/wheel were expected. This is an assertion-level environment-content divergence, not a child process failure."
+        ],
+        "alternatives": [
+          {
+            "lane_id": "owner-0:future-packages",
+            "supports": [
+              "Observed child environment metadata shows packaging 26.3 in the seeded venv; the future resolver policy for uv venv explicitly says it changes selection of packages installed by future resolver invocations and does not change installed executable version or argv parsing.",
+              "The child error is absent; the only failure signal is the package-set assertion, which is compatible with a resolver-policy change or dependency addition in the seeded environment."
+            ],
+            "against_or_unknown": [
+              "Shared evidence marks no observed conflict in the reporter environment and the child env, but unknown edges remain; this does not prove which upstream dependency introduced packaging.",
+              "Because the visible child run succeeded, the extra package could come from seed behavior, transitive dependency resolution, or baseline package policy; the child output alone does not identify which."
+            ]
+          },
+          {
+            "lane_id": "owner-0:combined",
+            "supports": [
+              "Combination of owner package state and future-resolution policy is compatible with the observation that packaging appears only in the child env and not in the test expectation.",
+              "The creator explicitly seeds the child venv, so packages in the child are owned by the child environment, not the reporter; the assertion should be evaluated against that child-owned package set."
+            ],
+            "against_or_unknown": [
+              "No direct evidence here distinguishes whether packaging was intentionally seeded, pulled in transitively, or inherited from a policy change."
+            ]
+          }
+        ],
+        "comparison": "Distinct intervention lanes differ mainly in where they intervene: the future-packages lane only affects package selection during later resolver invocations, while the combined lane also includes the owning reporter packages. Both fit the visible outcome better than any child-exit explanation because the child exited successfully. Neither lane requires a source/test code change conclusion; the observation is specifically an unexpected package-set member in the child environment."
+      },
+      {
+        "behavior_id": "behavior:c55dcb9b118ed8cc",
+        "intentional_error_input": "[tox]\nskip_missing_interpreters=true\n[testenv]\npackage=skip\nbase_python=1.0",
+        "causal_chain": [
+          "Intentional input: the tests request a missing interpreter spec (base_python=1.0) and expect tox to fail with code -1 when skip_missing_interpreters semantics are exercised.",
+          "Parent API conversion: UvVenv.create_python_env converts the base_python spec to uv argv. For this input it emits -p 1, not a normalized compatible version string.",
+          "Child argv: /workspace/.tox/3.11/bin/uv venv -p 1 --allow-existing -v /tmp/.../.tox/py.",
+          "Child exit: uv exits with code 1 and stderr says 'Invalid version request: Python <3 is not supported but 1 was requested.' This is the child’s actual failure mode.",
+          "Parent translation: tox_uv._venv.create_python_env treats exit_code 1 specially only when self.core['skip_missing_interpreters'] is true. In these tests the expected parent result is a skipped/missing-interpreter style failure code -1, but the observed parent result is code 1 instead. That means the parent did not translate the child’s failure into the expected missing-interpreter outcome in this path."
+        ],
+        "alternatives": [
+          {
+            "lane_id": "owner-0:tox",
+            "supports": [
+              "The failure is produced in the owner path that constructs the uv command; the child argv is invalid for uv's parser.",
+              "Observed stderr directly matches a parser/request rejection rather than a runtime environment problem, so the upstream issue is request construction/translation, not a successful child with wrong contents."
+            ],
+            "against_or_unknown": [
+              "This lane does not by itself explain why the parent returned code 1 instead of the test’s expected -1; that depends on tox/tox_uv skip-missing-interpreter translation behavior.",
+              "The test itself expects a parent-level translation, so a visible child error alone is insufficient to conclude the test is wrong."
+            ]
+          },
+          {
+            "lane_id": "owner-0:coupled",
+            "supports": [
+              "Coupled-provider lane fits because the observed behavior spans interpreter-spec translation and tox’s process-result handling.",
+              "The same child error appears under both tests, but only the parent translation path determines whether tox reports -1 or propagates 1."
+            ],
+            "against_or_unknown": [
+              "There is no evidence that changing unrelated provider packages is required; the visible failure is already explained by argv/request construction and parent exit translation."
+            ]
+          }
+        ],
+        "comparison": "This behavior is not a package-set issue. The decisive distinction is child argv/exit versus parent translation: the child clearly errors on the invalid request, and the unresolved part is whether tox's wrapper converts that into the expected -1 when skip_missing_interpreters applies. The future-resolution lane is irrelevant here because it does not alter argv parsing or exit-code translation in the running executable."
+      }
+    ]
+  },
+  "candidates": [
+    {
+      "lane_id": "owner-0:tox",
+      "id": "owner-0:tox",
+      "status": "invalid",
+      "reason": "behavior_reviews must cover every unresolved behavior exactly once: behavior:3a5a086f7ebf97cb, behavior:c55dcb9b118ed8cc. Read missing failure evidence; do not reduce all failures to the first assertion.",
+      "proposal": {
+        "lane_id": "owner-0:tox",
+        "status": "proposed",
+        "reason": "The missing fact for the missing-interpreter failures is whether tox 4.21.2 changes the wrapper path that should translate uv's exit 1 into the expected -1. tox is the only installed provider pinned in this single-provider lane, so it is a useful isolated experiment. It is not yet evidence of a fix.",
+        "dependency_updates": [
+          {
+            "python": "/workspace/.tox/3.11/bin/python",
+            "requirements": [
+              "tox==4.21.2"
+            ]
+          }
+        ],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:c55dcb9b118ed8cc",
+            "status": "planned",
+            "failure_refs": [
+              "run:1",
+              "run:2"
+            ],
+            "hypothesis": "Older tox may preserve the expected skip-missing-interpreters translation boundary for uv-backed venv creation, even though the current tox path propagated exit code 1.",
+            "prediction": "If this lane helps, the same tests should still invoke uv with the invalid -p 1 request, but tox should return -1 instead of 1 for the missing interpreter case while preserving the passing suite members.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:typing-extensions",
+      "id": "owner-0:typing-extensions",
+      "status": "invalid",
+      "reason": "behavior_reviews must cover every unresolved behavior exactly once: behavior:3a5a086f7ebf97cb, behavior:c55dcb9b118ed8cc. Read missing failure evidence; do not reduce all failures to the first assertion.",
+      "proposal": {
+        "lane_id": "owner-0:typing-extensions",
+        "status": "proposed",
+        "reason": "The tox/virtualenv metadata changed its imported typing-extensions requirement, but the failure evidence does not point to typing-extensions as the cause. Still, this is a clean single-provider comparison because tox and virtualenv both import it and the installed version is part of the active runtime.",
+        "dependency_updates": [
+          {
+            "python": "/workspace/.tox/3.11/bin/python",
+            "requirements": [
+              "typing-extensions==4.12.2"
+            ]
+          }
+        ],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:3a5a086f7ebf97cb",
+            "status": "planned",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "Lowering typing-extensions could alter an imported-provider edge that affects seeded child package selection, potentially removing the unexpected packaging package from the seeded venv.",
+            "prediction": "If relevant, the seeded CI venv should no longer report packaging in the final freeze set; otherwise the package set mismatch will remain unchanged.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:uv",
+      "id": "owner-0:uv",
+      "status": "invalid",
+      "reason": "Deferred candidates cannot carry executable changes"
+    },
+    {
+      "lane_id": "owner-0:virtualenv",
+      "id": "owner-0:virtualenv",
+      "status": "invalid",
+      "reason": "behavior_reviews must cover every unresolved behavior exactly once: behavior:3a5a086f7ebf97cb, behavior:c55dcb9b118ed8cc. Read missing failure evidence; do not reduce all failures to the first assertion.",
+      "proposal": {
+        "lane_id": "owner-0:virtualenv",
+        "status": "proposed",
+        "reason": "virtualenv is the other imported provider directly involved in child Python-spec discovery. A single-provider pin here is a useful comparison for the package-set anomaly because tox relies on virtualenv metadata while the failing assertion concerns child environment contents.",
+        "dependency_updates": [
+          {
+            "python": "/workspace/.tox/3.11/bin/python",
+            "requirements": [
+              "virtualenv==20.26.6"
+            ]
+          }
+        ],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:3a5a086f7ebf97cb",
+            "status": "planned",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "An older virtualenv may change the seeded environment creation path or the imported metadata edge that currently introduces packaging into the child freeze set.",
+            "prediction": "If this lane helps, the seeded child environment should freeze only pip, setuptools and wheel on Python <3.12; if not, packaging will still appear.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:coupled",
+      "id": "experiment:ef7f05d9f81e5dcd",
+      "status": "previously_executed",
+      "reason": "This exact executable plan already ran without progress; compare remaining alternatives.",
+      "proposal": {
+        "lane_id": "owner-0:coupled",
+        "status": "proposed",
+        "reason": "This group spans the two behaviors and the metadata shows all three provider pins are related to the active runtime. A coupled lane is appropriate as a comparison against single-provider lanes, but it remains only an experiment: the metadata changes are research leads, not proof of correctness.",
+        "dependency_updates": [
+          {
+            "python": "/workspace/.tox/3.11/bin/python",
+            "requirements": [
+              "tox==4.21.2",
+              "typing-extensions==4.12.2",
+              "uv==0.4.18",
+              "virtualenv==20.26.6"
+            ]
+          }
+        ],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:3a5a086f7ebf97cb",
+            "status": "planned",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "The combined provider set may recreate the published metadata boundary that avoids seeding packaging into the child venv.",
+            "prediction": "If the coupled lane helps, the CI-seeded child freeze should match the test expectation exactly.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          },
+          {
+            "behavior_id": "behavior:c55dcb9b118ed8cc",
+            "status": "planned",
+            "failure_refs": [
+              "run:1",
+              "run:2"
+            ],
+            "hypothesis": "The combined provider set may restore the skip-missing-interpreters translation boundary while keeping the active uv-backed execution path stable.",
+            "prediction": "If the coupled lane helps, tox should convert the child’s uv exit 1 into the expected parent code -1 for the missing-interpreter cases.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          }
+        ]
+      },
+      "metadata_audit": {
+        "conflicts": [],
+        "unknown": [],
+        "checked_edges": [
+          {
+            "package": "tox",
+            "requirement": "virtualenv>=20.26.6",
+            "selected_dependency": "20.26.6"
+          }
+        ],
+        "metadata_sources": [
+          {
+            "package": "tox",
+            "version": "4.21.2",
+            "source_url": "https://pypi.org/pypi/tox/4.21.2/json",
+            "available": true
+          },
+          {
+            "package": "typing-extensions",
+            "version": "4.12.2",
+            "source_url": "https://pypi.org/pypi/typing-extensions/4.12.2/json",
+            "available": true
+          },
+          {
+            "package": "uv",
+            "version": "0.4.18",
+            "source_url": "https://pypi.org/pypi/uv/0.4.18/json",
+            "available": true
+          },
+          {
+            "package": "virtualenv",
+            "version": "20.26.6",
+            "source_url": "https://pypi.org/pypi/virtualenv/20.26.6/json",
+            "available": true
+          }
+        ],
+        "scope": "Declared repository/Python bounds, explicit tuple edges and retained imported-parent requirements; resolver, API behavior and suite unexecuted",
+        "executed": false
+      },
+      "actions": {
+        "steps": [
+          {
+            "id": "repair-dependencies-e51cb970ca6d",
+            "command": "/opt/tools/pip/bin/python -m pip --python /workspace/.tox/3.11/bin/python install --no-input tox==4.21.2 typing-extensions==4.12.2 uv==0.4.18 virtualenv==20.26.6 && /opt/tools/pip/bin/python -m pip --python /workspace/.tox/3.11/bin/python check",
+            "cwd": ".",
+            "env": {}
+          }
+        ],
+        "test_env": {
+          "DIFF_AGAINST": "HEAD",
+          "PYTEST_ADDOPTS": "-vv --durations=20",
+          "UV_NO_SYNC": "1"
+        }
+      },
+      "behavior_reviews": [
+        {
+          "behavior_id": "behavior:3a5a086f7ebf97cb",
+          "status": "planned",
+          "failure_refs": [
+            "run:0"
+          ],
+          "hypothesis": "The combined provider set may recreate the published metadata boundary that avoids seeding packaging into the child venv.",
+          "prediction": "If the coupled lane helps, the CI-seeded child freeze should match the test expectation exactly.",
+          "target_python": "/workspace/.tox/3.11/bin/python"
+        },
+        {
+          "behavior_id": "behavior:c55dcb9b118ed8cc",
+          "status": "planned",
+          "failure_refs": [
+            "run:1",
+            "run:2"
+          ],
+          "hypothesis": "The combined provider set may restore the skip-missing-interpreters translation boundary while keeping the active uv-backed execution path stable.",
+          "prediction": "If the coupled lane helps, tox should convert the child’s uv exit 1 into the expected parent code -1 for the missing-interpreter cases.",
+          "target_python": "/workspace/.tox/3.11/bin/python"
+        }
+      ],
+      "prior_outcomes": [
+        {
+          "behavior_id": "behavior:3a5a086f7ebf97cb",
+          "python": "/workspace/.tox/3.11/bin/python",
+          "status": "unverified",
+          "requirements": [
+            "tox==4.21.2",
+            "typing-extensions==4.12.2",
+            "uv==0.4.18",
+            "virtualenv==20.26.6"
+          ],
+          "observed_combination": [
+            [
+              "tox",
+              "4.21.2"
+            ],
+            [
+              "typing-extensions",
+              "4.12.2"
+            ],
+            [
+              "uv",
+              "0.4.18"
+            ],
+            [
+              "virtualenv",
+              "20.26.6"
+            ]
+          ],
+          "combination_id": "294e60670050bc5a36d3d3083bf81c294190938428b9784baa230766e3fd5c03",
+          "scope": "This hypothesis is not disproven; its effective installation or behavior remains unverified."
+        },
+        {
+          "behavior_id": "behavior:c55dcb9b118ed8cc",
+          "python": "/workspace/.tox/3.11/bin/python",
+          "status": "unverified",
+          "requirements": [
+            "tox==4.21.2",
+            "typing-extensions==4.12.2",
+            "uv==0.4.18",
+            "virtualenv==20.26.6"
+          ],
+          "observed_combination": [
+            [
+              "tox",
+              "4.21.2"
+            ],
+            [
+              "typing-extensions",
+              "4.12.2"
+            ],
+            [
+              "uv",
+              "0.4.18"
+            ],
+            [
+              "virtualenv",
+              "20.26.6"
+            ]
+          ],
+          "combination_id": "e461d9fc848cf751b7ac0dd9f82bd10ded0c5f93131ef36759c7ba9ba21b5d23",
+          "scope": "This hypothesis is not disproven; its effective installation or behavior remains unverified."
+        }
+      ],
+      "history_scope": "Only this executed plan; different tuples and policies remain open"
+    },
+    {
+      "lane_id": "owner-0:future-packages",
+      "id": "owner-0:future-packages",
+      "status": "invalid",
+      "reason": "Deferred candidates cannot carry executable changes"
+    },
+    {
+      "lane_id": "owner-0:combined",
+      "id": "experiment:c19e4657117faf3f",
+      "status": "compiled",
+      "reason": "This is the only lane that can jointly test both documented hypotheses with their published metadata anchors: tox/typing-extensions/virtualenv for the package-set issue and tox/uv/virtualenv for the skip-missing-interpreters issue. It is broader than the single-provider lanes, but still a legitimate independent experiment because the behaviors involve multiple active providers.",
+      "proposal": {
+        "lane_id": "owner-0:combined",
+        "status": "proposed",
+        "reason": "This is the only lane that can jointly test both documented hypotheses with their published metadata anchors: tox/typing-extensions/virtualenv for the package-set issue and tox/uv/virtualenv for the skip-missing-interpreters issue. It is broader than the single-provider lanes, but still a legitimate independent experiment because the behaviors involve multiple active providers.",
+        "dependency_updates": [
+          {
+            "python": "/workspace/.tox/3.11/bin/python",
+            "requirements": [
+              "tox==4.21.2",
+              "typing-extensions==4.12.2",
+              "uv==0.4.18",
+              "virtualenv==20.26.6"
+            ]
+          }
+        ],
+        "resolver_updates": [
+          {
+            "target_id": "resolver:34488f7b8f3aeaaf",
+            "policy": "exclude_newer",
+            "before": "2026-10-11",
+            "rationale": "Pair the combined provider set with the published future-resolution policy to test whether later resolver invocations stop selecting the extra packaging dependency in the seeded venv."
+          }
+        ],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:3a5a086f7ebf97cb",
+            "status": "planned",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "The combined provider and resolver changes may remove the extra packaging dependency from the seeded CI venv.",
+            "prediction": "If successful, the child environment freeze should exactly equal pip/setuptools/wheel on Python <3.12.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          },
+          {
+            "behavior_id": "behavior:c55dcb9b118ed8cc",
+            "status": "planned",
+            "failure_refs": [
+              "run:1",
+              "run:2"
+            ],
+            "hypothesis": "The combined provider and resolver changes may also restore the missing-interpreter failure translation expected by the tests.",
+            "prediction": "If successful, tox should still invoke uv with the missing interpreter request but return -1 instead of 1.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          }
+        ]
+      },
+      "metadata_audit": {
+        "conflicts": [],
+        "unknown": [],
+        "checked_edges": [
+          {
+            "package": "tox",
+            "requirement": "virtualenv>=20.26.6",
+            "selected_dependency": "20.26.6"
+          }
+        ],
+        "metadata_sources": [
+          {
+            "package": "tox",
+            "version": "4.21.2",
+            "source_url": "https://pypi.org/pypi/tox/4.21.2/json",
+            "available": true
+          },
+          {
+            "package": "typing-extensions",
+            "version": "4.12.2",
+            "source_url": "https://pypi.org/pypi/typing-extensions/4.12.2/json",
+            "available": true
+          },
+          {
+            "package": "uv",
+            "version": "0.4.18",
+            "source_url": "https://pypi.org/pypi/uv/0.4.18/json",
+            "available": true
+          },
+          {
+            "package": "virtualenv",
+            "version": "20.26.6",
+            "source_url": "https://pypi.org/pypi/virtualenv/20.26.6/json",
+            "available": true
+          }
+        ],
+        "scope": "Declared repository/Python bounds, explicit tuple edges and retained imported-parent requirements; resolver, API behavior and suite unexecuted",
+        "executed": false
+      },
+      "actions": {
+        "steps": [
+          {
+            "id": "repair-dependencies-e51cb970ca6d",
+            "command": "/opt/tools/pip/bin/python -m pip --python /workspace/.tox/3.11/bin/python install --no-input tox==4.21.2 typing-extensions==4.12.2 uv==0.4.18 virtualenv==20.26.6 && /opt/tools/pip/bin/python -m pip --python /workspace/.tox/3.11/bin/python check",
+            "cwd": ".",
+            "env": {}
+          },
+          {
+            "id": "repair-resolver-b9f74cb60d1b",
+            "command": "# REA_RESOLVER_POLICY {\"before\": \"2026-10-11\", \"policy\": \"exclude_newer\", \"target\": {\"behavior_ids\": [\"behavior:3a5a086f7ebf97cb\"], \"changes\": \"Selection of packages installed by future resolver invocations\", \"does_not_change\": [\"installed executable version\", \"interpreter request parsing\", \"exit code translation in the running executable\"], \"executable\": \"/workspace/.tox/3.11/bin/uv\", \"id\": \"resolver:34488f7b8f3aeaaf\", \"identity\": \"logged_command; executable support is checked during provisioning\", \"nodeids\": [\"tests/test_tox_uv_installer.py::test_uv_install_in_ci_seed\"], \"policies\": [\"exclude_newer\"], \"reporter_python\": \"/workspace/.tox/3.11/bin/python\", \"scope\": \"test process and descendants that inherit the policy environment variable\", \"subcommand\": [\"venv\"]}, \"target_id\": \"resolver:34488f7b8f3aeaaf\", \"value\": \"2026-10-11\", \"variable\": \"UV_EXCLUDE_NEWER\"}\n/usr/local/bin/python -c 'import json, pathlib, subprocess\nr = subprocess.run(['\"'\"'/workspace/.tox/3.11/bin/uv'\"'\"', '\"'\"'venv'\"'\"', '\"'\"'--help'\"'\"'], capture_output=True, text=True, timeout=30)\nhelp_text = r.stdout + r.stderr\nif r.returncode or '\"'\"'--exclude-newer'\"'\"' not in help_text or '\"'\"'UV_EXCLUDE_NEWER'\"'\"' not in help_text:\n    raise SystemExit(\"Selected resolver does not advertise this policy: UV_EXCLUDE_NEWER\")\nprint('\"'\"'{\"resolver_policy_preflight\": {\"executable\": \"/workspace/.tox/3.11/bin/uv\", \"subcommand\": [\"venv\"], \"variable\": \"UV_EXCLUDE_NEWER\", \"value\": \"2026-10-11\"}}'\"'\"')\n'",
+            "cwd": ".",
+            "env": {}
+          }
+        ],
+        "test_env": {
+          "DIFF_AGAINST": "HEAD",
+          "PYTEST_ADDOPTS": "-vv --durations=20",
+          "UV_EXCLUDE_NEWER": "2026-10-11",
+          "UV_NO_SYNC": "1"
+        }
+      },
+      "behavior_reviews": [
+        {
+          "behavior_id": "behavior:3a5a086f7ebf97cb",
+          "status": "planned",
+          "failure_refs": [
+            "run:0"
+          ],
+          "hypothesis": "The combined provider and resolver changes may remove the extra packaging dependency from the seeded CI venv.",
+          "prediction": "If successful, the child environment freeze should exactly equal pip/setuptools/wheel on Python <3.12.",
+          "target_python": "/workspace/.tox/3.11/bin/python"
+        },
+        {
+          "behavior_id": "behavior:c55dcb9b118ed8cc",
+          "status": "planned",
+          "failure_refs": [
+            "run:1",
+            "run:2"
+          ],
+          "hypothesis": "The combined provider and resolver changes may also restore the missing-interpreter failure translation expected by the tests.",
+          "prediction": "If successful, tox should still invoke uv with the missing interpreter request but return -1 instead of 1.",
+          "target_python": "/workspace/.tox/3.11/bin/python"
+        }
+      ]
+    }
+  ],
+  "selection": null,
+  "executed": false,
+  "state_key": "1a3c64aafad62874cbf827dbe68690161004c145c811eee0451ca5fc0d7312e2"
+}

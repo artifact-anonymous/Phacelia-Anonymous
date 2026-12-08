@@ -1,0 +1,455 @@
+{
+  "lanes": [
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:tox",
+      "kind": "single_provider",
+      "packages": [
+        "tox"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:typing-extensions",
+      "kind": "single_provider",
+      "packages": [
+        "typing-extensions"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:uv",
+      "kind": "single_provider",
+      "packages": [
+        "uv"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:virtualenv",
+      "kind": "single_provider",
+      "packages": [
+        "virtualenv"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:coupled",
+      "kind": "coupled_providers",
+      "packages": [
+        "tox",
+        "typing-extensions",
+        "uv",
+        "virtualenv"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [
+        "resolver:34488f7b8f3aeaaf"
+      ],
+      "id": "owner-0:future-packages",
+      "kind": "future_resolution",
+      "packages": []
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [
+        "resolver:34488f7b8f3aeaaf"
+      ],
+      "id": "owner-0:combined",
+      "kind": "providers_and_future_resolution",
+      "packages": [
+        "tox",
+        "typing-extensions",
+        "uv",
+        "virtualenv"
+      ]
+    }
+  ],
+  "diagnosis": {
+    "groups": [
+      {
+        "behavior_id": "behavior:3a5a086f7ebf97cb",
+        "intentional_error_input": "The test intentionally enables CI and uv_seed=true, then asserts the seeded venv contains only pip on py>=3.12 or pip/setuptools/wheel on older py. The observed result includes packaging as well, so the child environment is valid but the package-set assertion no longer matches the created child state.",
+        "causal_chain": "Source: tests/test_tox_uv_installer.py::test_uv_install_in_ci_seed. Parent API: tox runs create_python_env in tox_uv._venv.UvVenv, which invokes child command '/workspace/.tox/3.11/bin/uv venv -p /workspace/.tox/3.11/bin/python --allow-existing --seed ...'. Child argv: uv creates the venv and seeds it. Child exit: success (returncode 0). Parent translation: tox reports success for the run, then the test inspects the freeze line and asserts a package set that omits packaging. The observed child environment metadata shows packaging==26.3 is present, and that package is attributable to the created environment rather than a reporter-side install.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:future-packages",
+            "supports": "A future resolver policy can change which packages the child seeding command installs without changing the reporter interpreter or the parent API translation. The evidence explicitly records a future resolver lane for uv venv with scope limited to descendants inheriting policy.",
+            "against_or_unknown": "No direct proof in the current failure that a policy variable caused packaging to appear; only the resulting child package set is observed."
+          },
+          {
+            "lane_id": "owner-0:uv",
+            "supports": "The child command is uv venv --seed, so uv is the owner of the seeded package set. The mismatch is in the created child environment, not in the reporter process.",
+            "against_or_unknown": "No child-side documentation or version-boundary evidence is provided here to explain why packaging is included; only that it is present."
+          },
+          {
+            "lane_id": "owner-0:coupled",
+            "supports": "Because the assertion depends on the created environment contents, a coupled provider explanation fits: child package selection changed while the parent merely observed it through freeze output.",
+            "against_or_unknown": "This lane is broader than necessary; the evidence already points more specifically to the child seeding behavior."
+          }
+        ]
+      },
+      {
+        "behavior_id": "behavior:5073d8cde9baee20",
+        "intentional_error_input": "The test intentionally requests tox to create an env from an absolute base_python path and expects the environment setup to succeed. The visible failure is an AttributeError raised while tox validates the base interpreter path, so the failure is not a bad test input; it is an API mismatch during parent-side conversion from path to PythonInfo.",
+        "causal_chain": "Source: tests/test_tox_uv_venv.py::test_uv_venv_spec_abs_path. Parent API: tox calls UvVenv._get_python(base_python), which for absolute paths delegates to VirtualEnv.get_virtualenv_py_info(base_path). Child argv: none yet for the failing case; the failure occurs before any env-creation child command is launched. Child exit: absent because the exception is raised in the parent process during configuration/validation. Parent translation: tox translates the exception into an internal error and returns code 2. The visible child error message alone does not identify whether the underlying cause is a wrong path, an incompatible virtualenv API, or a tox-to-virtualenv adapter issue; the stack shows the parent is calling a missing attribute on virtualenv.discovery.cached_py_info.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:virtualenv",
+            "supports": "The stack points into virtualenv.discovery.cached_py_info.PythonInfo, so the immediate failing owner is the virtualenv API surface expected by tox/tox_uv.",
+            "against_or_unknown": "The evidence does not prove virtualenv itself changed in this run; only that the imported API shape lacks the attribute expected by tox."
+          },
+          {
+            "lane_id": "owner-0:tox",
+            "supports": "tox is the parent API translator here: it loads base_python during config, calls python_spec_for_path, and converts the exception into session failure.",
+            "against_or_unknown": "tox is the propagation path, but the missing attribute originates in the child library interface, so tox alone is not the whole explanation."
+          },
+          {
+            "lane_id": "owner-0:coupled",
+            "supports": "The failure crosses tox_uv and virtualenv boundaries: tox_uv forwards the absolute path to virtualenv, and the parent later aborts on an unexpected API shape.",
+            "against_or_unknown": "No evidence yet that multiple package versions must be changed together; the immediate mechanism is an API mismatch at the boundary."
+          }
+        ]
+      },
+      {
+        "behavior_id": "behavior:fa3e5fb5f6677ce2",
+        "intentional_error_input": "The test intentionally configures an env name that should conflict with an explicit absolute base_python and expects a controlled configuration error. The run instead hits the same parent-side AttributeError while resolving base_python, so the expected conflict check is never reached.",
+        "causal_chain": "Source: tests/test_tox_uv_venv.py::test_uv_venv_spec_abs_path_conflict_ver. Parent API: tox loads base_python and validates it via UvVenv._get_python -> VirtualEnv.get_virtualenv_py_info. Child argv: none for the failing path; the exception occurs during config resolution before the environment-creation child command. Child exit: absent. Parent translation: tox reports internal error code 2, not the expected named conflict message. The stack shows the visible failure is upstream of the intended conflict logic, so the error text alone cannot be attributed to the test's intentional invalid input.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:virtualenv",
+            "supports": "The same missing virtualenv.discovery.cached_py_info.PythonInfo attribute blocks the interpreter-spec extraction used by the conflict check.",
+            "against_or_unknown": "We still do not know whether the missing attribute is due to library version drift or an adapter assumption; only the boundary failure is observed."
+          },
+          {
+            "lane_id": "owner-0:tox",
+            "supports": "tox is responsible for reaching the validation branch that would emit the conflict message, but it aborts earlier on the interpreter-info query.",
+            "against_or_unknown": "tox is not the upstream cause of the missing attribute, only the path that exposes it."
+          },
+          {
+            "lane_id": "owner-0:coupled",
+            "supports": "The test depends on both tox’s validation flow and virtualenv’s path introspection; a boundary mismatch can prevent the intended conflict translation from ever running.",
+            "against_or_unknown": "No direct evidence isolates a coupled version constraint versus a single API incompatibility."
+          }
+        ]
+      },
+      {
+        "behavior_id": "behavior:b53914f1e6ca3a45",
+        "intentional_error_input": "The test intentionally configures an env name that should conflict with an explicit absolute base_python and expects a controlled conflict message for implementation mismatch. The observed failure is again the same AttributeError during base_python resolution, so the intended invalid-input path is never exercised.",
+        "causal_chain": "Source: tests/test_tox_uv_venv.py::test_uv_venv_spec_abs_path_conflict_impl. Parent API: tox resolves base_python by calling UvVenv._get_python, which delegates absolute-path inspection to VirtualEnv.get_virtualenv_py_info. Child argv: none for the failing path; the exception occurs before env creation. Child exit: absent. Parent translation: tox exits with internal error 2 instead of a clean conflict report. The visible child-side error is not evidence that the implementation mismatch itself is wrong; it only shows the parent could not inspect the interpreter because of the missing virtualenv API attribute.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:virtualenv",
+            "supports": "The missing attribute in virtualenv.discovery.cached_py_info is the direct failing edge in the parent validation path.",
+            "against_or_unknown": "No observation proves the attribute is absent because of this specific environment combination versus general API drift."
+          },
+          {
+            "lane_id": "owner-0:tox",
+            "supports": "tox’s validation layer is where the conflict should be detected and where the exception becomes a run failure.",
+            "against_or_unknown": "tox is not the lowest-level source of the AttributeError; it is the translator that exposes it."
+          },
+          {
+            "lane_id": "owner-0:coupled",
+            "supports": "The behavior spans tox, tox_uv and virtualenv: tox asks for validation, tox_uv forwards the absolute path, virtualenv lookup fails, and tox reports the internal error.",
+            "against_or_unknown": "The evidence does not show whether the failure requires coordinated package changes or only one incompatible boundary."
+          }
+        ]
+      }
+    ]
+  },
+  "candidates": [
+    {
+      "lane_id": "owner-0:tox",
+      "id": "owner-0:tox",
+      "status": "deferred",
+      "reason": "No useful experiment from the published metadata: tox 4.21.2 already appears in the observed failing and partially-verified environments, and changing tox alone did not address the remaining failures. The active failures are a child-package-set mismatch and a virtualenv API mismatch, so tox-only pinning would be an unverified repeat rather than a distinct lane experiment.",
+      "proposal": {
+        "lane_id": "owner-0:tox",
+        "status": "deferred",
+        "reason": "No useful experiment from the published metadata: tox 4.21.2 already appears in the observed failing and partially-verified environments, and changing tox alone did not address the remaining failures. The active failures are a child-package-set mismatch and a virtualenv API mismatch, so tox-only pinning would be an unverified repeat rather than a distinct lane experiment.",
+        "dependency_updates": [],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:3a5a086f7ebf97cb",
+            "status": "deferred",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "Changing tox alone is unlikely to remove packaging from the seeded child environment because the mismatch is in uv-seeded child contents, not in tox’s reporter translation.",
+            "prediction": "No targeted effect expected on the freeze line unless a coupled child-package policy also changes.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:typing-extensions",
+      "id": "owner-0:typing-extensions",
+      "status": "deferred",
+      "reason": "No useful experiment for the active failures. typing-extensions is already observed at 4.16.0 in the failing environment and the remaining failing behaviors do not involve the typing_extensions import path or a documented boundary change here.",
+      "proposal": {
+        "lane_id": "owner-0:typing-extensions",
+        "status": "deferred",
+        "reason": "No useful experiment for the active failures. typing-extensions is already observed at 4.16.0 in the failing environment and the remaining failing behaviors do not involve the typing_extensions import path or a documented boundary change here.",
+        "dependency_updates": [],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:5073d8cde9baee20",
+            "status": "deferred",
+            "failure_refs": [
+              "run:1"
+            ],
+            "hypothesis": "This failure is caused by virtualenv.cached_py_info API shape, not typing-extensions.",
+            "prediction": "Changing typing-extensions alone should not alter the AttributeError path.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:uv",
+      "id": "owner-0:uv",
+      "status": "deferred",
+      "reason": "The observed uv version is already pinned in the failing environment, and the metadata provides no alternative uv release evidence beyond the current 0.4.18 lane. Repeating uv-only pinning would not be an independent new experiment, and no documented boundary is supplied that links uv version to the virtualenv.cached_py_info AttributeError.",
+      "proposal": {
+        "lane_id": "owner-0:uv",
+        "status": "deferred",
+        "reason": "The observed uv version is already pinned in the failing environment, and the metadata provides no alternative uv release evidence beyond the current 0.4.18 lane. Repeating uv-only pinning would not be an independent new experiment, and no documented boundary is supplied that links uv version to the virtualenv.cached_py_info AttributeError.",
+        "dependency_updates": [],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:3a5a086f7ebf97cb",
+            "status": "deferred",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "uv version alone is not sufficient to explain the unexpected packaging seed set; the child package policy likely governs that output.",
+            "prediction": "uv-only changes would need evidence of a different seed policy effect to be actionable.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:virtualenv",
+      "id": "experiment:fa82fb17889d4044",
+      "status": "compiled",
+      "reason": "Single-provider lane with the only published candidate that directly targets the observed API boundary. The failure stack shows tox/tox_uv calling virtualenv.discovery.cached_py_info.PythonInfo and raising AttributeError; the metadata provides virtualenv 20.26.6 as the first release under declared bounds and it is the smallest independent experiment for that boundary.",
+      "proposal": {
+        "lane_id": "owner-0:virtualenv",
+        "status": "proposed",
+        "reason": "Single-provider lane with the only published candidate that directly targets the observed API boundary. The failure stack shows tox/tox_uv calling virtualenv.discovery.cached_py_info.PythonInfo and raising AttributeError; the metadata provides virtualenv 20.26.6 as the first release under declared bounds and it is the smallest independent experiment for that boundary.",
+        "dependency_updates": [
+          {
+            "python": "/workspace/.tox/3.11/bin/python",
+            "requirements": [
+              "virtualenv==20.26.6"
+            ]
+          }
+        ],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:5073d8cde9baee20",
+            "status": "planned",
+            "failure_refs": [
+              "run:1"
+            ],
+            "hypothesis": "An older virtualenv release may restore the cached_py_info.PythonInfo API expected by tox when resolving an absolute base_python path.",
+            "prediction": "The test should move past interpreter introspection and no longer fail with the AttributeError in cached_py_info.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          },
+          {
+            "behavior_id": "behavior:fa3e5fb5f6677ce2",
+            "status": "planned",
+            "failure_refs": [
+              "run:2"
+            ],
+            "hypothesis": "The same virtualenv API boundary likely blocks the conflict-verification branch before tox can emit the expected env-name/base-python conflict message.",
+            "prediction": "If compatibility is restored, the run should fail with the intended conflict text instead of an internal error.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          },
+          {
+            "behavior_id": "behavior:b53914f1e6ca3a45",
+            "status": "planned",
+            "failure_refs": [
+              "run:3"
+            ],
+            "hypothesis": "The implementation-conflict case shares the same absolute-path interpreter introspection path and should be affected by the same virtualenv boundary fix.",
+            "prediction": "If virtualenv 20.26.6 matches tox’s expectation, the conflict message should become observable in result.out.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          },
+          {
+            "behavior_id": "behavior:3a5a086f7ebf97cb",
+            "status": "deferred",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "This failure is a child-environment package-set mismatch from uv seed behavior, not a virtualenv API issue.",
+            "prediction": "No direct change is expected from virtualenv-only pinning; this lane is deferred for this group because it addresses a different mechanism.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          }
+        ]
+      },
+      "metadata_audit": {
+        "conflicts": [],
+        "unknown": [],
+        "checked_edges": [],
+        "metadata_sources": [
+          {
+            "package": "virtualenv",
+            "version": "20.26.6",
+            "source_url": "https://pypi.org/pypi/virtualenv/20.26.6/json",
+            "available": true
+          }
+        ],
+        "scope": "Declared repository/Python bounds, explicit tuple edges and retained imported-parent requirements; resolver, API behavior and suite unexecuted",
+        "executed": false
+      },
+      "actions": {
+        "steps": [
+          {
+            "id": "repair-dependencies-0dcd42e9e2b9",
+            "command": "/opt/tools/pip/bin/python -m pip --python /workspace/.tox/3.11/bin/python install --no-input virtualenv==20.26.6 && /opt/tools/pip/bin/python -m pip --python /workspace/.tox/3.11/bin/python check",
+            "cwd": ".",
+            "env": {}
+          }
+        ],
+        "test_env": {
+          "DIFF_AGAINST": "HEAD",
+          "PYTEST_ADDOPTS": "-vv --durations=20",
+          "UV_NO_SYNC": "1"
+        }
+      },
+      "behavior_reviews": [
+        {
+          "behavior_id": "behavior:5073d8cde9baee20",
+          "status": "planned",
+          "failure_refs": [
+            "run:1"
+          ],
+          "hypothesis": "An older virtualenv release may restore the cached_py_info.PythonInfo API expected by tox when resolving an absolute base_python path.",
+          "prediction": "The test should move past interpreter introspection and no longer fail with the AttributeError in cached_py_info.",
+          "target_python": "/workspace/.tox/3.11/bin/python"
+        },
+        {
+          "behavior_id": "behavior:fa3e5fb5f6677ce2",
+          "status": "planned",
+          "failure_refs": [
+            "run:2"
+          ],
+          "hypothesis": "The same virtualenv API boundary likely blocks the conflict-verification branch before tox can emit the expected env-name/base-python conflict message.",
+          "prediction": "If compatibility is restored, the run should fail with the intended conflict text instead of an internal error.",
+          "target_python": "/workspace/.tox/3.11/bin/python"
+        },
+        {
+          "behavior_id": "behavior:b53914f1e6ca3a45",
+          "status": "planned",
+          "failure_refs": [
+            "run:3"
+          ],
+          "hypothesis": "The implementation-conflict case shares the same absolute-path interpreter introspection path and should be affected by the same virtualenv boundary fix.",
+          "prediction": "If virtualenv 20.26.6 matches tox’s expectation, the conflict message should become observable in result.out.",
+          "target_python": "/workspace/.tox/3.11/bin/python"
+        },
+        {
+          "behavior_id": "behavior:3a5a086f7ebf97cb",
+          "status": "deferred",
+          "failure_refs": [
+            "run:0"
+          ],
+          "hypothesis": "This failure is a child-environment package-set mismatch from uv seed behavior, not a virtualenv API issue.",
+          "prediction": "No direct change is expected from virtualenv-only pinning; this lane is deferred for this group because it addresses a different mechanism.",
+          "target_python": "/workspace/.tox/3.11/bin/python"
+        }
+      ]
+    },
+    {
+      "lane_id": "owner-0:coupled",
+      "id": "owner-0:coupled",
+      "status": "invalid",
+      "reason": "missing or duplicate candidate"
+    },
+    {
+      "lane_id": "owner-0:future-packages",
+      "id": "owner-0:future-packages",
+      "status": "invalid",
+      "reason": "Use an absolute YYYY-MM-DD resolver cutoff",
+      "proposal": {
+        "lane_id": "owner-0:future-packages",
+        "status": "proposed",
+        "reason": "Independent resolver-policy lane targeting only descendant package selection. The observed evidence shows the seeded child environment unexpectedly includes packaging, while the controller notes a future resolver lane whose scope can affect packages installed by descendant uv invocations without changing the installed parser or exit translation.",
+        "dependency_updates": [],
+        "resolver_updates": [
+          {
+            "target_id": "resolver:34488f7b8f3aeaaf",
+            "policy": "exclude_newer",
+            "before": "YYYY-MM-DD only for exclude_newer",
+            "rationale": "Test whether a future package-selection policy changes the packages seeded by uv venv in the child environment, which is the only observed mechanism for the packaging mismatch."
+          }
+        ],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:3a5a086f7ebf97cb",
+            "status": "planned",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "A future resolver policy may alter the package set installed into the seeded child venv and potentially remove the unexpected packaging package from the freeze output.",
+            "prediction": "The child environment package set may change; if packaging disappears, the assertion should match the older expected set for the relevant Python version.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          },
+          {
+            "behavior_id": "behavior:5073d8cde9baee20",
+            "status": "deferred",
+            "failure_refs": [
+              "run:1"
+            ],
+            "hypothesis": "This group is unrelated to resolver policy because the failure occurs before env creation, at virtualenv API lookup.",
+            "prediction": "No useful signal is expected from resolver-only changes for the cached_py_info AttributeError.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          },
+          {
+            "behavior_id": "behavior:fa3e5fb5f6677ce2",
+            "status": "deferred",
+            "failure_refs": [
+              "run:2"
+            ],
+            "hypothesis": "This group is blocked earlier by the same interpreter-introspection failure, so package-selection policy will not reach the intended conflict branch.",
+            "prediction": "No useful signal is expected from resolver-only changes for the internal error.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          },
+          {
+            "behavior_id": "behavior:b53914f1e6ca3a45",
+            "status": "deferred",
+            "failure_refs": [
+              "run:3"
+            ],
+            "hypothesis": "Resolver policy does not address the absolute-path interpreter introspection failure in the conflict implementation case.",
+            "prediction": "No useful signal is expected from resolver-only changes for the internal error.",
+            "target_python": "/workspace/.tox/3.11/bin/python"
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:combined",
+      "id": "owner-0:combined",
+      "status": "invalid",
+      "reason": "missing or duplicate candidate"
+    }
+  ],
+  "selection": null,
+  "executed": false,
+  "state_key": "e35f509ab41659918f187ffe2f856348d64c5678ac7fb418ae9dcf9d9c147c67"
+}

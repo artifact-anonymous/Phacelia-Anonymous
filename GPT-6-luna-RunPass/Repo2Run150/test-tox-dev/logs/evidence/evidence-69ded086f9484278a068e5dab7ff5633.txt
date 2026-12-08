@@ -1,0 +1,167 @@
+{
+  "lanes": [
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:tox",
+      "kind": "single_provider",
+      "packages": [
+        "tox"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:typing-extensions",
+      "kind": "single_provider",
+      "packages": [
+        "typing-extensions"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:uv",
+      "kind": "single_provider",
+      "packages": [
+        "uv"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:virtualenv",
+      "kind": "single_provider",
+      "packages": [
+        "virtualenv"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:coupled",
+      "kind": "coupled_providers",
+      "packages": [
+        "tox",
+        "typing-extensions",
+        "uv",
+        "virtualenv"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [
+        "resolver:34488f7b8f3aeaaf"
+      ],
+      "id": "owner-0:future-packages",
+      "kind": "future_resolution",
+      "packages": []
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [
+        "resolver:34488f7b8f3aeaaf"
+      ],
+      "id": "owner-0:combined",
+      "kind": "providers_and_future_resolution",
+      "packages": [
+        "tox",
+        "typing-extensions",
+        "uv",
+        "virtualenv"
+      ]
+    }
+  ],
+  "diagnosis": {
+    "groups": [
+      {
+        "behavior_id": "behavior:3a5a086f7ebf97cb",
+        "intentional_error_input": "The test intentionally requests uv to seed a new virtual environment (`uv venv ... --seed`) and then asserts the seeded package set. The observed mismatch is not a child crash; it is a package-set assertion against a valid venv creation result.",
+        "causal_chain": "Source/test expectation -> tox_uv._venv.UvVenv.create_python_env constructs child argv with `uv venv ... --seed` -> child uv creates a venv and seeds extra package(s) -> child exits 0 -> parent tox reports success and the test inspects the frozen package set -> assertion fails because `packaging` is present in the child environment in addition to the expected seed packages.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:future-packages",
+            "supports": "This lane explicitly changes future resolver selection for `uv venv` and is scoped to descendants inheriting the policy environment. The observed environment already shows `packaging 26.3` in the child venv, which is consistent with a resolver-policy/seed-set effect rather than reporter-package mutation.",
+            "against_or_unknown": "It does not by itself prove why `packaging` was selected; it only indicates a future-child package-selection mechanism can alter the installed set. No evidence here shows the reporter environment changed or that source/test must change."
+          },
+          {
+            "lane_id": "owner-0:uv",
+            "supports": "The creator path is directly through `uv venv` in `src/tox_uv/_venv.py`, and the child environment metadata shows `uv 0.13.0` plus seeded packages. The extra `packaging` package is present in the child, so the visible error is downstream of uv's seeding/package resolution behavior, not parent argv parsing.",
+            "against_or_unknown": "The logs do not identify whether `packaging` came from uv's seed bundle, a dependency of seeded tooling, or another resolver path. A visible child package alone does not identify the upstream cause."
+          },
+          {
+            "lane_id": "owner-0:tox",
+            "supports": "Parent tox translated the child's successful exit into a normal run, and the failure is only at the test's package-set assertion layer. That matches a parent translation of child success into a test-visible mismatch.",
+            "against_or_unknown": "Tox itself is not shown altering the package set; it is only the orchestrator/reporting layer."
+          }
+        ],
+        "distinguishings": {
+          "parent_api_conversion": "`UvVenv.create_python_env` builds the child argv and invokes `execute(...)`; this is the parent-to-child boundary.",
+          "child_argv": "`/workspace/.tox/3.11/bin/uv venv -p /workspace/.tox/3.11/bin/python --allow-existing --seed ...`.",
+          "child_exit": "exit code 0 for the successful seed case.",
+          "parent_translation": "tox reports OK, but the test's package-set assertion fails because the actual freeze output includes `packaging`."
+        }
+      },
+      {
+        "behavior_id": "behavior:7fac02a7fdaf3cb6",
+        "intentional_error_input": "The tests intentionally request a missing interpreter via `base_python=1.0` and expect tox/uv to classify that as a missing-interpreter failure, not an invalid version-spec parse error.",
+        "causal_chain": "Source/test expectation -> `UvVenv.create_python_env` converts `base_python=1.0` into child argv `uv venv -p 1 --allow-existing -v ...` -> child uv interprets `-p 1` as an explicit Python request -> child exits 2 with `Invalid version request: Python <3 is not supported but 1 was requested.` -> parent tox propagates exit code 2 -> test expected -1 for skipped missing interpreter and therefore fails.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:future-packages",
+            "supports": "This lane is unrelated to these failures because they are driven by interpreter-spec handling, not package selection. The logs show a direct parse error before any environment contents matter.",
+            "against_or_unknown": "No evidence links future resolution policy to the `-p 1` parse failure."
+          },
+          {
+            "lane_id": "owner-0:uv",
+            "supports": "The visible child stderr comes from uv itself and the failure is specifically `Invalid version request`; that is a child-argv/child-exit mechanism at the uv layer. The parent code path in `src/tox_uv/_venv.py` maps `base_python=1.0` to `version_spec = '1'`, which is the direct trigger for the child error.",
+            "against_or_unknown": "The logs do not prove whether the intended semantics should be 'skip missing interpreter' or 'hard fail'; they only show that the current argument conversion lands in a child parser error rather than the expected missing-interpreter classification."
+          },
+          {
+            "lane_id": "owner-0:tox",
+            "supports": "Parent translation is visible in the mismatch between expected process failure code `-1/1` and observed code `2`; tox receives the uv exit and reports it upward unchanged.",
+            "against_or_unknown": "Tox is not the source of the parse error; it only surfaces the child exit."
+          }
+        ],
+        "distinguishings": {
+          "parent_api_conversion": "The Python request is collapsed to `version_spec = '1'` in `create_python_env`.",
+          "child_argv": "`uv venv -p 1 --allow-existing -v <envdir>`.",
+          "child_exit": "uv exits 2 with an explicit invalid-version-request error.",
+          "parent_translation": "tox returns code 2 to the test instead of the expected skip/fail classification."
+        }
+      },
+      {
+        "behavior_id": "behavior:fb94566bc523063e",
+        "intentional_error_input": "Same intentional missing-interpreter scenario as above, but with `skip_missing_interpreters=false`, so the suite expects a direct failure code 1 rather than a skip.",
+        "causal_chain": "Source/test expectation -> parent converts `base_python=1.0` into `uv venv -p 1 --allow-existing -v ...` -> child uv rejects the explicit version request and exits 2 -> parent tox propagates 2 -> the test expected 1 and fails.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:future-packages",
+            "supports": "Not relevant; no package-selection issue is implicated in the logs.",
+            "against_or_unknown": "No evidence of future-resolver influence on this error."
+          },
+          {
+            "lane_id": "owner-0:uv",
+            "supports": "The same child stderr demonstrates the upstream mechanism: uv parses `-p 1` as an invalid explicit request. This is a direct child exit cause, not a reporter-side package or installation issue.",
+            "against_or_unknown": "The child error alone does not establish whether tox's conversion of `base_python` to `1` is intended or whether a different interpreter-spec boundary is needed; it only shows the current mechanism fails in uv."
+          },
+          {
+            "lane_id": "owner-0:tox",
+            "supports": "Parent translation of exit code 2 to the test-visible result is what breaks the assertion expecting 1.",
+            "against_or_unknown": "Tox does not generate the invalid-version message; it relays the child outcome."
+          }
+        ],
+        "distinguishings": {
+          "parent_api_conversion": "`base_python=1.0` becomes `version_spec='1'`.",
+          "child_argv": "`uv venv -p 1 --allow-existing -v <envdir>`.",
+          "child_exit": "uv exits 2 with `Invalid version request`.",
+          "parent_translation": "test sees code 2 instead of expected code 1."
+        }
+      }
+    ]
+  },
+  "candidates": [],
+  "selection": null,
+  "executed": false,
+  "state_key": "b39441062c1506ea6a1c99e2192984207966ddd5eef2c5f948fa707ca195c1a1"
+}

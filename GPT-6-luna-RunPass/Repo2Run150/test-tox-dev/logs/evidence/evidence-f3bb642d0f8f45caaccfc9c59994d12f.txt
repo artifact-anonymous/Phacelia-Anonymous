@@ -1,0 +1,438 @@
+{
+  "lanes": [
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:tox",
+      "kind": "single_provider",
+      "packages": [
+        "tox"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:typing-extensions",
+      "kind": "single_provider",
+      "packages": [
+        "typing-extensions"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:uv",
+      "kind": "single_provider",
+      "packages": [
+        "uv"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:virtualenv",
+      "kind": "single_provider",
+      "packages": [
+        "virtualenv"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:coupled",
+      "kind": "coupled_providers",
+      "packages": [
+        "tox",
+        "typing-extensions",
+        "uv",
+        "virtualenv"
+      ]
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [
+        "resolver:34488f7b8f3aeaaf"
+      ],
+      "id": "owner-0:future-packages",
+      "kind": "future_resolution",
+      "packages": []
+    },
+    {
+      "python": "/workspace/.tox/3.11/bin/python",
+      "resolver_ids": [
+        "resolver:34488f7b8f3aeaaf"
+      ],
+      "id": "owner-0:combined",
+      "kind": "providers_and_future_resolution",
+      "packages": [
+        "tox",
+        "typing-extensions",
+        "uv",
+        "virtualenv"
+      ]
+    }
+  ],
+  "diagnosis": {
+    "groups": [
+      {
+        "behavior_id": "behavior:3a5a086f7ebf97cb",
+        "intentional_error_input": "The test intentionally requests uv to seed a new virtual environment (`uv venv ... --seed`) and then asserts the seeded package set. The observed mismatch is not a child crash; it is a package-set assertion against a valid venv creation result.",
+        "causal_chain": "Source/test expectation -> tox_uv._venv.UvVenv.create_python_env constructs child argv with `uv venv ... --seed` -> child uv creates a venv and seeds extra package(s) -> child exits 0 -> parent tox reports success and the test inspects the frozen package set -> assertion fails because `packaging` is present in the child environment in addition to the expected seed packages.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:future-packages",
+            "supports": "This lane explicitly changes future resolver selection for `uv venv` and is scoped to descendants inheriting the policy environment. The observed environment already shows `packaging 26.3` in the child venv, which is consistent with a resolver-policy/seed-set effect rather than reporter-package mutation.",
+            "against_or_unknown": "It does not by itself prove why `packaging` was selected; it only indicates a future-child package-selection mechanism can alter the installed set. No evidence here shows the reporter environment changed or that source/test must change."
+          },
+          {
+            "lane_id": "owner-0:uv",
+            "supports": "The creator path is directly through `uv venv` in `src/tox_uv/_venv.py`, and the child environment metadata shows `uv 0.13.0` plus seeded packages. The extra `packaging` package is present in the child, so the visible error is downstream of uv's seeding/package resolution behavior, not parent argv parsing.",
+            "against_or_unknown": "The logs do not identify whether `packaging` came from uv's seed bundle, a dependency of seeded tooling, or another resolver path. A visible child package alone does not identify the upstream cause."
+          },
+          {
+            "lane_id": "owner-0:tox",
+            "supports": "Parent tox translated the child's successful exit into a normal run, and the failure is only at the test's package-set assertion layer. That matches a parent translation of child success into a test-visible mismatch.",
+            "against_or_unknown": "Tox itself is not shown altering the package set; it is only the orchestrator/reporting layer."
+          }
+        ],
+        "distinguishings": {
+          "parent_api_conversion": "`UvVenv.create_python_env` builds the child argv and invokes `execute(...)`; this is the parent-to-child boundary.",
+          "child_argv": "`/workspace/.tox/3.11/bin/uv venv -p /workspace/.tox/3.11/bin/python --allow-existing --seed ...`.",
+          "child_exit": "exit code 0 for the successful seed case.",
+          "parent_translation": "tox reports OK, but the test's package-set assertion fails because the actual freeze output includes `packaging`."
+        }
+      },
+      {
+        "behavior_id": "behavior:7fac02a7fdaf3cb6",
+        "intentional_error_input": "The tests intentionally request a missing interpreter via `base_python=1.0` and expect tox/uv to classify that as a missing-interpreter failure, not an invalid version-spec parse error.",
+        "causal_chain": "Source/test expectation -> `UvVenv.create_python_env` converts `base_python=1.0` into child argv `uv venv -p 1 --allow-existing -v ...` -> child uv interprets `-p 1` as an explicit Python request -> child exits 2 with `Invalid version request: Python <3 is not supported but 1 was requested.` -> parent tox propagates exit code 2 -> test expected -1 for skipped missing interpreter and therefore fails.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:future-packages",
+            "supports": "This lane is unrelated to these failures because they are driven by interpreter-spec handling, not package selection. The logs show a direct parse error before any environment contents matter.",
+            "against_or_unknown": "No evidence links future resolution policy to the `-p 1` parse failure."
+          },
+          {
+            "lane_id": "owner-0:uv",
+            "supports": "The visible child stderr comes from uv itself and the failure is specifically `Invalid version request`; that is a child-argv/child-exit mechanism at the uv layer. The parent code path in `src/tox_uv/_venv.py` maps `base_python=1.0` to `version_spec = '1'`, which is the direct trigger for the child error.",
+            "against_or_unknown": "The logs do not prove whether the intended semantics should be 'skip missing interpreter' or 'hard fail'; they only show that the current argument conversion lands in a child parser error rather than the expected missing-interpreter classification."
+          },
+          {
+            "lane_id": "owner-0:tox",
+            "supports": "Parent translation is visible in the mismatch between expected process failure code `-1/1` and observed code `2`; tox receives the uv exit and reports it upward unchanged.",
+            "against_or_unknown": "Tox is not the source of the parse error; it only surfaces the child exit."
+          }
+        ],
+        "distinguishings": {
+          "parent_api_conversion": "The Python request is collapsed to `version_spec = '1'` in `create_python_env`.",
+          "child_argv": "`uv venv -p 1 --allow-existing -v <envdir>`.",
+          "child_exit": "uv exits 2 with an explicit invalid-version-request error.",
+          "parent_translation": "tox returns code 2 to the test instead of the expected skip/fail classification."
+        }
+      },
+      {
+        "behavior_id": "behavior:fb94566bc523063e",
+        "intentional_error_input": "Same intentional missing-interpreter scenario as above, but with `skip_missing_interpreters=false`, so the suite expects a direct failure code 1 rather than a skip.",
+        "causal_chain": "Source/test expectation -> parent converts `base_python=1.0` into `uv venv -p 1 --allow-existing -v ...` -> child uv rejects the explicit version request and exits 2 -> parent tox propagates 2 -> the test expected 1 and fails.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:future-packages",
+            "supports": "Not relevant; no package-selection issue is implicated in the logs.",
+            "against_or_unknown": "No evidence of future-resolver influence on this error."
+          },
+          {
+            "lane_id": "owner-0:uv",
+            "supports": "The same child stderr demonstrates the upstream mechanism: uv parses `-p 1` as an invalid explicit request. This is a direct child exit cause, not a reporter-side package or installation issue.",
+            "against_or_unknown": "The child error alone does not establish whether tox's conversion of `base_python` to `1` is intended or whether a different interpreter-spec boundary is needed; it only shows the current mechanism fails in uv."
+          },
+          {
+            "lane_id": "owner-0:tox",
+            "supports": "Parent translation of exit code 2 to the test-visible result is what breaks the assertion expecting 1.",
+            "against_or_unknown": "Tox does not generate the invalid-version message; it relays the child outcome."
+          }
+        ],
+        "distinguishings": {
+          "parent_api_conversion": "`base_python=1.0` becomes `version_spec='1'`.",
+          "child_argv": "`uv venv -p 1 --allow-existing -v <envdir>`.",
+          "child_exit": "uv exits 2 with `Invalid version request`.",
+          "parent_translation": "test sees code 2 instead of expected code 1."
+        }
+      }
+    ]
+  },
+  "candidates": [
+    {
+      "lane_id": "owner-0:tox",
+      "id": "owner-0:tox",
+      "status": "invalid",
+      "reason": "behavior_reviews requires behavior_id/status/failure_refs/hypothesis/prediction/target_python",
+      "proposal": {
+        "lane_id": "owner-0:tox",
+        "status": "proposed",
+        "reason": "Directly relevant to the package-seed mismatch behavior in the parent orchestrator; the published metadata shows tox 4.21.2 relaxes the tox-side dependency floor while remaining within the declared bounds, so it is a useful alternative parent/runtime comparison. This is a partial repair comparison, not evidence of a fix.",
+        "dependency_updates": [
+          {
+            "python": "/workspace/.tox/3.11/bin/python",
+            "requirements": [
+              "tox==4.21.2"
+            ]
+          }
+        ],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:3a5a086f7ebf97cb",
+            "status": "planned",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "A tox-side change in how the child venv seed/freeze result is reported or interpreted could alter whether the extra child package set is surfaced in the test-visible assertion.",
+            "prediction": "If tox is contributing to the mismatch, the child environment package set or the freeze reporting path may change under tox 4.21.2 while the same `uv venv --seed` command still succeeds."
+          },
+          {
+            "behavior_id": "behavior:7fac02a7fdaf3cb6",
+            "status": "deferred",
+            "failure_refs": [
+              "run:1"
+            ],
+            "hypothesis": "Not a tox-version issue; the failure is a child uv parse error from `-p 1` before any tox behavior can affect semantics.",
+            "prediction": "No useful tox-only experiment is expected to change uv's invalid-version parsing."
+          },
+          {
+            "behavior_id": "behavior:fb94566bc523063e",
+            "status": "deferred",
+            "failure_refs": [
+              "run:2"
+            ],
+            "hypothesis": "Same child-argv parse failure as behavior:7fac02a7fdaf3cb6; tox version change is unlikely to alter the child parser's rejection of `-p 1`.",
+            "prediction": "No useful tox-only experiment is expected to change the child exit code 2."
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:typing-extensions",
+      "id": "owner-0:typing-extensions",
+      "status": "invalid",
+      "reason": "Deferred candidates cannot carry executable changes"
+    },
+    {
+      "lane_id": "owner-0:uv",
+      "id": "owner-0:uv",
+      "status": "invalid",
+      "reason": "behavior_reviews requires behavior_id/status/failure_refs/hypothesis/prediction/target_python",
+      "proposal": {
+        "lane_id": "owner-0:uv",
+        "status": "proposed",
+        "reason": "Directly implicated by the child command and stderr; testing the first published release under the declared bounds is the most targeted alternative uv runtime comparison available from the published metadata.",
+        "dependency_updates": [
+          {
+            "python": "/workspace/.tox/3.11/bin/python",
+            "requirements": [
+              "uv==0.4.18"
+            ]
+          }
+        ],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:3a5a086f7ebf97cb",
+            "status": "planned",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "A different uv version may seed a different package set for `uv venv --seed`, which could remove or explain the unexpected `packaging` package in the child environment.",
+            "prediction": "The freeze output from the child venv may change, particularly the presence/absence of `packaging`."
+          },
+          {
+            "behavior_id": "behavior:7fac02a7fdaf3cb6",
+            "status": "planned",
+            "failure_refs": [
+              "run:1"
+            ],
+            "hypothesis": "uv version 0.4.18 may handle the `-p 1` interpreter request differently or yield a different exit classification, which would test whether the parse error is version-specific.",
+            "prediction": "The child stderr/exit code may differ from the current `Invalid version request` code 2."
+          },
+          {
+            "behavior_id": "behavior:fb94566bc523063e",
+            "status": "planned",
+            "failure_refs": [
+              "run:2"
+            ],
+            "hypothesis": "Same as the previous behavior: a different uv release may change the interpreter-request handling boundary.",
+            "prediction": "The child stderr/exit code may differ from the current `Invalid version request` code 2."
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:virtualenv",
+      "id": "owner-0:virtualenv",
+      "status": "invalid",
+      "reason": "behavior_reviews requires behavior_id/status/failure_refs/hypothesis/prediction/target_python",
+      "proposal": {
+        "lane_id": "owner-0:virtualenv",
+        "status": "proposed",
+        "reason": "Directly relevant because tox declares virtualenv as a dependency and the source imports its PythonSpec helper. The candidate metadata includes a lower released version that remains under the project floor, making it a valid partial-repair comparison.",
+        "dependency_updates": [
+          {
+            "python": "/workspace/.tox/3.11/bin/python",
+            "requirements": [
+              "virtualenv==20.26.6"
+            ]
+          }
+        ],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:3a5a086f7ebf97cb",
+            "status": "planned",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "virtualenv's PythonSpec and related metadata may influence how the child environment or seedable venv is described, potentially affecting the observed package set in the seeded child environment.",
+            "prediction": "The child venv metadata or freeze result may change under the older virtualenv release."
+          },
+          {
+            "behavior_id": "behavior:7fac02a7fdaf3cb6",
+            "status": "planned",
+            "failure_refs": [
+              "run:1"
+            ],
+            "hypothesis": "The base_python-to-version-spec conversion path uses virtualenv helpers for interpreter discovery; changing virtualenv may alter the derived request or the missing-interpreter classification boundary.",
+            "prediction": "The child command or the resulting exit classification may differ from code 2."
+          },
+          {
+            "behavior_id": "behavior:fb94566bc523063e",
+            "status": "planned",
+            "failure_refs": [
+              "run:2"
+            ],
+            "hypothesis": "Same interpreter-discovery boundary as above, with skip_missing_interpreters=false.",
+            "prediction": "The child command or resulting exit classification may differ from code 2."
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:coupled",
+      "id": "owner-0:coupled",
+      "status": "invalid",
+      "reason": "behavior_reviews requires behavior_id/status/failure_refs/hypothesis/prediction/target_python",
+      "proposal": {
+        "lane_id": "owner-0:coupled",
+        "status": "proposed",
+        "reason": "A coupled lane is useful here because tox, uv, typing-extensions, and virtualenv jointly participate in the observed behavior path. This is an alternative runtime combination, not a sequence, and can test whether the current failure depends on the combined provider set.",
+        "dependency_updates": [
+          {
+            "python": "/workspace/.tox/3.11/bin/python",
+            "requirements": [
+              "tox==4.21.2",
+              "uv==0.4.18",
+              "virtualenv==20.26.6",
+              "typing-extensions==4.12.2"
+            ]
+          }
+        ],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:3a5a086f7ebf97cb",
+            "status": "planned",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "The unexpected seed package set may be sensitive to the combined tox/uv/virtualenv stack rather than any single provider.",
+            "prediction": "The seeded child package set may differ from the observed `packaging`-inclusive set."
+          },
+          {
+            "behavior_id": "behavior:7fac02a7fdaf3cb6",
+            "status": "planned",
+            "failure_refs": [
+              "run:1"
+            ],
+            "hypothesis": "Interpreter-request parsing or classification may depend on the combined tox/uv/virtualenv stack.",
+            "prediction": "The child exit code or stderr may differ from code 2."
+          },
+          {
+            "behavior_id": "behavior:fb94566bc523063e",
+            "status": "planned",
+            "failure_refs": [
+              "run:2"
+            ],
+            "hypothesis": "Same combined-stack boundary as above.",
+            "prediction": "The child exit code or stderr may differ from code 2."
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:future-packages",
+      "id": "owner-0:future-packages",
+      "status": "invalid",
+      "reason": "Deferred candidates cannot carry executable changes"
+    },
+    {
+      "lane_id": "owner-0:combined",
+      "id": "owner-0:combined",
+      "status": "invalid",
+      "reason": "behavior_reviews requires behavior_id/status/failure_refs/hypothesis/prediction/target_python",
+      "proposal": {
+        "lane_id": "owner-0:combined",
+        "status": "proposed",
+        "reason": "A coupled providers-plus-future-resolution lane is informative as a comparison to the existing unresolved state, but only as an alternative environment. It can separate provider-version effects from the future resolver policy's effect on descendant package selection.",
+        "dependency_updates": [
+          {
+            "python": "/workspace/.tox/3.11/bin/python",
+            "requirements": [
+              "tox==4.21.2",
+              "uv==0.4.18",
+              "virtualenv==20.26.6",
+              "typing-extensions==4.12.2"
+            ]
+          }
+        ],
+        "resolver_updates": [
+          {
+            "target_id": "resolver:34488f7b8f3aeaaf",
+            "policy": "exclude_newer",
+            "before": "unbounded",
+            "rationale": "Only as a comparison lane; no date boundary is claimed here because the metadata does not provide one."
+          }
+        ],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:3a5a086f7ebf97cb",
+            "status": "planned",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "The combination of older providers plus future resolution may alter the child seed set in a way that removes the extra `packaging` dependency.",
+            "prediction": "The child freeze output may change from the current set."
+          },
+          {
+            "behavior_id": "behavior:7fac02a7fdaf3cb6",
+            "status": "planned",
+            "failure_refs": [
+              "run:1"
+            ],
+            "hypothesis": "The combined lane may alter interpreter discovery and the child `-p 1` handling boundary, though this is weaker evidence than the uv-only lane.",
+            "prediction": "The child exit code or stderr may differ from code 2."
+          },
+          {
+            "behavior_id": "behavior:fb94566bc523063e",
+            "status": "planned",
+            "failure_refs": [
+              "run:2"
+            ],
+            "hypothesis": "Same combined-lane interpreter boundary as above.",
+            "prediction": "The child exit code or stderr may differ from code 2."
+          }
+        ]
+      }
+    }
+  ],
+  "selection": null,
+  "executed": false,
+  "state_key": "b39441062c1506ea6a1c99e2192984207966ddd5eef2c5f948fa707ca195c1a1"
+}
