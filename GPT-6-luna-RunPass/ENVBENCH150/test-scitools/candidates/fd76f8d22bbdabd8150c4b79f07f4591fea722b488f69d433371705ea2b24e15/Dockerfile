@@ -1,0 +1,388 @@
+# syntax=docker/dockerfile:1
+FROM python:3.10-slim-bookworm@sha256:5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370
+LABEL org.opencontainers.image.revision="e6e3d5ac1d90b8851b9625a2b3df2af1a14f168f"
+WORKDIR /workspace
+COPY source/ /workspace/
+COPY inputs/ /opt/env-agent-inputs/
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+ENV PATH="/opt/env-agent-tools/bin:/opt/venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    SHELL="/bin/bash" \
+    VIRTUAL_ENV="/opt/venv"
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:0:bd28161506345d5db4fdb0e20031c4cd5fc2b5c049e78daf7e619e47c2bcb8dc; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; mkdir -p /opt/env-agent-wheels
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:1:2a68b7d77d02f6a8c47a8760783990f4f1747e05100b03b2070542eea892f279; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends git) || (sleep 2 && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends git))
+
+RUN <<'REPO_ENV_STEP'
+printf '%s\n' REPO_ENV_AGENT_STEP:2:fcc6fb2513241ef76fa20898c2b957d29e15599d933137223e4b22bc6e0e7667; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; /usr/local/bin/python - <<'PY'
+import hashlib, json, os, shutil, subprocess, sys
+requirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': '688e89a78186ad83d69aa23e122e066d0e68586d5e29a27c9dc3cf7d20161ac7', 'commit': 'e6e3d5ac1d90b8851b9625a2b3df2af1a14f168f'}
+def fail(message):
+    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)
+    raise SystemExit(2)
+def git(*args):
+    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode:
+        fail('Git metadata inspection failed: ' + result.stderr.strip())
+    return result.stdout.strip()
+if shutil.which('git') is None:
+    fail('Git is required by the package version source but is not installed.')
+if os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):
+    fail('The package version source must use this checkout, not an enclosing Git repository.')
+head = git('rev-parse', 'HEAD')
+if requirements.get('commit') and head != requirements['commit']:
+    fail('The version-source checkout differs from the pinned commit.')
+shallow = git('rev-parse', '--is-shallow-repository')
+if requirements['requires_history'] and shallow != 'false':
+    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')
+tags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')
+digest = hashlib.sha256(tags.encode()).hexdigest()
+if requirements['requires_tags']:
+    if requirements.get('tags_complete') is False:
+        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')
+    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:
+        fail('Version tags differ from the acquired source snapshot.')
+print(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,
+                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))
+
+PY
+REPO_ENV_STEP
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:3:ce1799a101e1d0ab0073c5e77d485eea486eb63ba65327506caea885434cacf8; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends build-essential patch pkg-config) || (sleep 2 && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends build-essential patch pkg-config))
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:4:2c616a68be81cf84899b6961a8923c320c8765412a0f852a3c623756a56fc70e; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; export VIRTUAL_ENV=''; /usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip
+
+RUN <<'REPO_ENV_STEP'
+printf '%s\n' REPO_ENV_AGENT_STEP:5:5cebc57c3696f55c5631a4ef0c50fab036dce72f9b5f6758ffd6ea900d08c4ff; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; export VIRTUAL_ENV=''; /usr/local/bin/python -c 'version = '"'"'2.10.0'"'"'
+release = {'"'"'build'"'"': '"'"'2.10.0-0'"'"', '"'"'sha256'"'"': {'"'"'linux-64'"'"': '"'"'701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd'"'"', '"'"'linux-aarch64'"'"': '"'"'3bb56786e21b9b24024f599fe9185b4a59dc3f9f59937a42311ee583adbbb23c'"'"'}}
+
+import hashlib
+import json
+import os
+import platform
+from pathlib import Path
+import shutil
+import subprocess
+import urllib.request
+
+arch = {'"'"'x86_64'"'"': '"'"'linux-64'"'"', '"'"'aarch64'"'"': '"'"'linux-aarch64'"'"'}.get(platform.machine())
+if platform.system() != '"'"'Linux'"'"' or arch not in release['"'"'sha256'"'"']:
+    raise RuntimeError('"'"'Micromamba adapter supports Linux amd64/arm64 only'"'"')
+url = ('"'"'https://github.com/mamba-org/micromamba-releases/releases/download/'"'"'
+       + release['"'"'build'"'"'] + '"'"'/micromamba-'"'"' + arch)
+with urllib.request.urlopen(url, timeout=120) as response:
+    raw = response.read(32000001)
+    expected_size = response.headers.get('"'"'Content-Length'"'"')
+if len(raw) > 32000000:
+    raise RuntimeError('"'"'Micromamba binary exceeds limit'"'"')
+if expected_size is not None and len(raw) != int(expected_size):
+    raise RuntimeError('"'"'incomplete-download: Micromamba Content-Length mismatch'"'"')
+sha256 = hashlib.sha256(raw).hexdigest()
+if sha256 != release['"'"'sha256'"'"'][arch]:
+    raise RuntimeError('"'"'Micromamba SHA256 mismatch (hash check failed): expected '"'"'
+                       + release['"'"'sha256'"'"'][arch] + '"'"', received '"'"' + sha256)
+target = Path('"'"'/opt/tools/micromamba'"'"')
+target.mkdir(parents=True, exist_ok=True)
+staging = target / '"'"'.bootstrap'"'"'
+binary = staging / '"'"'micromamba'"'"'
+receipt_path = staging / '"'"'bootstrap-receipt.json'"'"'
+# Installation steps are serial. Exclusive creation also rejects concurrent
+# bootstraps, while literal paths remain auditable by the source-write guard.
+staging.mkdir(mode=0o700)
+try:
+    binary.write_bytes(raw)
+    binary.chmod(0o755)
+    actual_version = subprocess.check_output(
+        [str(binary), '"'"'--version'"'"'], text=True, stderr=subprocess.STDOUT, timeout=30).strip()
+    if actual_version != version:
+        raise RuntimeError('"'"'Micromamba version mismatch: '"'"' + actual_version)
+    info = json.loads(subprocess.check_output(
+        [str(binary), '"'"'info'"'"', '"'"'--json'"'"'], text=True, stderr=subprocess.STDOUT, timeout=30))
+    if info.get('"'"'libmamba version'"'"') != version or not info.get('"'"'curl version'"'"'):
+        raise RuntimeError('"'"'Micromamba runtime identity is incomplete or inconsistent'"'"')
+    # Keep library identity, not config paths, channels or credentials.
+    runtime = {key: info[key] for key in (
+        '"'"'libmamba version'"'"', '"'"'curl version'"'"', '"'"'libarchive version'"'"', '"'"'platform'"'"', '"'"'virtual packages'"'"')
+        if key in info}
+    receipt = {'"'"'tool'"'"': '"'"'micromamba'"'"', '"'"'version'"'"': actual_version, '"'"'build'"'"': release['"'"'build'"'"'],
+               '"'"'platform'"'"': arch, '"'"'url'"'"': url, '"'"'sha256'"'"': sha256, '"'"'bytes'"'"': len(raw), '"'"'runtime'"'"': runtime}
+    receipt_text = json.dumps(receipt, sort_keys=True)
+    receipt_path.write_text(receipt_text + '"'"'\n'"'"')
+    os.replace(binary, target / '"'"'micromamba'"'"')
+    os.replace(receipt_path, target / '"'"'bootstrap-receipt.json'"'"')
+finally:
+    shutil.rmtree(staging)
+print('"'"'[native-tool-bootstrap] '"'"' + receipt_text, flush=True)
+'
+REPO_ENV_STEP
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:6:08f36e8e26f6d5b20e37f00f70fa355a57ad18aef379b06ae6854febdd9193ca; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; export MAMBA_ROOT_PREFIX=/opt/mamba; export VIRTUAL_ENV=''; /opt/tools/micromamba/micromamba create --yes --prefix /opt/venv -c conda-forge python=3.10 pip conda
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:7:68e96fe6f8b0c73f99e1767985bea713e772ded87d69c44866c45bfa80167fca; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; export VIRTUAL_ENV=''; /usr/local/bin/python -m venv /opt/tools/nox && /opt/tools/pip/bin/python -m pip --python /opt/tools/nox/bin/python install --no-input nox==2025.2.9 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/nox/bin/nox /opt/env-agent-tools/bin/nox
+
+RUN <<'REPO_ENV_STEP'
+printf '%s\n' REPO_ENV_AGENT_STEP:8:b64817b713604b990a5305c70e81819fa4b4bff2e882d299a73307b9acdcd91a; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; export CACHE_WEEKS=2; export CI=true; export ENV_NAME=ci-tests; export GITHUB_ACTIONS=true; export IRIS_TEST_DATA_VERSION=2.24; /usr/local/bin/python -c 'import os,subprocess
+def resolve_part(kind,value):
+ if kind=='"'"'literal'"'"': return value
+ if kind=='"'"'env'"'"': return os.environ[value]
+ if kind!='"'"'command'"'"': raise ValueError('"'"'Unsupported environment value'"'"')
+ result=subprocess.run(['"'"'/bin/bash'"'"','"'"'--noprofile'"'"','"'"'--norc'"'"','"'"'-e'"'"','"'"'-o'"'"','"'"'pipefail'"'"','"'"'-c'"'"',value],check=True,stdout=subprocess.PIPE,text=True)
+ return result.stdout.rstrip('"'"'\n'"'"')
+import json,os,shlex,sys; writes=json.loads(sys.argv[1]); pending={}; paths=[]
+for w in writes:
+ v='"'"''"'"'.join(resolve_part(kind,value) for kind,value in w['"'"'parts'"'"'])
+ if any(c in v for c in '"'"'\r\n\0'"'"'): raise ValueError('"'"'Multiline environment values are unsupported'"'"')
+ if w['"'"'destination'"'"']=='"'"'GITHUB_PATH'"'"': paths.insert(0,v)
+ else: pending[w['"'"'key'"'"']]=v
+if paths: pending['"'"'PATH'"'"']='"'"':'"'"'.join(paths+[pending.get('"'"'PATH'"'"',os.environ.get('"'"'PATH'"'"','"'"''"'"'))])
+with open('"'"'/opt/env-agent-runtime.env'"'"','"'"'a'"'"') as f:
+ for k,v in pending.items(): f.write('"'"'export '"'"'+k+'"'"'='"'"'+shlex.quote(v)+'"'"'\n'"'"')
+' '[{"destination": "GITHUB_ENV", "key": "CACHE_PERIOD", "parts": [["literal", ""], ["command", "date +%Y"], ["literal", "."], ["command", "expr $(date +%U) / ${CACHE_WEEKS}"]]}, {"destination": "GITHUB_ENV", "key": "LOCK_FILE", "parts": [["literal", "requirements/locks/py"], ["command", "echo 3.10 | tr -d '"'"'.'"'"'"], ["literal", "-linux-64.lock"]]}]'
+REPO_ENV_STEP
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:9:a3f0fa01ac2e463974258e3d2a0851d24c32bdfa7b74d7e963e273f8aea2b96e; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends ca-certificates unzip wget && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends ca-certificates unzip wget) || (sleep 2 && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends ca-certificates unzip wget))
+
+RUN <<'REPO_ENV_STEP'
+printf '%s\n' REPO_ENV_AGENT_STEP:10:989a32f44d10271e3debd44981c964a718549038c2b3e8dc39d14cdf5eaebfef; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; export CI=true; export ENV_NAME=ci-tests; export GITHUB_ACTIONS=true; export GITHUB_ACTION_PATH=/workspace/.github/workflows/composite/iris-data-cache; export IRIS_TEST_DATA_VERSION=2.24; wget --quiet https://github.com/SciTools/iris-test-data/archive/v2.24.zip -O iris-test-data.zip
+unzip -q iris-test-data.zip
+mv iris-test-data-2.24 ~/iris-test-data
+REPO_ENV_STEP
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:11:d56c5e1f9d5355c191419e647983308c54ab114093d07c8931350bd5704f4482; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; mkdir -p /opt/mamba/envs /opt/env-agent-tools/bin && ln -sfn /opt/venv /opt/mamba/envs/ci-tests && ln -sf /opt/tools/micromamba/micromamba /opt/env-agent-tools/bin/conda && printf '%s\n' 'export CONDA_PREFIX=/opt/venv' 'export MAMBA_ROOT_PREFIX=/opt/mamba' 'export PATH=/opt/venv/bin:$PATH' >> /opt/env-agent-runtime.env
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:12:86cf4a56ccf0cc7a54d0e5db04008ef334185e5ab76f718d34375889a3c1e073; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; /usr/local/bin/python -c 'import json,os,subprocess; expected=json.loads(subprocess.check_output(['"'"'/opt/venv/bin/python'"'"',"-c",'"'"'import json,sys; print(json.dumps(sys.prefix))'"'"'],text=True)); actual=json.loads(subprocess.check_output(["python","-c",'"'"'import json,sys; print(json.dumps(sys.prefix))'"'"'],text=True)); active=os.environ.get("CONDA_PREFIX",""); assert active and os.path.realpath(active)==os.path.realpath(expected) and os.path.realpath(actual)==os.path.realpath(expected) and os.path.isdir(os.path.join(expected,"conda-meta")), ("ci_conda_environment_mismatch",{"expected":expected,"python":actual,"active":active,"context":'"'"'after activation: unmodeled_action:conda-incubator/setup-miniconda@v3#step-6'"'"'})'
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:13:9562cea88f20f54e20838b7ed5efb2c7dfd4fec6359b421ee01ff350a7e4dcc9; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; mkdir -p /opt/venv/envs /etc/conda /opt/mamba && ln -sfn /opt/venv /opt/venv/envs/ci-tests && for file in /etc/conda/condarc /etc/conda/.mambarc /root/.condarc /root/.mambarc /opt/mamba/.mambarc /opt/venv/.mambarc; do printf 'channels:\n  - conda-forge\n  - defaults\n' > "$file"; done
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:14:157971f8f35ac3db84f8878f4b079b49cc3065be002d2bfcc002fb46fea97787; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; export CI=true; export ENV_NAME=ci-tests; export GITHUB_ACTIONS=true; export GITHUB_ACTION_PATH=/workspace/.github/workflows/composite/conda-env-cache; export IRIS_TEST_DATA_VERSION=2.24; conda install --quiet --name ci-tests cartopy nox pip
+
+RUN <<'REPO_ENV_STEP'
+printf '%s\n' REPO_ENV_AGENT_STEP:15:529f826735c9d19e0cfdd7ad4c19dbdf5dd7ca0a4c8c0af3f7c3d42640b45531; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; export CI=true; export ENV_NAME=ci-tests; export GITHUB_ACTIONS=true; export IRIS_TEST_DATA_VERSION=2.24; conda info
+conda list
+REPO_ENV_STEP
+
+RUN <<'REPO_ENV_STEP'
+printf '%s\n' REPO_ENV_AGENT_STEP:16:4aed141f0a6c997cccb4ee2c8db268a7446b8b4872f6d99218b0859f241c395d; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; export CARTOPY_FEATURE=https://raw.githubusercontent.com/SciTools/cartopy/v0.20.0/tools/cartopy_feature_download.py; export CARTOPY_SHARE_DIR='~/.local/share/cartopy'; export CI=true; export ENV_NAME=ci-tests; export GITHUB_ACTIONS=true; export GITHUB_ACTION_PATH=/workspace/.github/workflows/composite/cartopy-cache; export IRIS_TEST_DATA_VERSION=2.24; /usr/local/bin/python -c 'import json,os,re,sys
+p=json.loads(sys.argv[1])
+pattern=re.compile(r'"'"'\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}'"'"')
+def replace(match):
+    name=match.group(1)
+    value=os.environ.get(name)
+    if value is None:
+        raise ValueError('"'"'Missing CI runtime environment binding: '"'"'+name)
+    if len(value)>4096 or not re.fullmatch(r'"'"'[A-Za-z0-9_./:+@= -]*'"'"',value):
+        raise ValueError('"'"'Unsupported CI runtime scalar binding: '"'"'+name)
+    return value
+source=pattern.sub(replace,p['"'"'command'"'"'])
+shell=(['"'"'/bin/sh'"'"','"'"'-eu'"'"'] if p['"'"'shell'"'"']=='"'"'sh'"'"' else
+       ['"'"'/bin/bash'"'"','"'"'--noprofile'"'"','"'"'--norc'"'"','"'"'-euo'"'"','"'"'pipefail'"'"'])
+os.execve(shell[0],shell+['"'"'-c'"'"',source],dict(os.environ))' '{"command": "# Require to explicitly activate the environment within the composite action.\nsource ${{ env.CONDA }}/etc/profile.d/conda.sh >/dev/null 2>&1\nconda activate ci-tests\nwget --quiet ${CARTOPY_FEATURE}\nmkdir -p ${CARTOPY_SHARE_DIR}\n# Requires a pre-installed version of cartopy within the environment.\npython cartopy_feature_download.py physical --output ${CARTOPY_SHARE_DIR} --no-warn", "shell": "bash"}'
+REPO_ENV_STEP
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:17:7d5b831e9ae4147608d779dcaacabf77297f77373b1cd316d1b099464b956d73; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; /opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .
+
+RUN <<'REPO_ENV_STEP'
+printf '%s\n' REPO_ENV_AGENT_STEP:18:3cedfbb9cf7a909a85a81b24acf1fdcf068d2d8d0123485554d6783162780a2e; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; /usr/local/bin/python - <<'PY'
+import subprocess
+from pip._vendor.packaging.specifiers import SpecifierSet
+version = subprocess.check_output(['/opt/venv/bin/python', '-c',
+    'import platform; print(platform.python_version())'], text=True).strip()
+if version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))
+constraints = ['>=3.10']
+if not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))
+PY
+REPO_ENV_STEP
+
+RUN <<'REPO_ENV_STEP'
+printf '%s\n' REPO_ENV_AGENT_STEP:19:0eb9510050806740897886ada8086f3f24a8faef33c4c2cba16705fbb6642fb7; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; /usr/local/bin/python - <<'PY'
+import subprocess
+import sys
+probe = """
+from importlib.util import find_spec
+if find_spec('pytest') is None:
+    raise SystemExit(42)
+"""
+result = subprocess.run(['/opt/venv/bin/python', '-c', probe])
+if result.returncode == 42:
+    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))
+raise SystemExit(result.returncode)
+PY
+REPO_ENV_STEP
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:20:4b35d744862b1af1da739616874f6222e268ec178cf03b4c4335c3ba51f4bf8d; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=64' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools_scm>=8.0'
+
+RUN <<'REPO_ENV_STEP'
+printf '%s\n' REPO_ENV_AGENT_STEP:21:3c2536b816168afb2226d57dec63c15fcf7e87215da9b0e1d4c10e9404ec98a7; if [ "${PIP_CACHE_DIR+set}" != set ]; then export PIP_CACHE_DIR=/opt/env-agent-cache/pip; fi; if [ "${PIP_DEFAULT_TIMEOUT+set}" != set ]; then export PIP_DEFAULT_TIMEOUT=120; fi; if [ "${PIP_DISABLE_PIP_VERSION_CHECK+set}" != set ]; then export PIP_DISABLE_PIP_VERSION_CHECK=1; fi; if [ "${PIP_FIND_LINKS+set}" != set ]; then export PIP_FIND_LINKS=/opt/env-agent-wheels; fi; if [ "${PIP_NO_CACHE_DIR+set}" != set ]; then export PIP_NO_CACHE_DIR=''; fi; if [ "${PIP_NO_INPUT+set}" != set ]; then export PIP_NO_INPUT=1; fi; if [ "${PIP_RETRIES+set}" != set ]; then export PIP_RETRIES=5; fi; if [ "${POETRY_CACHE_DIR+set}" != set ]; then export POETRY_CACHE_DIR=/opt/env-agent-cache/poetry; fi; if [ "${UV_CACHE_DIR+set}" != set ]; then export UV_CACHE_DIR=/opt/env-agent-cache/uv; fi; if [ "${UV_NO_CACHE+set}" != set ]; then export UV_NO_CACHE=false; fi; if test -f /opt/env-agent-runtime.env; then source /opt/env-agent-runtime.env; fi; /opt/tools/nox/bin/python -c 'def runtime_tool_probe(tool, modules, installer_python=None):
+    """Observe this interpreter and exercise its installed tool/plugin cohort.
+
+    Self-contained for delivery to an isolated tool interpreter. Probe files are
+    temporary; repository configuration, commands and tests are never replaced.
+    A passing probe covers only the named capabilities, not project acceptance.
+    """
+    import hashlib
+    import importlib
+    try:
+        import importlib.metadata as metadata
+    except ImportError:
+        import importlib_metadata as metadata
+    import json
+    import os
+    from pathlib import Path
+    import platform
+    import signal
+    import subprocess
+    import sys
+    import tempfile
+    import traceback
+
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+    groups = {'"'"'tox'"'"': ['"'"'tox'"'"'], '"'"'nox'"'"': [], '"'"'pdm'"'"': ['"'"'pdm'"'"'],
+              '"'"'poetry'"'"': ['"'"'poetry.plugin'"'"', '"'"'poetry.application.plugin'"'"'],
+              '"'"'hatch'"'"': ['"'"'hatch'"'"'], '"'"'pipenv'"'"': []}.get(tool, [])
+    packages, plugins = [], []
+    for dist in metadata.distributions():
+        package = {'"'"'name'"'"': dist.metadata.get('"'"'Name'"'"'), '"'"'version'"'"': dist.version}
+        if not package['"'"'name'"'"']:
+            continue
+        packages.append(package)
+        for entry in dist.entry_points:
+            if entry.group in groups:
+                plugins.append({**package, '"'"'group'"'"': entry.group, '"'"'entry_point'"'"': entry.name,
+                                '"'"'value'"'"': entry.value, '"'"'requires_dist'"'"': list(dist.requires or [])})
+    packages.sort(key=lambda value: (value['"'"'name'"'"'].lower(), value['"'"'version'"'"']))
+    plugins.sort(key=lambda value: (value['"'"'group'"'"'], value['"'"'name'"'"'], value['"'"'entry_point'"'"']))
+    policy = {key: value for key, value in os.environ.items()
+              if key.startswith(('"'"'PIP_'"'"', '"'"'UV_'"'"', '"'"'TOX_'"'"', '"'"'NOX_'"'"', '"'"'PDM_'"'"', '"'"'POETRY_'"'"', '"'"'HATCH_'"'"', '"'"'PIPENV_'"'"',
+                                 '"'"'PYTHON'"'"', '"'"'VIRTUALENV_'"'"')) or key in {'"'"'PATH'"'"', '"'"'VIRTUAL_ENV'"'"'}}
+    identity = {'"'"'tool'"'"': tool, '"'"'python'"'"': sys.executable, '"'"'environment'"'"': sys.prefix,
+                '"'"'python_version'"'"': platform.python_version(), '"'"'platform'"'"': sys.platform,
+                '"'"'machine'"'"': platform.machine(), '"'"'packages_sha256'"'"': digest(packages),
+                '"'"'policy_sha256'"'"': digest(policy), '"'"'probe_schema'"'"': 1}
+    record = {'"'"'kind'"'"': '"'"'tool_compatibility'"'"', **identity, '"'"'combination_id'"'"': digest([identity, plugins]),
+              '"'"'plugins'"'"': plugins, '"'"'capabilities'"'"': [], '"'"'status'"'"': '"'"'checking'"'"',
+              '"'"'scope'"'"': '"'"'temporary_capability_probe_not_repository_test_result'"'"'}
+    print(json.dumps({'"'"'kind'"'"': '"'"'tool_dependency_inventory'"'"', **identity, '"'"'packages'"'"': packages}), flush=True)
+    print(json.dumps(record), flush=True)
+    stage = '"'"'tool_metadata'"'"'
+
+    def invoke(argv, directory, *, environment=None, capability, plugin_receipt=None):
+        nonlocal stage
+        stage = capability
+        with subprocess.Popen(argv, cwd=directory, env=environment, start_new_session=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                # Native tools create children too; a timed-out check must not
+                # leave installers or environment creation running behind it.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                stdout, stderr = process.communicate()
+                record['"'"'native_error_tail'"'"'] = (stdout + stderr)[-6000:]
+                raise
+            result = subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+        if result.stdout:
+            print(result.stdout, end='"'"''"'"' if result.stdout.endswith('"'"'\n'"'"') else '"'"'\n'"'"', flush=True)
+        if result.stderr:
+            print(result.stderr, end='"'"''"'"' if result.stderr.endswith('"'"'\n'"'"') else '"'"'\n'"'"', file=sys.stderr, flush=True)
+        observed = {'"'"'capability'"'"': capability, '"'"'returncode'"'"': result.returncode,
+                    '"'"'status'"'"': '"'"'passed'"'"' if result.returncode == 0 else '"'"'failed'"'"'}
+        if plugin_receipt is not None:
+            if plugin_receipt.is_file():
+                observed['"'"'loaded_plugins'"'"'] = json.loads(plugin_receipt.read_text())
+            elif result.returncode == 0:
+                raise RuntimeError('"'"'Native tool exited without completing the plugin observation'"'"')
+        record['"'"'capabilities'"'"'].append(observed)
+        if result.returncode:
+            record['"'"'native_error_tail'"'"'] = (result.stdout + result.stderr)[-6000:]
+            raise RuntimeError('"'"'Tool capability failed: '"'"' + capability + '"'"' (exit '"'"' + str(result.returncode) + '"'"')'"'"')
+
+    try:
+        dist = metadata.distribution(tool)
+        record['"'"'version'"'"'] = dist.version
+        files = {str(path) for path in dist.files or []}
+        selected = [name for name in modules if name.replace('"'"'.'"'"', '"'"'/'"'"') + '"'"'.py'"'"' in files
+                    or name.replace('"'"'.'"'"', '"'"'/'"'"') + '"'"'/__init__.py'"'"' in files]
+        stage = '"'"'keypath_imports'"'"'
+        for name in selected:
+            importlib.import_module(name)
+        record['"'"'capabilities'"'"'].append({'"'"'capability'"'"': stage, '"'"'modules'"'"': selected,
+                                      '"'"'status'"'"': '"'"'passed'"'"' if selected else '"'"'unverified'"'"'})
+        with tempfile.TemporaryDirectory(prefix='"'"'rea-tool-probe-'"'"', dir='"'"'/tmp'"'"') as folder:
+            root = Path(folder)
+            if installer_python:
+                invoke([installer_python, '"'"'-m'"'"', '"'"'pip'"'"', '"'"'--python'"'"', sys.executable, '"'"'check'"'"'], root,
+                       capability='"'"'declared_dependency_consistency'"'"')
+            # Plugin discovery belongs to the host CLI. Observe modules actually
+            # loaded by that process, rather than calling entry points ourselves.
+            launcher = root / '"'"'observe_tool.py'"'"'
+            receipt = root / '"'"'loaded-plugins.json'"'"'
+            launcher.write_text('"'"'import json, runpy, sys\n'"'"'
+                '"'"'tool, receipt, plugins = sys.argv[1:4]\n'"'"'
+                '"'"'sys.argv = [tool] + sys.argv[4:]\n'"'"'
+                '"'"'try:\n    runpy.run_module(tool, run_name="__main__", alter_sys=True)\n'"'"'
+                '"'"'finally:\n'"'"'
+                '"'"'    loaded = [p for p in json.loads(plugins) if p["value"].split(":", 1)[0] in sys.modules]\n'"'"'
+                '"'"'    with open(receipt, "w") as f: json.dump(loaded, f)\n'"'"')
+            environment = dict(os.environ)
+            # The synthetic operation must not be redirected into a checkout
+            # by user-level native configuration selectors. Actual repository
+            # execution still receives its original configuration/environment.
+            removed = [key for key in environment if key.startswith(('"'"'TOX_'"'"', '"'"'NOX_'"'"')) or key == '"'"'TOXENV'"'"']
+            for key in removed:
+                environment.pop(key)
+            record['"'"'probe_only_removed_selectors'"'"'] = sorted(removed)
+            environment.update(PIP_NO_INDEX='"'"'1'"'"', PIP_DISABLE_PIP_VERSION_CHECK='"'"'1'"'"',
+                               VIRTUALENV_DOWNLOAD='"'"'0'"'"', VIRTUALENV_OVERRIDE_APP_DATA=str(root / '"'"'virtualenv-cache'"'"'))
+            environment['"'"'PATH'"'"'] = str(Path(sys.executable).parent) + os.pathsep + environment.get('"'"'PATH'"'"', '"'"''"'"')
+            argv = [sys.executable, str(launcher), tool, str(receipt), json.dumps(plugins)]
+            native_report = root / '"'"'native-report.json'"'"'
+            if tool == '"'"'tox'"'"':
+                config = root / '"'"'tox.ini'"'"'
+                config.write_text('"'"'[tox]\nenvlist = rea-probe\nskipsdist = true\n'"'"'
+                    '"'"'[testenv]\nbasepython = '"'"' + sys.executable + '"'"'\n'"'"'
+                    '"'"'skip_install = true\npackage = skip\n'"'"')
+                invoke([*argv, '"'"'-c'"'"', str(config), '"'"'-e'"'"', '"'"'rea-probe'"'"', '"'"'--notest'"'"',
+                        '"'"'--result-json'"'"', str(native_report)], root, environment=environment,
+                       capability='"'"'environment_setup_and_dependency_report'"'"', plugin_receipt=receipt)
+                stage = '"'"'native_report_validation'"'"'
+                report = json.loads(native_report.read_text())
+                native = report['"'"'testenvs'"'"']['"'"'rea-probe'"'"']
+                # Older tox reports commands rather than an aggregate result.
+                result = native.get('"'"'result'"'"')
+                if (not native.get('"'"'python'"'"') or '"'"'installed_packages'"'"' not in native
+                        or result is not None and (result.get('"'"'success'"'"') is not True or result.get('"'"'skipped'"'"'))):
+                    raise RuntimeError('"'"'Native tool report does not prove completed environment preparation'"'"')
+            elif tool == '"'"'nox'"'"':
+                config = root / '"'"'noxfile.py'"'"'
+                config.write_text('"'"'import nox, sys\n@nox.session(python=False)\n'"'"'
+                    '"'"'def compatibility(session):\n'"'"'
+                    '"'"'    session.run(sys.executable, "-c", "print(42)", external=True)\n'"'"')
+                invoke([*argv, '"'"'-f'"'"', str(config), '"'"'-s'"'"', '"'"'compatibility'"'"', '"'"'--report'"'"', str(native_report)], root,
+                       environment=environment, capability='"'"'native_session_dispatch'"'"', plugin_receipt=receipt)
+                stage = '"'"'native_report_validation'"'"'
+                sessions = json.loads(native_report.read_text()).get('"'"'sessions'"'"', [])
+                if not sessions or any(session.get('"'"'result'"'"') != '"'"'success'"'"' for session in sessions):
+                    raise RuntimeError('"'"'Native tool report does not prove completed session dispatch'"'"')
+            else:
+                invoke([*argv, '"'"'--version'"'"'], root, environment=environment,
+                       capability='"'"'cli_startup'"'"', plugin_receipt=receipt)
+        record['"'"'status'"'"'] = '"'"'passed'"'"' if selected else '"'"'unverified'"'"'
+    except Exception as exc:
+        record.update(status='"'"'unverified'"'"' if isinstance(exc, subprocess.TimeoutExpired) else '"'"'failed'"'"',
+                      failed_capability=stage, error_type=type(exc).__name__, error=str(exc))
+        traceback.print_exc()
+        print(json.dumps(record), flush=True)
+        raise SystemExit(1)
+    print(json.dumps(record), flush=True)
+
+runtime_tool_probe('"'"'nox'"'"', ['"'"'nox'"'"', '"'"'nox.sessions'"'"', '"'"'nox.virtualenv'"'"'], installer_python="/opt/tools/pip/bin/python")'
+REPO_ENV_STEP
+
+RUN printf '%s\n' REPO_ENV_AGENT_STEP:22:9a187a546d4805c7ed0f610ff4e8936e759568db58936051d4fbd003a40dd6f2; test -x /opt/tools/pip/bin/python && /opt/tools/pip/bin/python -m pip --version >/dev/null && test -x /opt/venv/bin/python && /opt/venv/bin/python --version >/dev/null
+CMD ["/opt/venv/bin/python", "--version"]
