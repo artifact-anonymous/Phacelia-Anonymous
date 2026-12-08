@@ -1,0 +1,108 @@
+{
+  "python_version": "3.10",
+  "manager": "pip",
+  "rationale": "PDM lock resolution is failing on a hishel API/layout mismatch during provisioning, so switch to a direct pip install path that avoids the broken PDM resolver while keeping the selected Python 3.10 and repo-required dependencies.",
+  "tool_versions": {},
+  "env": {
+    "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "PIP_CACHE_DIR": "/opt/env-agent-cache/pip",
+    "PIP_DEFAULT_TIMEOUT": "120",
+    "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+    "PIP_FIND_LINKS": "/opt/env-agent-wheels /opt/env-agent-inputs/wheels",
+    "PIP_NO_CACHE_DIR": "",
+    "PIP_NO_INPUT": "1",
+    "PIP_RESUME_RETRIES": "10",
+    "PIP_RETRIES": "5",
+    "SHELL": "/bin/bash",
+    "UV_CACHE_DIR": "/opt/env-agent-cache/uv",
+    "UV_NO_CACHE": "false",
+    "VIRTUAL_ENV": "/opt/venv"
+  },
+  "steps": [
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "create-project-env",
+      "command": "/usr/local/bin/python -m venv /opt/venv",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "install-project-deps",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input -r requirements.txt",
+      "cwd": ".",
+      "env": {
+        "PIP_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt",
+        "UV_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt"
+      }
+    },
+    {
+      "id": "install-build-backend",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input pdm-backend",
+      "cwd": ".",
+      "env": {
+        "PIP_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt",
+        "UV_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt"
+      }
+    },
+    {
+      "id": "install-project-editable",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input -e .",
+      "cwd": ".",
+      "env": {
+        "PIP_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt",
+        "UV_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt"
+      }
+    },
+    {
+      "id": "prepare-pytest",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input pytest==8.3.5",
+      "cwd": ".",
+      "env": {
+        "PIP_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt",
+        "UV_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt"
+      }
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.8']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-ensure-pytest",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.metadata import version, PackageNotFoundError\ntry:\n    version('pytest')\nexcept PackageNotFoundError:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+      "cwd": ".",
+      "env": {
+        "PIP_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt",
+        "UV_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt"
+      }
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && cp -a /opt/env-agent-inputs/wheels/. /opt/env-agent-wheels/",
+      "cwd": ".",
+      "env": {}
+    }
+  ],
+  "test": {
+    "python": "/opt/venv/bin/python",
+    "cwd": ".",
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "runner": "pytest",
+    "per_test_timeout": 120,
+    "env": {}
+  },
+  "warnings": [
+    "Using pip instead of pdm to bypass the observed hishel._serializers resolver failure."
+  ]
+}

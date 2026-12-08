@@ -1,0 +1,105 @@
+{
+  "python_version": "3.10",
+  "manager": "pdm",
+  "rationale": "The current plan matches the repository evidence and selected test workflow: the project explicitly requires Python >=3.8 and uses pdm.backend with a pdm-derived provisioning flow, so python 3.10 and pdm are appropriate; the plan installs the build backend dependency pdm-backend before project installation; it resolves project and test requirements together via pdm install, which covers the editable project plus requirements-tests.txt/requirements.txt constraints; and the pytest-based test scope is aligned with the repository evidence for tests/ under the fixed /opt/venv/bin/python runtime. The repo’s CI also exercises Python 3.10, which supports the chosen interpreter. No concrete incompatibility or missing prerequisite is evidenced that would justify changing the plan.",
+  "tool_versions": {
+    "pip": "25.1.1",
+    "uv": "0.6.17",
+    "poetry": "2.1.2",
+    "pdm": "2.24.0",
+    "pipenv": "2024.4.1",
+    "hatch": "1.14.0",
+    "micromamba": "2.0.5",
+    "pytest": "8.3.5"
+  },
+  "env": {
+    "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "PIP_CACHE_DIR": "/opt/env-agent-cache/pip",
+    "PIP_DEFAULT_TIMEOUT": "120",
+    "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+    "PIP_FIND_LINKS": "/opt/env-agent-wheels",
+    "PIP_NO_CACHE_DIR": "",
+    "PIP_NO_INPUT": "1",
+    "PIP_RESUME_RETRIES": "10",
+    "PIP_RETRIES": "5",
+    "SHELL": "/bin/bash",
+    "UV_CACHE_DIR": "/opt/env-agent-cache/uv",
+    "UV_NO_CACHE": "false",
+    "VIRTUAL_ENV": "/opt/venv"
+  },
+  "steps": [
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "create-project-env",
+      "command": "/usr/local/bin/python -m venv /opt/venv",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "bootstrap-pdm",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pdm && /opt/tools/pdm/bin/python -m pip install --no-input pdm==2.24.0 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pdm/bin/pdm /opt/env-agent-tools/bin/pdm",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "select-project-python",
+      "command": "/opt/tools/pdm/bin/pdm use -f /opt/venv/bin/python",
+      "cwd": ".",
+      "env": {
+        "PDM_CHECK_UPDATE": "false",
+        "PDM_IGNORE_ACTIVE_VENV": "0",
+        "PDM_PYTHON": "/opt/venv/bin/python"
+      }
+    },
+    {
+      "id": "install-project",
+      "command": "/opt/tools/pdm/bin/pdm install",
+      "cwd": ".",
+      "env": {
+        "PDM_CHECK_UPDATE": "false",
+        "PDM_IGNORE_ACTIVE_VENV": "0",
+        "PDM_PYTHON": "/opt/venv/bin/python"
+      }
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels pdm-backend",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.8']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-ensure-pytest",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.metadata import version, PackageNotFoundError\ntry:\n    version('pytest')\nexcept PackageNotFoundError:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+      "cwd": ".",
+      "env": {}
+    }
+  ],
+  "test": {
+    "python": "/opt/venv/bin/python",
+    "cwd": ".",
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "runner": "pytest",
+    "per_test_timeout": 120
+  },
+  "warnings": [
+    "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative."
+  ]
+}
