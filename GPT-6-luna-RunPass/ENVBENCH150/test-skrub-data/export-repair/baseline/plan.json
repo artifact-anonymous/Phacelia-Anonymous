@@ -1,0 +1,129 @@
+{
+  "python_version": "3.9.19",
+  "manager": "pixi",
+  "rationale": "The only active gap is service discovery, and the supplied test-fixture evidence supports no external service prerequisite: `df_module` is parametrized over installed dataframe modules, with pandas and optional polars implementations constructing local dataframes; the reviewed tests exercise these data objects directly. No service-startup or external-service lifecycle is indicated by this fixture evidence. The existing plan also preserves the selected Python 3.9.19 and Pixi 0.24.0 setup, installs the selected frozen `ci-py309-min-optional-deps` environment, and keeps the required test command and empty services array unchanged. The controller-provided Git/version-source preparation is consistent with the repository’s SCM version requirements.",
+  "tool_versions": {
+    "pip": "25.1.1",
+    "uv": "0.6.17",
+    "poetry": "2.1.2",
+    "pdm": "2.24.0",
+    "pipenv": "2024.4.1",
+    "hatch": "1.14.0",
+    "micromamba": "2.0.5",
+    "pytest": "8.3.5",
+    "tox": "4.25.0",
+    "nox": "2025.2.9",
+    "pipx": "1.7.1",
+    "pixi": "0.24.0"
+  },
+  "environment_mode": "phase_scoped_v1",
+  "env": {
+    "PATH": "/workspace/.pixi/envs/ci-py309-min-optional-deps/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "PIXI_FROZEN": "true",
+    "SHELL": "/bin/bash",
+    "VIRTUAL_ENV": ""
+  },
+  "steps": [
+    {
+      "id": "prepare-build-wheel-directory",
+      "command": "mkdir -p /opt/env-agent-wheels",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "install-evidence-system-tools",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends git) || (sleep 2 && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends git))",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "version-source-git"
+      ]
+    },
+    {
+      "id": "controller-version-source",
+      "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': '4367a87d59baaac6cddd467ca2ab47bc51a80a5ffd80fb84ab3cb9356bb9cdca', 'commit': '0d69d97129aa638167e1e721686acb066daed007'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+      "cwd": ".",
+      "env": {},
+      "requires": [
+        "version-source-git"
+      ],
+      "provides": [
+        "version-source-ready"
+      ]
+    },
+    {
+      "id": "prepare-native-build-prerequisites",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends build-essential patch pkg-config) || (sleep 2 && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends build-essential patch pkg-config))",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "bootstrap-pixi",
+      "command": "/usr/local/bin/python -c 'import hashlib, json, os, platform, subprocess, urllib.request\nfrom pathlib import Path\nexpected_arch = '\"'\"'x86_64'\"'\"'\nif platform.system() != '\"'\"'Linux'\"'\"' or platform.machine() != expected_arch:\n    raise RuntimeError('\"'\"'Pixi target platform differs from the prepared recipe'\"'\"')\nurl = '\"'\"'https://github.com/prefix-dev/pixi/releases/download/v0.24.0/pixi-x86_64-unknown-linux-musl'\"'\"'\nbinary = Path('\"'\"'/opt/tools/pixi/bin/pixi'\"'\"')\nbinary.parent.mkdir(parents=True, exist_ok=True)\ntemporary = Path('\"'\"'/opt/tools/pixi/bin/pixi.download'\"'\"')\ndigest = hashlib.sha256()\ntotal = 0\nwith urllib.request.urlopen(url, timeout=120) as response, temporary.open('\"'\"'wb'\"'\"') as output:\n    expected_length = response.headers.get('\"'\"'Content-Length'\"'\"')\n    while True:\n        chunk = response.read(1024 * 1024)\n        if not chunk:\n            break\n        total += len(chunk)\n        if total > 128 * 1024 * 1024:\n            raise RuntimeError('\"'\"'Pixi binary exceeds download bound'\"'\"')\n        digest.update(chunk)\n        output.write(chunk)\nif expected_length is not None and total != int(expected_length):\n    raise RuntimeError('\"'\"'incomplete-download: Pixi Content-Length mismatch'\"'\"')\ntemporary.chmod(0o755)\nactual = subprocess.check_output([str(temporary), '\"'\"'--version'\"'\"'], text=True).strip()\nif actual != '\"'\"'pixi '\"'\"' + '\"'\"'0.24.0'\"'\"':\n    raise RuntimeError(('\"'\"'Pixi version mismatch'\"'\"', actual))\ntemporary.replace(binary)\nshim = Path('\"'\"'/opt/env-agent-tools/bin/pixi'\"'\"')\nshim.parent.mkdir(parents=True, exist_ok=True)\nif shim.is_symlink():\n    shim.unlink()\nshim.symlink_to(binary)\nPath('\"'\"'/opt/tools/pixi/receipt.json'\"'\"').write_text(json.dumps({'\"'\"'url'\"'\"': url, '\"'\"'sha256'\"'\"': digest.hexdigest(), '\"'\"'bytes'\"'\"': total, '\"'\"'version'\"'\"': actual}))\n'",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      },
+      "provides": [
+        "ci-step:2",
+        "environment:/opt/tools/pixi"
+      ]
+    },
+    {
+      "id": "install-pixi-01",
+      "command": "/opt/tools/pixi/bin/pixi install --manifest-path pyproject.toml -e ci-py309-min-optional-deps --frozen",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      },
+      "requires": [
+        "environment:/opt/tools/pixi"
+      ],
+      "provides": [
+        "ci-step:2",
+        "pixi-environment:ci-py309-min-optional-deps",
+        "project-installed"
+      ]
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/workspace/.pixi/envs/ci-py309-min-optional-deps/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '9']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.9']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nif version != '3.9.19': raise RuntimeError(('Python patch version changed', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=64' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools_scm[toml]>=8'",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-ensure-pytest",
+      "command": "/workspace/.pixi/envs/ci-py309-min-optional-deps/bin/python -c 'import importlib.util; assert importlib.util.find_spec(\"pytest\") is not None, \"pytest missing from selected locked Pixi environment\"'",
+      "cwd": ".",
+      "env": {}
+    }
+  ],
+  "test": {
+    "python": "/workspace/.pixi/envs/ci-py309-min-optional-deps/bin/python",
+    "cwd": ".",
+    "roots": [],
+    "imports": [],
+    "runner": "command",
+    "command": "pixi run -e ci-py309-min-optional-deps pytest -vsl --cov=skrub --cov-report=xml skrub -n 3",
+    "per_test_timeout": 300,
+    "env": {},
+    "services": []
+  },
+  "warnings": [
+    "Using repository test entry .github/workflows/testing.yml: pixi run -e ci-py309-min-optional-deps pytest -vsl --cov=skrub --cov-report=xml skrub -n 3"
+  ]
+}
