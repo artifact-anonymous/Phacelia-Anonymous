@@ -1,0 +1,504 @@
+{
+  "proposal": {
+    "rationale": "The unchanged test imports `cv2` during collection and fails because `libgthread-2.0.so.0` is missing. Install Debian’s GLib runtime package in the test container; this targets the observed native-library failure without changing Python, OpenCV, or test scope.",
+    "addresses": [
+      "library:libgthread-2.0.so.0"
+    ],
+    "append_steps": [
+      {
+        "id": "install-libglib2-runtime",
+        "command": "apt-get update && apt-get install -y --no-install-recommends libglib2.0-0",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "behavior_reviews": [
+      {
+        "failure_refs": [
+          "collect:0"
+        ],
+        "status": "planned",
+        "hypothesis": "The OpenCV import cannot load the recorded missing GLib shared library; installing `libglib2.0-0` supplies the native runtime library.",
+        "prediction": "The original collection should get past this missing-library error; the unchanged full suite will determine whether any further failures remain.",
+        "target_python": "/opt/venv/bin/python"
+      }
+    ]
+  },
+  "candidate": {
+    "python_version": "3.10",
+    "manager": "pip",
+    "rationale": "The unchanged test imports `cv2` during collection and fails because `libgthread-2.0.so.0` is missing. Install Debian’s GLib runtime package in the test container; this targets the observed native-library failure without changing Python, OpenCV, or test scope.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "pytest": "8.3.5"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "python -c \"import sys; print(sys.version)\"",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "RESOURCES_URL": "https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "prepare-command-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends ca-certificates unzip wget && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates unzip wget) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates unzip wget))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "wget $RESOURCES_URL\nZIP_NAME=${RESOURCES_URL##*/}\nDIR_NAME=${ZIP_NAME%.*}\nunzip $DIR_NAME\ncp $DIR_NAME/*.onnx rapid_layout/models/\npip install -r requirements.txt\npip install pytest wheel",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "RESOURCES_URL": "https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip"
+        },
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['<3.13,>=3.6']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-libgl1-runtime",
+        "command": "apt-get update && apt-get install -y --no-install-recommends libgl1",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-libglib2-runtime",
+        "command": "apt-get update && apt-get install -y --no-install-recommends libglib2.0-0",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "bash -eo pipefail -c '# repo-env-ci-sequence-v1: [\"step-4-test-1\"]\nexport GITHUB_WORKSPACE=\"$(cd -- . && pwd)\"\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport RESOURCES_URL=https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip\nexport CI=true\nexport GITHUB_ACTIONS=true\nZIP_NAME=${RESOURCES_URL##*/}\nDIR_NAME=${ZIP_NAME%.*}\nREPO_ENV_CI_STAGE=step-4-test-1 pytest tests/test*.py\n)'",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": []
+  },
+  "review": {
+    "review_id": "0d505743d056e2fdca656331821838fa43671a1b3458259f5849083bd3efa581",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction"
+    ],
+    "reviewed_actions": [
+      "step:install-libglib2-runtime",
+      "step_order"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.behavior_reviews[0].prediction",
+        "quote": "The original collection should get past this missing-library error",
+        "action": "step:install-libglib2-runtime",
+        "reason": "The added apt command requests a package whose Debian file listing includes the missing library, but this command has not run in the proposed environment; whether installation succeeds and collection proceeds remains untested."
+      }
+    ],
+    "causal_assessment": {
+      "providers": [],
+      "branches": [
+        {
+          "record_id": "f8e8f50a5439cca9bf70bf40efe54ade647176e15c9011daac9cdc1d847605c2",
+          "action": "retained:ci-test-prereq-02",
+          "disposition": "not_reintroduced",
+          "reason": "That historical candidate failed in the editable project-install path. The retained current CI prerequisite installs requirements and test tools without repeating that path; this does not establish that the historical installation itself succeeded.",
+          "evidence": [
+            {
+              "evidence_id": "execution:f8e8f50a5439cca9bf70bf40efe54ade647176e15c9011daac9cdc1d847605c2:0",
+              "quote": "ModuleNotFoundError: No module named 'get_pypi_latest_version'"
+            },
+            {
+              "evidence_id": "retained:ci-test-prereq-02",
+              "quote": "pip install -r requirements.txt\npip install pytest wheel"
+            }
+          ]
+        },
+        {
+          "record_id": "341a415422c47734842be94e49d2825de4060fc9a604b107caf8debe497e3d95",
+          "action": "retained:install-libgl1-runtime",
+          "disposition": "not_reintroduced",
+          "reason": "The historical libGL loader failure is distinct from the current libgthread failure. The retained libgl1 step and its package file evidence account for that earlier missing library; they do not prove the current collection succeeds.",
+          "evidence": [
+            {
+              "evidence_id": "retained:install-libgl1-runtime",
+              "quote": "apt-get update && apt-get install -y --no-install-recommends libgl1"
+            },
+            {
+              "evidence_id": "4caf850b5ed0b4e9ec58c84e0afa17bb18e2f19467ed3e86e769eafe8217c8f8",
+              "quote": "/usr/lib/x86_64-linux-gnu/libGL.so.1"
+            }
+          ]
+        },
+        {
+          "record_id": "05fe80d2693eb65cbf38d4ada408dedcedb1bb8a4a328a290db7a1eaebfccdad",
+          "action": "step:install-libglib2-runtime",
+          "disposition": "addressed",
+          "reason": "The current test interpreter's collection traceback reports the missing libgthread soname, and the proposed apt install requests libglib2.0-0, whose Debian file listing includes that exact soname. Installation and the resulting loader behavior remain unverified.",
+          "evidence": [
+            {
+              "evidence_id": "diagnostic:a3bef93a41a73ee86ff01efb9a08ce27a21b5c2b45fde32bb7b3f7dc30b1a40d",
+              "quote": "ImportError: libgthread-2.0.so.0: cannot open shared object file: No such file or directory"
+            },
+            {
+              "evidence_id": "7550534761d2cb61c5e0a789a7f53cd55c4eba264d0d7cb7d1ef35b7098ef9f9",
+              "quote": "/usr/lib/x86_64-linux-gnu/libgthread-2.0.so.0"
+            }
+          ]
+        }
+      ]
+    },
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "step:install-libglib2-runtime",
+      "failure_ref": "collect:0",
+      "evidence_quote": "ImportError: libgthread-2.0.so.0: cannot open shared object file: No such file or directory",
+      "mechanism": "Installing libglib2.0-0 is intended to add the missing shared library to the system library locations searched by the dynamic loader when cv2 loads its native module.",
+      "prediction": "The unchanged collection will show whether cv2 gets past this missing-soname error; further loader or test failures remain possible."
+    },
+    "experiment": {
+      "prediction": "The added apt step requests a package documented to provide libgthread-2.0.so.0; the unchanged full suite will determine whether collection proceeds and reveal any remaining failures.",
+      "validation": "original_full_suite"
+    }
+  },
+  "review_id": "0d505743d056e2fdca656331821838fa43671a1b3458259f5849083bd3efa581",
+  "correction": {
+    "path": "/causal_assessment/branches/0/evidence/1",
+    "failure": "non_exact_quote",
+    "message": "invalid citation (non_exact_quote) for retained:ci-test-prereq-02",
+    "evidence_id": "retained:ci-test-prereq-02",
+    "allowed_roles": [
+      "intervention"
+    ],
+    "required_role": "intervention",
+    "environment": null,
+    "quote_length": 56,
+    "max_quote_length": 4000,
+    "available_roles": [
+      "intervention"
+    ],
+    "valid_text_indices": [
+      0
+    ],
+    "exact_texts": [
+      "{\"candidate_plan_sha256\": \"070b6bdfa8ca3287f84e69afd38824959dab18b379de64b63ef2369195df2ba0\", \"instruction\": \"This preparation completed in the current candidate and is retained. It is not proof of a passing import or test; review its relevance to the historical failure.\", \"preparation_completed\": true, \"retained_unchanged\": true, \"step\": {\"command\": \"wget $RESOURCES_URL\\nZIP_NAME=${RESOURCES_URL##*/}\\nDIR_NAME=${ZIP_NAME%.*}\\nunzip $DIR_NAME\\ncp $DIR_NAME/*.onnx rapid_layout/models/\\npip install -r requirements.txt\\npip install pytest wheel\", \"cwd\": \".\", \"env\": {\"CI\": \"true\", \"GITHUB_ACTIONS\": \"true\", \"RESOURCES_URL\": \"https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip\"}, \"id\": \"ci-test-prereq-02\", \"provides\": [\"ci-step:4\"]}}"
+    ],
+    "errors": [
+      {
+        "path": "/causal_assessment/branches/0/evidence/1",
+        "failure": "non_exact_quote",
+        "message": "invalid citation (non_exact_quote) for retained:ci-test-prereq-02",
+        "evidence_id": "retained:ci-test-prereq-02",
+        "allowed_roles": [
+          "intervention"
+        ],
+        "required_role": "intervention",
+        "environment": null,
+        "quote_length": 56,
+        "max_quote_length": 4000,
+        "available_roles": [
+          "intervention"
+        ],
+        "valid_text_indices": [
+          0
+        ],
+        "exact_texts": [
+          "{\"candidate_plan_sha256\": \"070b6bdfa8ca3287f84e69afd38824959dab18b379de64b63ef2369195df2ba0\", \"instruction\": \"This preparation completed in the current candidate and is retained. It is not proof of a passing import or test; review its relevance to the historical failure.\", \"preparation_completed\": true, \"retained_unchanged\": true, \"step\": {\"command\": \"wget $RESOURCES_URL\\nZIP_NAME=${RESOURCES_URL##*/}\\nDIR_NAME=${ZIP_NAME%.*}\\nunzip $DIR_NAME\\ncp $DIR_NAME/*.onnx rapid_layout/models/\\npip install -r requirements.txt\\npip install pytest wheel\", \"cwd\": \".\", \"env\": {\"CI\": \"true\", \"GITHUB_ACTIONS\": \"true\", \"RESOURCES_URL\": \"https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip\"}, \"id\": \"ci-test-prereq-02\", \"provides\": [\"ci-step:4\"]}}"
+        ]
+      }
+    ],
+    "review_id": "0d505743d056e2fdca656331821838fa43671a1b3458259f5849083bd3efa581",
+    "required_provider_obligation_ids": [],
+    "required_branch_record_ids": [
+      "f8e8f50a5439cca9bf70bf40efe54ade647176e15c9011daac9cdc1d847605c2",
+      "341a415422c47734842be94e49d2825de4060fc9a604b107caf8debe497e3d95",
+      "05fe80d2693eb65cbf38d4ada408dedcedb1bb8a4a328a290db7a1eaebfccdad"
+    ],
+    "allowed_changed_actions": [
+      "step:install-libglib2-runtime",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:bootstrap-pip",
+      "retained:ci-test-prereq-01",
+      "retained:ci-test-prereq-02",
+      "retained:configure-debian-https",
+      "retained:controller-artifact-tools",
+      "retained:controller-ensure-pytest",
+      "retained:controller-verify-python",
+      "retained:create-project-env",
+      "retained:install-libgl1-runtime",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-build-wheels",
+      "retained:prepare-command-tools",
+      "retained:prepare-native-build-prerequisites"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "070b6bdfa8ca3287f84e69afd38824959dab18b379de64b63ef2369195df2ba0",
+      "candidate_plan_sha256": "8a80c4ed69f7c1356ad2bf749bfb182824aa7df89825f94b2f71c0a3ecd497b0",
+      "proposal_sha256": "e447d4362289786d2c71a6c024ef1b630f5532c74563222f3abcdebbf12ba1a5"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "0d505743d056e2fdca656331821838fa43671a1b3458259f5849083bd3efa581",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction"
+      ],
+      "reviewed_actions": [
+        "step:install-libglib2-runtime",
+        "step_order"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.behavior_reviews[0].prediction",
+          "quote": "The original collection should get past this missing-library error",
+          "action": "step:install-libglib2-runtime",
+          "reason": "The added apt command requests a package whose Debian file listing includes the missing library, but this command has not run in the proposed environment; whether installation succeeds and collection proceeds remains untested."
+        }
+      ],
+      "causal_assessment": {
+        "providers": [],
+        "branches": [
+          {
+            "record_id": "f8e8f50a5439cca9bf70bf40efe54ade647176e15c9011daac9cdc1d847605c2",
+            "action": "retained:ci-test-prereq-02",
+            "disposition": "not_reintroduced",
+            "reason": "That historical candidate failed in the editable project-install path. The retained current CI prerequisite installs requirements and test tools without repeating that path; this does not establish that the historical installation itself succeeded.",
+            "evidence": [
+              {
+                "evidence_id": "execution:f8e8f50a5439cca9bf70bf40efe54ade647176e15c9011daac9cdc1d847605c2:0",
+                "quote": "ModuleNotFoundError: No module named 'get_pypi_latest_version'"
+              },
+              {
+                "evidence_id": "retained:ci-test-prereq-02",
+                "quote": "pip install -r requirements.txt\npip install pytest wheel"
+              }
+            ]
+          },
+          {
+            "record_id": "341a415422c47734842be94e49d2825de4060fc9a604b107caf8debe497e3d95",
+            "action": "retained:install-libgl1-runtime",
+            "disposition": "not_reintroduced",
+            "reason": "The historical libGL loader failure is distinct from the current libgthread failure. The retained libgl1 step and its package file evidence account for that earlier missing library; they do not prove the current collection succeeds.",
+            "evidence": [
+              {
+                "evidence_id": "retained:install-libgl1-runtime",
+                "quote": "apt-get update && apt-get install -y --no-install-recommends libgl1"
+              },
+              {
+                "evidence_id": "4caf850b5ed0b4e9ec58c84e0afa17bb18e2f19467ed3e86e769eafe8217c8f8",
+                "quote": "/usr/lib/x86_64-linux-gnu/libGL.so.1"
+              }
+            ]
+          },
+          {
+            "record_id": "05fe80d2693eb65cbf38d4ada408dedcedb1bb8a4a328a290db7a1eaebfccdad",
+            "action": "step:install-libglib2-runtime",
+            "disposition": "addressed",
+            "reason": "The current test interpreter's collection traceback reports the missing libgthread soname, and the proposed apt install requests libglib2.0-0, whose Debian file listing includes that exact soname. Installation and the resulting loader behavior remain unverified.",
+            "evidence": [
+              {
+                "evidence_id": "diagnostic:a3bef93a41a73ee86ff01efb9a08ce27a21b5c2b45fde32bb7b3f7dc30b1a40d",
+                "quote": "ImportError: libgthread-2.0.so.0: cannot open shared object file: No such file or directory"
+              },
+              {
+                "evidence_id": "7550534761d2cb61c5e0a789a7f53cd55c4eba264d0d7cb7d1ef35b7098ef9f9",
+                "quote": "/usr/lib/x86_64-linux-gnu/libgthread-2.0.so.0"
+              }
+            ]
+          }
+        ]
+      },
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "step:install-libglib2-runtime",
+        "failure_ref": "collect:0",
+        "evidence_quote": "ImportError: libgthread-2.0.so.0: cannot open shared object file: No such file or directory",
+        "mechanism": "Installing libglib2.0-0 is intended to add the missing shared library to the system library locations searched by the dynamic loader when cv2 loads its native module.",
+        "prediction": "The unchanged collection will show whether cv2 gets past this missing-soname error; further loader or test failures remain possible."
+      },
+      "experiment": {
+        "prediction": "The added apt step requests a package documented to provide libgthread-2.0.so.0; the unchanged full suite will determine whether collection proceeds and reveal any remaining failures.",
+        "validation": "original_full_suite"
+      }
+    },
+    "correction": {
+      "path": "/causal_assessment/branches/0/evidence/1",
+      "failure": "non_exact_quote",
+      "message": "invalid citation (non_exact_quote) for retained:ci-test-prereq-02",
+      "evidence_id": "retained:ci-test-prereq-02",
+      "allowed_roles": [
+        "intervention"
+      ],
+      "required_role": "intervention",
+      "environment": null,
+      "quote_length": 56,
+      "max_quote_length": 4000,
+      "available_roles": [
+        "intervention"
+      ],
+      "valid_text_indices": [
+        0
+      ],
+      "exact_texts": [
+        "{\"candidate_plan_sha256\": \"070b6bdfa8ca3287f84e69afd38824959dab18b379de64b63ef2369195df2ba0\", \"instruction\": \"This preparation completed in the current candidate and is retained. It is not proof of a passing import or test; review its relevance to the historical failure.\", \"preparation_completed\": true, \"retained_unchanged\": true, \"step\": {\"command\": \"wget $RESOURCES_URL\\nZIP_NAME=${RESOURCES_URL##*/}\\nDIR_NAME=${ZIP_NAME%.*}\\nunzip $DIR_NAME\\ncp $DIR_NAME/*.onnx rapid_layout/models/\\npip install -r requirements.txt\\npip install pytest wheel\", \"cwd\": \".\", \"env\": {\"CI\": \"true\", \"GITHUB_ACTIONS\": \"true\", \"RESOURCES_URL\": \"https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip\"}, \"id\": \"ci-test-prereq-02\", \"provides\": [\"ci-step:4\"]}}"
+      ],
+      "errors": [
+        {
+          "path": "/causal_assessment/branches/0/evidence/1",
+          "failure": "non_exact_quote",
+          "message": "invalid citation (non_exact_quote) for retained:ci-test-prereq-02",
+          "evidence_id": "retained:ci-test-prereq-02",
+          "allowed_roles": [
+            "intervention"
+          ],
+          "required_role": "intervention",
+          "environment": null,
+          "quote_length": 56,
+          "max_quote_length": 4000,
+          "available_roles": [
+            "intervention"
+          ],
+          "valid_text_indices": [
+            0
+          ],
+          "exact_texts": [
+            "{\"candidate_plan_sha256\": \"070b6bdfa8ca3287f84e69afd38824959dab18b379de64b63ef2369195df2ba0\", \"instruction\": \"This preparation completed in the current candidate and is retained. It is not proof of a passing import or test; review its relevance to the historical failure.\", \"preparation_completed\": true, \"retained_unchanged\": true, \"step\": {\"command\": \"wget $RESOURCES_URL\\nZIP_NAME=${RESOURCES_URL##*/}\\nDIR_NAME=${ZIP_NAME%.*}\\nunzip $DIR_NAME\\ncp $DIR_NAME/*.onnx rapid_layout/models/\\npip install -r requirements.txt\\npip install pytest wheel\", \"cwd\": \".\", \"env\": {\"CI\": \"true\", \"GITHUB_ACTIONS\": \"true\", \"RESOURCES_URL\": \"https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip\"}, \"id\": \"ci-test-prereq-02\", \"provides\": [\"ci-step:4\"]}}"
+          ]
+        }
+      ],
+      "review_id": "0d505743d056e2fdca656331821838fa43671a1b3458259f5849083bd3efa581",
+      "required_provider_obligation_ids": [],
+      "required_branch_record_ids": [
+        "f8e8f50a5439cca9bf70bf40efe54ade647176e15c9011daac9cdc1d847605c2",
+        "341a415422c47734842be94e49d2825de4060fc9a604b107caf8debe497e3d95",
+        "05fe80d2693eb65cbf38d4ada408dedcedb1bb8a4a328a290db7a1eaebfccdad"
+      ],
+      "allowed_changed_actions": [
+        "step:install-libglib2-runtime",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:bootstrap-pip",
+        "retained:ci-test-prereq-01",
+        "retained:ci-test-prereq-02",
+        "retained:configure-debian-https",
+        "retained:controller-artifact-tools",
+        "retained:controller-ensure-pytest",
+        "retained:controller-verify-python",
+        "retained:create-project-env",
+        "retained:install-libgl1-runtime",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-build-wheels",
+        "retained:prepare-command-tools",
+        "retained:prepare-native-build-prerequisites"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "causal_assessment: invalid citation (non_exact_quote) for retained:ci-test-prereq-02",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "0d505743d056e2fdca656331821838fa43671a1b3458259f5849083bd3efa581",
+        "error": "causal_assessment: invalid citation (non_exact_quote) for retained:ci-test-prereq-02",
+        "paths": [
+          "/causal_assessment/branches/0/evidence/1"
+        ]
+      }
+    ],
+    "review_id": "0d505743d056e2fdca656331821838fa43671a1b3458259f5849083bd3efa581",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}

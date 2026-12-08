@@ -1,0 +1,475 @@
+{
+  "proposal": {
+    "rationale": "The selected test collection imports cv2 and fails because the runtime loader cannot find libGL.so.1. Install Debian’s libgl1 runtime provider in the prepared test container; this preserves the existing OpenCV requirement and test scope.",
+    "addresses": [
+      "library:libGL.so.1"
+    ],
+    "append_steps": [
+      {
+        "id": "install-libgl1-runtime",
+        "command": "apt-get update && apt-get install -y --no-install-recommends libgl1",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "behavior_reviews": [
+      {
+        "behavior_id": "behavior:e1cf3cf2b053f3df",
+        "status": "planned",
+        "failure_refs": [
+          "collect:0"
+        ],
+        "hypothesis": "The cv2 import during test collection needs libGL.so.1, which is absent from the runtime container. Installing the OS runtime provider should make that shared library loadable.",
+        "prediction": "The original collection should get past the observed libGL.so.1 import error; any subsequent collection or test failures remain to be diagnosed independently.",
+        "target_python": "/opt/venv/bin/python"
+      }
+    ]
+  },
+  "candidate": {
+    "python_version": "3.10",
+    "manager": "pip",
+    "rationale": "The selected test collection imports cv2 and fails because the runtime loader cannot find libGL.so.1. Install Debian’s libgl1 runtime provider in the prepared test container; this preserves the existing OpenCV requirement and test scope.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "pytest": "8.3.5"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "python -c \"import sys; print(sys.version)\"",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "RESOURCES_URL": "https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "prepare-command-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends ca-certificates unzip wget && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates unzip wget) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates unzip wget))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "wget $RESOURCES_URL\nZIP_NAME=${RESOURCES_URL##*/}\nDIR_NAME=${ZIP_NAME%.*}\nunzip $DIR_NAME\ncp $DIR_NAME/*.onnx rapid_layout/models/\npip install -r requirements.txt\npip install pytest wheel",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "RESOURCES_URL": "https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip"
+        },
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['<3.13,>=3.6']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-libgl1-runtime",
+        "command": "apt-get update && apt-get install -y --no-install-recommends libgl1",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "bash -eo pipefail -c '# repo-env-ci-sequence-v1: [\"step-4-test-1\"]\nexport GITHUB_WORKSPACE=\"$(cd -- . && pwd)\"\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport RESOURCES_URL=https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip\nexport CI=true\nexport GITHUB_ACTIONS=true\nZIP_NAME=${RESOURCES_URL##*/}\nDIR_NAME=${ZIP_NAME%.*}\nREPO_ENV_CI_STAGE=step-4-test-1 pytest tests/test*.py\n)'",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": []
+  },
+  "review": {
+    "review_id": "d37426cf4853f886a0cfde48dc1b4aa89b9e2be4325ab3074d933be5b028a5a7",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction"
+    ],
+    "reviewed_actions": [
+      "step:install-libgl1-runtime",
+      "step_order"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.rationale",
+        "quote": "Install Debian’s libgl1 runtime provider in the prepared test container",
+        "action": "step:install-libgl1-runtime",
+        "reason": "The proposed apt install matches the observed missing libGL.so.1 and the recorded Debian 12 bookworm image; installation and its effect on collection remain unverified."
+      }
+    ],
+    "experiment": {
+      "prediction": "The unchanged collection should get past the observed missing libGL.so.1 error if apt installs libgl1 in the prepared Debian environment; later collection or test failures remain untested.",
+      "validation": "original_full_suite"
+    },
+    "causal_assessment": {
+      "providers": [],
+      "branches": [
+        {
+          "record_id": "f8e8f50a5439cca9bf70bf40efe54ade647176e15c9011daac9cdc1d847605c2",
+          "action": "retained:ci-test-prereq-02",
+          "disposition": "not_reintroduced",
+          "reason": "That historical failure occurred during the editable project installation, which invoked setup.py and failed to import get_pypi_latest_version. The retained CI preparation installs requirements and test tools, not the project with -e ., so it does not repeat that failing build path.",
+          "evidence": [
+            {
+              "evidence_id": "execution:f8e8f50a5439cca9bf70bf40efe54ade647176e15c9011daac9cdc1d847605c2:0",
+              "quote": "ModuleNotFoundError: No module named 'get_pypi_latest_version'"
+            },
+            {
+              "evidence_id": "retained:ci-test-prereq-02",
+              "quote": "pip install -r requirements.txt"
+            }
+          ]
+        },
+        {
+          "record_id": "341a415422c47734842be94e49d2825de4060fc9a604b107caf8debe497e3d95",
+          "action": "step:install-libgl1-runtime",
+          "disposition": "addressed",
+          "reason": "The current collection failure is the loader’s inability to find libGL.so.1 while importing cv2. The proposed apt command installs libgl1 in the preparation environment; the recorded image is Debian 12 bookworm, and the cited package file list identifies libGL.so.1. Whether installation enables the unchanged test process to load cv2 remains to be checked by the full suite.",
+          "evidence": [
+            {
+              "evidence_id": "diagnostic:aa005f963dd6ad490f3e556237c1ac7f2125f8daa8201fd3a3de2761ceeb7c63",
+              "quote": "E   ImportError: libGL.so.1: cannot open shared object file: No such file or directory"
+            },
+            {
+              "evidence_id": "4caf850b5ed0b4e9ec58c84e0afa17bb18e2f19467ed3e86e769eafe8217c8f8",
+              "quote": "File list of package libgl1 in bookworm of architecture amd64\n/usr/lib/x86_64-linux-gnu/libGL.so.1"
+            },
+            {
+              "evidence_id": "evidence-06dbc7314f1342a99018d5eb68e9973c",
+              "quote": "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\""
+            }
+          ]
+        }
+      ]
+    },
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "step:install-libgl1-runtime",
+      "failure_ref": "collect:0",
+      "evidence_quote": "ImportError: libGL.so.1: cannot open shared object file: No such file or directory",
+      "mechanism": "The apt install requests Debian’s libgl1 package, whose bookworm/amd64 file list includes libGL.so.1; installing it in the prepared environment could satisfy the library lookup during cv2 import.",
+      "prediction": "The unchanged collection will measure whether importing cv2 gets past the observed missing-libGL error."
+    }
+  },
+  "review_id": "d37426cf4853f886a0cfde48dc1b4aa89b9e2be4325ab3074d933be5b028a5a7",
+  "correction": {
+    "path": "/causal_assessment/branches/1/evidence/2",
+    "failure": "non_exact_quote",
+    "message": "invalid citation (non_exact_quote) for evidence-06dbc7314f1342a99018d5eb68e9973c",
+    "evidence_id": "evidence-06dbc7314f1342a99018d5eb68e9973c",
+    "allowed_roles": [
+      "intervention",
+      "provider"
+    ],
+    "required_role": "provider",
+    "environment": "/opt/venv/bin/python",
+    "quote_length": 44,
+    "max_quote_length": 4000,
+    "available_roles": [
+      "intervention"
+    ],
+    "valid_text_indices": [
+      0
+    ],
+    "exact_texts": [
+      "{\"artifact_id\": \"evidence-06dbc7314f1342a99018d5eb68e9973c\", \"available\": true, \"branch\": \"current\", \"candidate_plan_sha256\": \"55c38c2cd7ccfe31adf778f496cf1f6effae95258a028f0cc676552aff602f20\", \"content_sha256\": \"59a77b5f2666d9c85c489bd1911a6eebbd91ef22fe48b90a3b75f1b21f3844d4\", \"end_of_file\": true, \"image_id\": \"sha256:38d2495b917f30c62b0beafe9c69acf7ddf20749107715032a8eef60ba028aca\", \"instruction\": \"This is the recorded preparation image, not the discarded test container. Absence here does not prove absence during tests. Check the original consumer for cache deletion, refresh, branch overrides and resource validation before proposing preload/pinning. Git HEAD metadata does not prove that tests consumed that revision. No test was rerun.\", \"next_start_column\": null, \"next_start_line\": null, \"observation_scope\": \"prepared_image_before_test_execution\", \"observed_line_count\": 9, \"operation\": \"read\", \"path\": \"/etc/os-release\", \"resolved_path\": \"/usr/lib/os-release\", \"returned_range_complete\": true, \"source_truncated\": false, \"start_column\": 1, \"start_line\": 1, \"status\": \"observed\", \"text\": \"1:1: PRETTY_NAME=\\\"Debian GNU/Linux 12 (bookworm)\\\"\\n2:1: NAME=\\\"Debian GNU/Linux\\\"\\n3:1: VERSION_ID=\\\"12\\\"\\n4:1: VERSION=\\\"12 (bookworm)\\\"\\n5:1: VERSION_CODENAME=bookworm\\n6:1: ID=debian\\n7:1: HOME_URL=\\\"https://www.debian.org/\\\"\\n8:1: SUPPORT_URL=\\\"https://www.debian.org/support\\\"\\n9:1: BUG_REPORT_URL=\\\"https://bugs.debian.org/\\\"\"}"
+    ],
+    "errors": [
+      {
+        "path": "/causal_assessment/branches/1/evidence/2",
+        "failure": "non_exact_quote",
+        "message": "invalid citation (non_exact_quote) for evidence-06dbc7314f1342a99018d5eb68e9973c",
+        "evidence_id": "evidence-06dbc7314f1342a99018d5eb68e9973c",
+        "allowed_roles": [
+          "intervention",
+          "provider"
+        ],
+        "required_role": "provider",
+        "environment": "/opt/venv/bin/python",
+        "quote_length": 44,
+        "max_quote_length": 4000,
+        "available_roles": [
+          "intervention"
+        ],
+        "valid_text_indices": [
+          0
+        ],
+        "exact_texts": [
+          "{\"artifact_id\": \"evidence-06dbc7314f1342a99018d5eb68e9973c\", \"available\": true, \"branch\": \"current\", \"candidate_plan_sha256\": \"55c38c2cd7ccfe31adf778f496cf1f6effae95258a028f0cc676552aff602f20\", \"content_sha256\": \"59a77b5f2666d9c85c489bd1911a6eebbd91ef22fe48b90a3b75f1b21f3844d4\", \"end_of_file\": true, \"image_id\": \"sha256:38d2495b917f30c62b0beafe9c69acf7ddf20749107715032a8eef60ba028aca\", \"instruction\": \"This is the recorded preparation image, not the discarded test container. Absence here does not prove absence during tests. Check the original consumer for cache deletion, refresh, branch overrides and resource validation before proposing preload/pinning. Git HEAD metadata does not prove that tests consumed that revision. No test was rerun.\", \"next_start_column\": null, \"next_start_line\": null, \"observation_scope\": \"prepared_image_before_test_execution\", \"observed_line_count\": 9, \"operation\": \"read\", \"path\": \"/etc/os-release\", \"resolved_path\": \"/usr/lib/os-release\", \"returned_range_complete\": true, \"source_truncated\": false, \"start_column\": 1, \"start_line\": 1, \"status\": \"observed\", \"text\": \"1:1: PRETTY_NAME=\\\"Debian GNU/Linux 12 (bookworm)\\\"\\n2:1: NAME=\\\"Debian GNU/Linux\\\"\\n3:1: VERSION_ID=\\\"12\\\"\\n4:1: VERSION=\\\"12 (bookworm)\\\"\\n5:1: VERSION_CODENAME=bookworm\\n6:1: ID=debian\\n7:1: HOME_URL=\\\"https://www.debian.org/\\\"\\n8:1: SUPPORT_URL=\\\"https://www.debian.org/support\\\"\\n9:1: BUG_REPORT_URL=\\\"https://bugs.debian.org/\\\"\"}"
+        ]
+      }
+    ],
+    "review_id": "d37426cf4853f886a0cfde48dc1b4aa89b9e2be4325ab3074d933be5b028a5a7",
+    "required_provider_obligation_ids": [],
+    "required_branch_record_ids": [
+      "f8e8f50a5439cca9bf70bf40efe54ade647176e15c9011daac9cdc1d847605c2",
+      "341a415422c47734842be94e49d2825de4060fc9a604b107caf8debe497e3d95"
+    ],
+    "allowed_changed_actions": [
+      "step:install-libgl1-runtime",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:bootstrap-pip",
+      "retained:ci-test-prereq-01",
+      "retained:ci-test-prereq-02",
+      "retained:configure-debian-https",
+      "retained:controller-artifact-tools",
+      "retained:controller-ensure-pytest",
+      "retained:controller-verify-python",
+      "retained:create-project-env",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-build-wheels",
+      "retained:prepare-command-tools",
+      "retained:prepare-native-build-prerequisites"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "55c38c2cd7ccfe31adf778f496cf1f6effae95258a028f0cc676552aff602f20",
+      "candidate_plan_sha256": "070b6bdfa8ca3287f84e69afd38824959dab18b379de64b63ef2369195df2ba0",
+      "proposal_sha256": "0ec71043cd9027b854d10889e548e12132100c614795f831b7ad5af800203600"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "d37426cf4853f886a0cfde48dc1b4aa89b9e2be4325ab3074d933be5b028a5a7",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction"
+      ],
+      "reviewed_actions": [
+        "step:install-libgl1-runtime",
+        "step_order"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.rationale",
+          "quote": "Install Debian’s libgl1 runtime provider in the prepared test container",
+          "action": "step:install-libgl1-runtime",
+          "reason": "The proposed apt install matches the observed missing libGL.so.1 and the recorded Debian 12 bookworm image; installation and its effect on collection remain unverified."
+        }
+      ],
+      "experiment": {
+        "prediction": "The unchanged collection should get past the observed missing libGL.so.1 error if apt installs libgl1 in the prepared Debian environment; later collection or test failures remain untested.",
+        "validation": "original_full_suite"
+      },
+      "causal_assessment": {
+        "providers": [],
+        "branches": [
+          {
+            "record_id": "f8e8f50a5439cca9bf70bf40efe54ade647176e15c9011daac9cdc1d847605c2",
+            "action": "retained:ci-test-prereq-02",
+            "disposition": "not_reintroduced",
+            "reason": "That historical failure occurred during the editable project installation, which invoked setup.py and failed to import get_pypi_latest_version. The retained CI preparation installs requirements and test tools, not the project with -e ., so it does not repeat that failing build path.",
+            "evidence": [
+              {
+                "evidence_id": "execution:f8e8f50a5439cca9bf70bf40efe54ade647176e15c9011daac9cdc1d847605c2:0",
+                "quote": "ModuleNotFoundError: No module named 'get_pypi_latest_version'"
+              },
+              {
+                "evidence_id": "retained:ci-test-prereq-02",
+                "quote": "pip install -r requirements.txt"
+              }
+            ]
+          },
+          {
+            "record_id": "341a415422c47734842be94e49d2825de4060fc9a604b107caf8debe497e3d95",
+            "action": "step:install-libgl1-runtime",
+            "disposition": "addressed",
+            "reason": "The current collection failure is the loader’s inability to find libGL.so.1 while importing cv2. The proposed apt command installs libgl1 in the preparation environment; the recorded image is Debian 12 bookworm, and the cited package file list identifies libGL.so.1. Whether installation enables the unchanged test process to load cv2 remains to be checked by the full suite.",
+            "evidence": [
+              {
+                "evidence_id": "diagnostic:aa005f963dd6ad490f3e556237c1ac7f2125f8daa8201fd3a3de2761ceeb7c63",
+                "quote": "E   ImportError: libGL.so.1: cannot open shared object file: No such file or directory"
+              },
+              {
+                "evidence_id": "4caf850b5ed0b4e9ec58c84e0afa17bb18e2f19467ed3e86e769eafe8217c8f8",
+                "quote": "File list of package libgl1 in bookworm of architecture amd64\n/usr/lib/x86_64-linux-gnu/libGL.so.1"
+              },
+              {
+                "evidence_id": "evidence-06dbc7314f1342a99018d5eb68e9973c",
+                "quote": "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\""
+              }
+            ]
+          }
+        ]
+      },
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "step:install-libgl1-runtime",
+        "failure_ref": "collect:0",
+        "evidence_quote": "ImportError: libGL.so.1: cannot open shared object file: No such file or directory",
+        "mechanism": "The apt install requests Debian’s libgl1 package, whose bookworm/amd64 file list includes libGL.so.1; installing it in the prepared environment could satisfy the library lookup during cv2 import.",
+        "prediction": "The unchanged collection will measure whether importing cv2 gets past the observed missing-libGL error."
+      }
+    },
+    "correction": {
+      "path": "/causal_assessment/branches/1/evidence/2",
+      "failure": "non_exact_quote",
+      "message": "invalid citation (non_exact_quote) for evidence-06dbc7314f1342a99018d5eb68e9973c",
+      "evidence_id": "evidence-06dbc7314f1342a99018d5eb68e9973c",
+      "allowed_roles": [
+        "intervention",
+        "provider"
+      ],
+      "required_role": "provider",
+      "environment": "/opt/venv/bin/python",
+      "quote_length": 44,
+      "max_quote_length": 4000,
+      "available_roles": [
+        "intervention"
+      ],
+      "valid_text_indices": [
+        0
+      ],
+      "exact_texts": [
+        "{\"artifact_id\": \"evidence-06dbc7314f1342a99018d5eb68e9973c\", \"available\": true, \"branch\": \"current\", \"candidate_plan_sha256\": \"55c38c2cd7ccfe31adf778f496cf1f6effae95258a028f0cc676552aff602f20\", \"content_sha256\": \"59a77b5f2666d9c85c489bd1911a6eebbd91ef22fe48b90a3b75f1b21f3844d4\", \"end_of_file\": true, \"image_id\": \"sha256:38d2495b917f30c62b0beafe9c69acf7ddf20749107715032a8eef60ba028aca\", \"instruction\": \"This is the recorded preparation image, not the discarded test container. Absence here does not prove absence during tests. Check the original consumer for cache deletion, refresh, branch overrides and resource validation before proposing preload/pinning. Git HEAD metadata does not prove that tests consumed that revision. No test was rerun.\", \"next_start_column\": null, \"next_start_line\": null, \"observation_scope\": \"prepared_image_before_test_execution\", \"observed_line_count\": 9, \"operation\": \"read\", \"path\": \"/etc/os-release\", \"resolved_path\": \"/usr/lib/os-release\", \"returned_range_complete\": true, \"source_truncated\": false, \"start_column\": 1, \"start_line\": 1, \"status\": \"observed\", \"text\": \"1:1: PRETTY_NAME=\\\"Debian GNU/Linux 12 (bookworm)\\\"\\n2:1: NAME=\\\"Debian GNU/Linux\\\"\\n3:1: VERSION_ID=\\\"12\\\"\\n4:1: VERSION=\\\"12 (bookworm)\\\"\\n5:1: VERSION_CODENAME=bookworm\\n6:1: ID=debian\\n7:1: HOME_URL=\\\"https://www.debian.org/\\\"\\n8:1: SUPPORT_URL=\\\"https://www.debian.org/support\\\"\\n9:1: BUG_REPORT_URL=\\\"https://bugs.debian.org/\\\"\"}"
+      ],
+      "errors": [
+        {
+          "path": "/causal_assessment/branches/1/evidence/2",
+          "failure": "non_exact_quote",
+          "message": "invalid citation (non_exact_quote) for evidence-06dbc7314f1342a99018d5eb68e9973c",
+          "evidence_id": "evidence-06dbc7314f1342a99018d5eb68e9973c",
+          "allowed_roles": [
+            "intervention",
+            "provider"
+          ],
+          "required_role": "provider",
+          "environment": "/opt/venv/bin/python",
+          "quote_length": 44,
+          "max_quote_length": 4000,
+          "available_roles": [
+            "intervention"
+          ],
+          "valid_text_indices": [
+            0
+          ],
+          "exact_texts": [
+            "{\"artifact_id\": \"evidence-06dbc7314f1342a99018d5eb68e9973c\", \"available\": true, \"branch\": \"current\", \"candidate_plan_sha256\": \"55c38c2cd7ccfe31adf778f496cf1f6effae95258a028f0cc676552aff602f20\", \"content_sha256\": \"59a77b5f2666d9c85c489bd1911a6eebbd91ef22fe48b90a3b75f1b21f3844d4\", \"end_of_file\": true, \"image_id\": \"sha256:38d2495b917f30c62b0beafe9c69acf7ddf20749107715032a8eef60ba028aca\", \"instruction\": \"This is the recorded preparation image, not the discarded test container. Absence here does not prove absence during tests. Check the original consumer for cache deletion, refresh, branch overrides and resource validation before proposing preload/pinning. Git HEAD metadata does not prove that tests consumed that revision. No test was rerun.\", \"next_start_column\": null, \"next_start_line\": null, \"observation_scope\": \"prepared_image_before_test_execution\", \"observed_line_count\": 9, \"operation\": \"read\", \"path\": \"/etc/os-release\", \"resolved_path\": \"/usr/lib/os-release\", \"returned_range_complete\": true, \"source_truncated\": false, \"start_column\": 1, \"start_line\": 1, \"status\": \"observed\", \"text\": \"1:1: PRETTY_NAME=\\\"Debian GNU/Linux 12 (bookworm)\\\"\\n2:1: NAME=\\\"Debian GNU/Linux\\\"\\n3:1: VERSION_ID=\\\"12\\\"\\n4:1: VERSION=\\\"12 (bookworm)\\\"\\n5:1: VERSION_CODENAME=bookworm\\n6:1: ID=debian\\n7:1: HOME_URL=\\\"https://www.debian.org/\\\"\\n8:1: SUPPORT_URL=\\\"https://www.debian.org/support\\\"\\n9:1: BUG_REPORT_URL=\\\"https://bugs.debian.org/\\\"\"}"
+          ]
+        }
+      ],
+      "review_id": "d37426cf4853f886a0cfde48dc1b4aa89b9e2be4325ab3074d933be5b028a5a7",
+      "required_provider_obligation_ids": [],
+      "required_branch_record_ids": [
+        "f8e8f50a5439cca9bf70bf40efe54ade647176e15c9011daac9cdc1d847605c2",
+        "341a415422c47734842be94e49d2825de4060fc9a604b107caf8debe497e3d95"
+      ],
+      "allowed_changed_actions": [
+        "step:install-libgl1-runtime",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:bootstrap-pip",
+        "retained:ci-test-prereq-01",
+        "retained:ci-test-prereq-02",
+        "retained:configure-debian-https",
+        "retained:controller-artifact-tools",
+        "retained:controller-ensure-pytest",
+        "retained:controller-verify-python",
+        "retained:create-project-env",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-build-wheels",
+        "retained:prepare-command-tools",
+        "retained:prepare-native-build-prerequisites"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "causal_assessment: invalid citation (non_exact_quote) for evidence-06dbc7314f1342a99018d5eb68e9973c",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "d37426cf4853f886a0cfde48dc1b4aa89b9e2be4325ab3074d933be5b028a5a7",
+        "error": "causal_assessment: invalid citation (non_exact_quote) for evidence-06dbc7314f1342a99018d5eb68e9973c",
+        "paths": [
+          "/causal_assessment/branches/1/evidence/2"
+        ]
+      }
+    ],
+    "review_id": "d37426cf4853f886a0cfde48dc1b4aa89b9e2be4325ab3074d933be5b028a5a7",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}
