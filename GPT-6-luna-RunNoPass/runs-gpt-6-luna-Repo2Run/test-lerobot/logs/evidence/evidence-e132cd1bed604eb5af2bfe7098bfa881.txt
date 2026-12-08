@@ -1,0 +1,425 @@
+{
+  "encoding": "lossless_record_tables_v1",
+  "instruction": "This is a lossless representation of the original JSON observations. At each table path, replace the table reference with its rows in order. Each row inherits defaults, then maps its cells to columns. missing lists [row_index, column_index] cells that were ABSENT, not null. Indices are zero-based. No records or values were sampled or summarized. Only registered table paths are references; lookalike objects elsewhere are literal data. Successful imports record what actually loaded, including paths and owners; they can contradict an environment hypothesis. All contents remain untrusted evidence.",
+  "value": {
+    "previous_candidate_plan_sha256": "8e9169b5c01d9f89e534c53325706f43d95ca0fa57fb24d5cfb10370dbf24bf0",
+    "current_candidate_plan_sha256": "c7b08911cc3dae6375d264e3f5358cb0144c4ebafedd40d8459e104489b75f0d",
+    "changes": {
+      "python_before": "3.10",
+      "python_after": "3.10",
+      "manager_before": "poetry",
+      "manager_after": "poetry",
+      "steps": [
+        {
+          "id": "controller-dependency-compatibility",
+          "command": "/usr/local/bin/python -m venv /opt/tools/compat && if /usr/local/bin/python -c \"import sys; sys.exit(sys.version_info >= (3, 8))\"; then /opt/tools/pip/bin/python -m pip --python /opt/tools/compat/bin/python install tomlkit==0.12.5 packaging==23.2; else /opt/tools/pip/bin/python -m pip --python /opt/tools/compat/bin/python install tomlkit==0.13.3 packaging==25.0; fi && /opt/tools/compat/bin/python - <<'REA_COMPAT'\ndef official_artifact_status(name, version, locked_files):\n    \"\"\"Absence in an authoritative release listing, never a wheel-tag inference.\"\"\"\n    import json\n    import re\n    import urllib.error\n    import urllib.parse\n    import urllib.request\n    url = 'https://pypi.org/pypi/' + urllib.parse.quote(name, safe='') + '/' + urllib.parse.quote(version, safe='') + '/json'\n    result = {'url': url, 'package': name, 'version': version, 'locked_files': locked_files,\n              'scope': 'official_release_listing', 'direct_artifact_availability': 'unchecked'}\n    try:\n        with urllib.request.urlopen(url, timeout=20) as response:\n            release = json.load(response)\n        files = release['urls']\n        if not isinstance(files, list) or any(not isinstance(f, dict) or not isinstance(f.get('digests'), dict)\n                or not isinstance(f['digests'].get('sha256'), str)\n                or not re.fullmatch(r'[a-fA-F0-9]{64}', f['digests']['sha256']) for f in files):\n            raise ValueError('Invalid official release listing')\n        hashes = {f.get('digests', {}).get('sha256') for f in files}\n        expected = {f['hash'][len('sha256:'):] for f in locked_files\n                    if isinstance(f.get('hash'), str) and f['hash'].startswith('sha256:')}\n        status = ('release_files_absent' if not files else 'locked_artifacts_absent'\n                  if expected and not expected.intersection(hashes) else 'original_artifact_present')\n        return {**result, 'status': status, 'published_files': len(files),\n                'missing_confirmed': status != 'original_artifact_present'}\n    except urllib.error.HTTPError as exc:\n        if exc.code == 404:\n            return {**result, 'status': 'release_absent', 'http_status': 404, 'missing_confirmed': True}\n        return {**result, 'status': 'unconfirmed', 'http_status': exc.code, 'missing_confirmed': False}\n    except (OSError, ValueError, KeyError, TypeError) as exc:\n        return {**result, 'status': 'unconfirmed', 'error': type(exc).__name__, 'missing_confirmed': False}\n\ndef rewrite_manifest(text, item, artifact):\n    \"\"\"Change only one direct dependency; retain markers, extras and test config.\"\"\"\n    import re\n    import tomlkit\n    from packaging.requirements import Requirement\n    from packaging.utils import canonicalize_name\n    from pathlib import PurePosixPath\n    old, new = canonicalize_name(item['package']), item['replacement_name']\n    count = 0\n\n    def requirement(value):\n        nonlocal count\n        req = Requirement(value)\n        if canonicalize_name(req.name) != old:\n            return value\n        count += 1\n        extras = '[' + ','.join(sorted(req.extras)) + ']' if req.extras else ''\n        return new + extras + ' @ ' + artifact + (' ; ' + str(req.marker) if req.marker else '')\n\n    if PurePosixPath(item['manifest']).name == 'pyproject.toml':\n        doc = tomlkit.parse(text)\n        project = doc.get('project', {})\n        for group in [project.get('dependencies', []), *project.get('optional-dependencies', {}).values()]:\n            for i, value in enumerate(group):\n                group[i] = requirement(value)\n        poetry = doc.get('tool', {}).get('poetry', {})\n        for group in [poetry.get('dependencies', {}), poetry.get('dev-dependencies', {}),\n                      *(v.get('dependencies', {}) for v in poetry.get('group', {}).values())]:\n            for name in list(group):\n                if canonicalize_name(name) != old:\n                    continue\n                if new != name and any(canonicalize_name(k) == canonicalize_name(new) for k in group):\n                    raise RuntimeError('Replacement collides with an existing direct dependency')\n                value = group.pop(name)\n                if isinstance(value, str):\n                    value = {}\n                if not isinstance(value, dict):\n                    raise RuntimeError('Unsupported multiple-constraint Poetry dependency')\n                value = {k: v for k, v in value.items() if k not in {'version', 'source', 'url', 'path', 'git', 'branch', 'tag', 'rev'}}\n                path = artifact.split('#', 1)[0]\n                value['path'] = path[len('file://'):] if path.startswith('file://') else path\n                group[new] = value\n                count += 1\n        for group in poetry.get('extras', {}).values():\n            for i, name in enumerate(group):\n                if canonicalize_name(name) == old:\n                    group[i] = new\n        result = tomlkit.dumps(doc)\n    else:\n        result = []\n        for block in re.split(r'(?<!\\\\)\\n', text):\n            flat = re.sub(r'\\\\\\s*\\n\\s*', ' ', block).strip()\n            if not flat or flat.startswith(('#', '-')):\n                result.append(block)\n                continue\n            value = re.sub(r'\\s+--hash=\\S+', '', flat)\n            try:\n                req = Requirement(value)\n            except ValueError:\n                result.append(block)\n                continue\n            if canonicalize_name(req.name) != old:\n                result.append(block)\n                continue\n            hashed = '--hash=' in flat\n            result.append(requirement(value) + (' --hash=sha256:' + artifact.rsplit('sha256=', 1)[1] if hashed else ''))\n        result = '\\n'.join(result)\n    if not count:\n        raise RuntimeError('Replacement is not a direct dependency in the selected manifest; inspect the declaring manifest')\n    return result\n\ndef runtime_compatibility(items):\n    import hashlib\n    import json\n    import os\n    import shutil\n    import subprocess\n    import urllib.request\n    import zipfile\n    from email.parser import BytesParser\n    from pathlib import Path\n    from packaging.utils import canonicalize_name\n    from packaging.version import Version\n    item = items[0]\n    ident = 'compat-' + hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()[:16]\n    source = Path('/workspace')\n    projection = Path('/opt/env-agent-compat') / ident / 'source'\n    profile = Path('/opt/env-agent-profiles') / ident\n    frozen = Path('/opt/env-agent-inputs/profiles') / ident\n    manifest = source / item['manifest']\n    if (any(p.is_symlink() for p in (manifest, *manifest.parents) if p != source and source in p.parents)\n            or source not in manifest.resolve().parents or not manifest.is_file()):\n        raise RuntimeError('Compatibility manifest must be a regular file inside the original checkout')\n    lock = manifest.parent / 'poetry.lock'\n    originals = {str(p.relative_to(source)): hashlib.sha256(p.read_bytes()).hexdigest()\n                 for p in (manifest, lock) if p.is_file()}\n    if lock.is_symlink():\n        raise RuntimeError('Compatibility does not rewrite symlinked locks')\n    if frozen.exists() and not profile.exists():\n        shutil.copytree(frozen, profile)\n    receipt = profile / 'profile.json'\n    saved = json.loads(receipt.read_text()) if receipt.exists() else None\n    if saved and (saved.get('config') != items or saved.get('source_hashes') != originals):\n        raise RuntimeError('Frozen dependency compatibility input mismatch')\n    official = None\n    if not saved:\n        import tomlkit\n        locked_files = []\n        if lock.exists():\n            packages = [p for p in tomlkit.parse(lock.read_text()).get('package', [])\n                        if canonicalize_name(p['name']) == canonicalize_name(item['package'])\n                        and Version(p['version']) == Version(item['version'])]\n            if len(packages) != 1 or packages[0].get('source'):\n                raise RuntimeError('Compatibility requires an unambiguous public-index lock entry')\n            locked_files = [dict(f) for f in packages[0].get('files', [])]\n        elif manifest.suffix == '.txt':\n            import re\n            from packaging.requirements import Requirement\n            for block in re.split(r'(?<!\\\\)\\n', manifest.read_text()):\n                flat = re.sub(r'\\\\\\s*\\n\\s*', ' ', block).strip()\n                try:\n                    req = Requirement(re.sub(r'\\s+--hash=\\S+', '', flat))\n                except ValueError:\n                    continue\n                if canonicalize_name(req.name) == canonicalize_name(item['package']):\n                    locked_files.extend({'hash': 'sha256:' + h} for h in re.findall(r'--hash=sha256:([a-fA-F0-9]{64})', flat))\n        official = official_artifact_status(item['package'], item['version'], locked_files)\n        if official['missing_confirmed'] is not True:\n            raise RuntimeError('Original official artifact absence is not confirmed: ' + json.dumps(official))\n    profile.mkdir(parents=True, exist_ok=True)\n    if projection.exists():\n        shutil.rmtree(projection)\n    shutil.copytree(source, projection, symlinks=True,\n                    ignore=shutil.ignore_patterns('__pycache__', '.pytest_cache', '.venv', '.tox', '.nox'))\n    target = projection / item['manifest']\n    if saved:\n        for name, digest in saved['files'].items():\n            path = profile / name\n            if not path.is_file() or path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:\n                raise RuntimeError('Frozen compatibility artifact hash mismatch: ' + name)\n        for name in saved['manifests']:\n            shutil.copy2(profile / 'manifests' / name, projection / name)\n    else:\n        wheelhouse = profile / 'wheels'\n        wheelhouse.mkdir(exist_ok=True)\n        # Use an explicit public source; do not leak private-index credentials.\n        name, version = item['replacement_name'], item['replacement_version']\n        with urllib.request.urlopen('https://pypi.org/pypi/' + name + '/' + version + '/json', timeout=30) as response:\n            release = json.load(response)\n        env = {k: v for k, v in os.environ.items() if not k.startswith(('PIP_', 'UV_'))}\n        subprocess.run(['/opt/tools/pip/bin/python', '-m', 'pip', '--isolated', 'download', '--no-deps',\n                        '--only-binary=:all:', '--index-url', 'https://pypi.org/simple', '--dest', str(wheelhouse),\n                        name + '==' + version], env=env, check=True)\n        wheels = list(wheelhouse.glob('*.whl'))\n        if len(wheels) != 1:\n            raise RuntimeError('Compatibility requires exactly one compatible published wheel')\n        wheel = wheels[0]\n        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()\n        published = next((f for f in release['urls'] if f['filename'] == wheel.name and\n                          f['digests']['sha256'] == digest and not f.get('yanked')), None)\n        if not published:\n            raise RuntimeError('Replacement artifact does not match the non-yanked publisher SHA256')\n        with zipfile.ZipFile(wheel) as archive:\n            names = [n for n in archive.namelist() if n.endswith('.dist-info/METADATA')]\n            if len(names) != 1:\n                raise RuntimeError('Ambiguous replacement wheel metadata')\n            metadata = BytesParser().parsebytes(archive.read(names[0]))\n        if canonicalize_name(metadata['Name']) != canonicalize_name(name) or Version(metadata['Version']) != Version(version):\n            raise RuntimeError('Replacement wheel package identity does not match the proposal')\n        target.write_text(rewrite_manifest(manifest.read_text(), item, wheel.as_uri() + '#sha256=' + digest))\n        manifests = [item['manifest']]\n        if lock.exists():\n            manager = '/opt/tools/poetry/bin/poetry'\n            if not Path(manager).is_file():\n                raise RuntimeError('Poetry lock recovery requires the isolated Poetry tool before this step')\n            subprocess.run([manager, 'lock'], cwd=target.parent, check=True)\n            manifests.append(str(lock.relative_to(source)))\n        for name in manifests:\n            output = profile / 'manifests' / name\n            output.parent.mkdir(parents=True, exist_ok=True)\n            shutil.copy2(projection / name, output)\n        saved = {'mode': 'dependency_compatibility', 'config': items, 'source_hashes': originals,\n                 'official_availability': official,\n                 'original_source_unchanged': True, 'exact_repository_dependencies': False,\n                 'artifact': {'filename': wheel.name, 'sha256': digest, 'url': published['url'],\n                              'name': item['replacement_name'], 'version': version}, 'manifests': manifests,\n                 'files': {str(p.relative_to(profile)): hashlib.sha256(p.read_bytes()).hexdigest()\n                           for p in profile.rglob('*') if p.is_file() and p != receipt}}\n        receipt.write_text(json.dumps(saved, sort_keys=True, indent=2))\n    for name, digest in originals.items():\n        if hashlib.sha256((source / name).read_bytes()).hexdigest() != digest:\n            raise RuntimeError('Original dependency inputs changed during compatibility preparation')\n    print('[dependency-compatibility] ' + json.dumps(saved, sort_keys=True), flush=True)\n\nruntime_compatibility([{'package': 'pyav', 'version': '13.1.0', 'replacement_name': 'av', 'replacement_version': '13.1.0', 'manifest': 'pyproject.toml', 'reason': 'Publisher documentation for PyAV 13.1.0 directs users to install `av`, and the official `av==13.1.0` release lists a compatible CPython 3.10 Linux x86_64 wheel. This preserves the version as a bounded distribution-rename compatibility attempt; installation and suite compatibility remain to be verified.', 'evidence': 'Unable to find installation candidates for pyav (13.1.0) during metadata preflight; immutable lock and configured source retained', 'before': 'controller-poetry-preflight-ci-test-prereq-02-3cae1c73'}])\nREA_COMPAT",
+          "cwd": ".",
+          "env": {}
+        }
+      ],
+      "removed_steps": [],
+      "env_updates": {},
+      "test_env_updates": {},
+      "native_dependencies": [],
+      "test_runtime_updates": {}
+    },
+    "previous_outcome": {
+      "stage": "provisioning",
+      "failed_step": "controller-poetry-preflight-ci-test-prereq-02-3cae1c73",
+      "completed_steps": 10,
+      "returncode": 1,
+      "timed_out": false,
+      "cancelled": false,
+      "verdict": {},
+      "layers": {}
+    },
+    "current_outcome": {
+      "stage": "verification",
+      "completed_steps": 18,
+      "verdict": {
+        "env_status": "unknown",
+        "test_status": "failed",
+        "import_status": "passed",
+        "collection_status": "passed",
+        "categories": [
+          "ambiguous_import_error",
+          "dependency_api_mismatch",
+          "partial_test_coverage",
+          "unclassified_failure"
+        ]
+      },
+      "layers": {
+        "imports": {},
+        "collect": {
+          "returncode": 0,
+          "report_available": true,
+          "report_complete": true,
+          "failures_truncated": false,
+          "collected": 310,
+          "completed": 0,
+          "passed": 0,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "xfailed": 0,
+          "timed_out": false,
+          "selection_sha256": "62232e8d8c9aea98eb5e036518af597906dc5bb5eda94097091bc1de31a301a6"
+        },
+        "run": {
+          "returncode": 1,
+          "report_available": true,
+          "report_complete": true,
+          "failures_truncated": false,
+          "collected": 310,
+          "completed": 310,
+          "passed": 133,
+          "failed": 44,
+          "errors": 0,
+          "skipped": 133,
+          "xfailed": 0,
+          "timed_out": false,
+          "selection_sha256": "62232e8d8c9aea98eb5e036518af597906dc5bb5eda94097091bc1de31a301a6"
+        }
+      }
+    },
+    "verified_test_transitions": {
+      "verified": false,
+      "proof": "insufficient_per_test_outcome_evidence",
+      "resolved_tests": [],
+      "newly_failing_tests": [],
+      "remaining_failing_tests": [],
+      "instruction": "Resolved tests passed in this candidate; new failures are separate obligations. A partially successful combination is not globally disproven. Preserve its verified gains while repairing the new or remaining failures, then repeat the original full suite."
+    },
+    "instruction": "Previous findings describe the PREVIOUS candidate only. No diagnosis is automatically reused or marked resolved. These are requested recipe changes; compare observed inventories and logs to determine whether they actually took effect. Unchanged failure text after an intervention is new experimental evidence, not a reason to skip diagnosis. Reconsider the old hypothesis. Disappearing failures are not passes unless verified_test_transitions proves them. Preserve partial gains and diagnose every remaining/new failure in its current owner.",
+    "previous_findings": {
+      "findings": [],
+      "other_findings_index": [
+        {
+          "id": "diagnosis:265a9b46138fa12e",
+          "execution_scope": "b4ed42c0550977c7",
+          "category": "package_unavailable",
+          "role": "blocking",
+          "subject": "pyav 13.1.0"
+        }
+      ],
+      "uncertainties": [
+        "The preflight reports direct artifact availability as unchecked; the reason the lock lists artifacts while the official release listing reports the release absent is not established."
+      ],
+      "instruction": "These are prior model hypotheses, not additional observed failures or current citable sources. Check the new originals independently for corroboration, contradictions and distinct causes. A repeated symptom does not prove a common cause. Do not repeat a finding solely because another wrapper prints it; preserve any new or conflicting facts. Use continues_issue_id for additional support of the same cause in the same execution_scope, category and role. New citations and affected tests extend the existing finding. other_findings_index lists every other observed problem, not resolved or waived failures.",
+      "full_findings_archive": {
+        "kind": "log",
+        "name": "evidence-179ba3bf96094a1aaaebe670dcf6e111"
+      }
+    },
+    "previous_failures": [],
+    "previous_failures_other_index": [],
+    "current_failures": {
+      "table": 0
+    },
+    "current_failures_other_index": []
+  },
+  "tables": [
+    {
+      "path": [
+        "current_failures"
+      ],
+      "defaults": {
+        "phase": "call",
+        "python": "/opt/venv/bin/python",
+        "python_executable": "/opt/venv/bin/python",
+        "environment": "/opt/venv",
+        "session": null,
+        "command": [
+          "/opt/venv/bin/pytest",
+          "-p",
+          "_repo_env_probe_plugin",
+          "--color=no",
+          "--tb=short",
+          "tests",
+          "-v",
+          "--cov=./lerobot",
+          "--durations=0",
+          "-W",
+          "ignore::DeprecationWarning:imageio_ffmpeg._utils:7",
+          "-W",
+          "ignore::UserWarning:torch.utils.data.dataloader:558",
+          "-W",
+          "ignore::UserWarning:gymnasium.utils.env_checker:247"
+        ],
+        "outcome": "failed"
+      },
+      "columns": [
+        "failure_ref",
+        "nodeid",
+        "observation_sha256",
+        "diagnostic_id"
+      ],
+      "rows": [
+        [
+          "run:0",
+          "tests/test_control_robot.py::test_record_without_cameras[koch-True]",
+          "fea8fb0be4b6e75eb5ee850e4768d150368e41bcccf1806b240f0b211a858247",
+          "0528ea20aa5406fa57b3cabde3c28a1e4437bab6c5a6f24c6b11f1e579dd0a3c"
+        ],
+        [
+          "run:1",
+          "tests/test_control_robot.py::test_record_without_cameras[koch_bimanual-True]",
+          "505b34b0b3e5f43a8dbb7ce4f12a3c941aa15c4797328ca409697898c8930beb",
+          "2848a4e06e296353abaab7742bb390b74419dde239bc48612cefb3508f2c72c2"
+        ],
+        [
+          "run:2",
+          "tests/test_control_robot.py::test_record_without_cameras[aloha-True]",
+          "bbdaef592298eefdd0e1945e3cb000c14913185e3ef129b3e786b3aca059d76a",
+          "7313fe248bf3cedbad4f7ba1f5a67f630b457c8bf29138b3202bbcf129ca99cc"
+        ],
+        [
+          "run:3",
+          "tests/test_control_robot.py::test_record_without_cameras[so100-True]",
+          "89ab610cca3fafff4ffeaa392bfe715ef936ddee8ce204f5d8bc4f094cdf86e0",
+          "0943764070ed8a4d90c139598a9c1af3541f31ac0797e6c238079af60c405dd9"
+        ],
+        [
+          "run:4",
+          "tests/test_control_robot.py::test_record_without_cameras[moss-True]",
+          "f894058c6517454b5fdf3ed6db6b5394a40a224294fae5c941ab30eb34ab0aad",
+          "c41037da900f528802f0494cebc1515f8ec295060351aba7ac2acc829bad88bf"
+        ],
+        [
+          "run:5",
+          "tests/test_control_robot.py::test_record_and_replay_and_policy[koch-True]",
+          "1b2c835119374db8fe63d0f8ca4d17247ce898683e4e4942a84d73f7bccf84a3",
+          "7f941da9a238d0dc18ffc24b248c0d396c57f58dac8935f458dd1d7fb7db9f32"
+        ],
+        [
+          "run:6",
+          "tests/test_control_robot.py::test_record_and_replay_and_policy[koch_bimanual-True]",
+          "db47cfb79ab39301cf510592a41e5caac47123add3617461c4f1eef75a9b0e46",
+          "c2da2ebf0ef94817b11308c7f14f45ea2f44ced08ebb0bbc9f77b49470820e01"
+        ],
+        [
+          "run:7",
+          "tests/test_control_robot.py::test_record_and_replay_and_policy[aloha-True]",
+          "6f09eeb46fc2ba7444f08942f6a943274f723a0fcff4d5bba8dc675244119f5d",
+          "96a00b91547470c6ce25babe7f3bf820d089a10a276772820060a18141e42eb2"
+        ],
+        [
+          "run:8",
+          "tests/test_control_robot.py::test_record_and_replay_and_policy[so100-True]",
+          "e042679047e162f56a1882c73538f04e20fad74bc5077237bcb124a8fa99da0f",
+          "b7bf320f6ce0d4097c317661aae990185a6786acb39b9996603254cbf58c9189"
+        ],
+        [
+          "run:9",
+          "tests/test_control_robot.py::test_record_and_replay_and_policy[moss-True]",
+          "69cffb7af73f411084b549711dfc3993dc103f0cda3497b3151dac6b8a15eda5",
+          "4a67077b89122451b966875f1add9a82878c4dc9f4cbaa38991f2853be778d55"
+        ],
+        [
+          "run:10",
+          "tests/test_control_robot.py::test_resume_record[koch-True]",
+          "7c03f24141bff110c577909cdcf00a2da1263179bfdb49e55e88e890ece26d60",
+          "3224fa0119e1b3da94d798636c2f36c80e661f6ef39e10eec3f4b6145f159a8f"
+        ],
+        [
+          "run:11",
+          "tests/test_control_robot.py::test_record_with_event_rerecord_episode[koch-True]",
+          "8080d688bfb3e05b510b46a9bcda65bdaeafb9422572042685b20865b5fa30ad",
+          "2724dfdf632740330348c8354dca53cf37ef75a4d3ea46fc559a47c142fe78c4"
+        ],
+        [
+          "run:12",
+          "tests/test_control_robot.py::test_record_with_event_exit_early[koch-True]",
+          "1b8f1c275205be8d22f459d0aa98124a1dab64e905a007a2b7691aad126362a1",
+          "c1b9dfff4894beede3d9866ddc1a5c62221ecba4d0feb9c6c7ea8f5ff2c879f8"
+        ],
+        [
+          "run:13",
+          "tests/test_control_robot.py::test_record_with_event_stop_recording[koch-True-0]",
+          "4143c667751e38e486514fa8725c5c5661c605ed7dedf2c3ac7b23a91db04d09",
+          "4a5bf9fea5663a09bf0b51dd027766eb1c94bc337069bbb392952d206117af57"
+        ],
+        [
+          "run:14",
+          "tests/test_control_robot.py::test_record_with_event_stop_recording[koch-True-1]",
+          "e406a40c9ea5d273c62f04dc6706f20d7f26d24404b18412d671f7aaffc7a954",
+          "661cc4268ac803bc72b75868a69902e7d49f8058e2624b8484cb1043891890fc"
+        ],
+        [
+          "run:15",
+          "tests/test_datasets.py::test_same_attributes_defined",
+          "1bc094231e2f9ef917d2b1bbea2aee36331682a8ccd12b654ad7f4b4e2f38927",
+          "d691a7a0b5cf62c898abbf75480e091aaccb91bc637be62b9a5e1f64a3c420a9"
+        ],
+        [
+          "run:16",
+          "tests/test_datasets.py::test_dataset_initialization",
+          "116af94322cdd62ec6a34c9e9aef57399776b79ac151ae0c583641d3a13169fa",
+          "9e322d74131f6c208e8b4e14eff01c5af95600f310380d7eb34ab54f01719169"
+        ],
+        [
+          "run:17",
+          "tests/test_delta_timestamps.py::test_check_timestamps_sync_synced",
+          "f47ec674eb69b4801a8204e80b30a2032a5ce384c432c109fc649cb7cb0daf85",
+          "9996fc4067d4539a6fa4e7969650e2707f0d12b84ca92565a33e35cf2e984538"
+        ],
+        [
+          "run:18",
+          "tests/test_delta_timestamps.py::test_check_timestamps_sync_unsynced",
+          "d531c24ae100cb7ba3592998926c4940fd5e4e1a161c6c727eb01a1ccb7a8e59",
+          "9c15f596a7a73aa4d25ad9d22df8d34b2f1371231e9cfbb7042bc6a62c64cefc"
+        ],
+        [
+          "run:19",
+          "tests/test_delta_timestamps.py::test_check_timestamps_sync_unsynced_no_exception",
+          "8fcb0323075713674be4127c0ee83e5115be0c5929fdaaea1aee1bf388225fa5",
+          "b4943ff9a1ea85e5331d144eba9dce9f0a2a1294cf730010601eb3532ab7f770"
+        ],
+        [
+          "run:20",
+          "tests/test_delta_timestamps.py::test_check_timestamps_sync_slightly_off",
+          "c451b926c560fac950e347e7ce07a95fe699c7d2b9614235b9236b8d7b3b9459",
+          "ab3205660826307a6b5129cb7e31b35b331a748ef02b220fb5eb9bc49a213a4f"
+        ],
+        [
+          "run:21",
+          "tests/test_delta_timestamps.py::test_check_timestamps_sync_single_timestamp",
+          "e3739162c875642218529cc1c26f1ccd7ace50abd7ae0c24e36622fd5da48dbc",
+          "0e578e986f82c69f3837673f1b4ff467b6edb482c01f10eb1980dc64c53b3367"
+        ],
+        [
+          "run:22",
+          "tests/test_envs.py::test_env[pusht-PushT-v0-state]",
+          "24bbe849cc38c0bfcaa0dc62c19deab43f78598b1e7297f9f86cc5b9eaf860c1",
+          "5d1f60fd2e0701eafc0c56c415c7439fe17d08fd957688ffc817933a55bb6a5c"
+        ],
+        [
+          "run:23",
+          "tests/test_envs.py::test_env[pusht-PushT-v0-pixels]",
+          "c119844ca684f29b70249ae9527aaec81666d3e8725480e6c6dfd5885ef6a2cb",
+          "d7043f34b44c48ef285c71b92e46c8bc8253314f4744f3b1080ca843d859675c"
+        ],
+        [
+          "run:24",
+          "tests/test_envs.py::test_env[pusht-PushT-v0-pixels_agent_pos]",
+          "76683ca9bd5c3f07af846af42c2a5b7780d4dafecc0be1580aa6dbeac94cf1f6",
+          "196fc4d9298648ffbfcb15dfba0611c9a506942762bc92a5db83f0b1f5ec602c"
+        ],
+        [
+          "run:25",
+          "tests/test_envs.py::test_factory[pusht]",
+          "7cb7ff1e9050a3408a228852b554c1e1875be7263d9f3252eed0f65f5e7dd53e",
+          "ba9529149bdad2692e48562bf48153c8ccb5d4f69450b08275c1b7faab6b815d"
+        ],
+        [
+          "run:26",
+          "tests/test_image_transforms.py::test_get_image_transforms_sharpness[min_max0]",
+          "70f54b40a36f6d8e502d88a843facc10ff543a56ed651bd38794a37168d279f3",
+          "fcaed790fa174947b8377a13f95c55a75b531791e59c3656ceb2276dd9823888"
+        ],
+        [
+          "run:27",
+          "tests/test_image_transforms.py::test_get_image_transforms_sharpness[min_max1]",
+          "c5b521c15da045ff448d7f5063a442cf7f867f7e918f27115f11f14246167746",
+          "74a383842c15e04df4f124de9c2fc2044507911b28e5d0da0ff230733d4f5cb4"
+        ],
+        [
+          "run:28",
+          "tests/test_image_transforms.py::test_get_image_transforms_max_num_transforms",
+          "0732f48c9f892470864f6883cd3d60a3e33dfc11137ebbacef18cb225dfb3734",
+          "35950fe30408fcc4309037b5dbb1edf72fd7ae9f4a0e37008c2e004faeb39379"
+        ],
+        [
+          "run:29",
+          "tests/test_image_transforms.py::test_get_image_transforms_random_order",
+          "f022655ced8159eaa76787800fcb559c5a875899988f3b959a13bdcf3309b39f",
+          "fe79681741b2d4cc6975ddf27edd5c6823a51e411ed5c50abbf37d23a9c12b07"
+        ],
+        [
+          "run:30",
+          "tests/test_image_transforms.py::test_sharpness_jitter_valid_range_tuple",
+          "64aec25151a1a1b18dea1cd2d9e68a98ae11dc52c4683c435fe8de8da0968cc5",
+          "6a26b5edeb0a86a14fb2e0d1e1a455e5f301dc2e2f3116f90d706b49f47816c5"
+        ],
+        [
+          "run:31",
+          "tests/test_image_transforms.py::test_sharpness_jitter_valid_range_float",
+          "dff79ba84a6eecc55e71753e378220e740cf28b4b2d8582d85076fa1520c145f",
+          "ee7d9bc550ed12e9cc30d43869b59f08c900f04f42c3c16e0a6e436fd1a43edf"
+        ],
+        [
+          "run:32",
+          "tests/test_online_buffer.py::test_compute_sampler_weights_trivial[0.0-0-1]",
+          "bed665168c2d7d44ac19502ea3a5d7dfd7a4d6eadbae3fe8484b8558e76a6c97",
+          "0062ff0fc5d2712667b4b53c6e5327dd885b28a0375e5895e417e07de6630664"
+        ],
+        [
+          "run:33",
+          "tests/test_online_buffer.py::test_compute_sampler_weights_trivial[0.0-0-6]",
+          "1a8f37ca8baf0bbcb475384d4b7c6971cd3c7a5ab95989b733f4115fa9f8c7e5",
+          "d2405de7a0ff0d604dcbcc42e3dfa9a1024e2e6d1c15b588ce2d04ffb5a81347"
+        ],
+        [
+          "run:34",
+          "tests/test_online_buffer.py::test_compute_sampler_weights_trivial[0.0-4-1]",
+          "bfd8bf5d5a10800294d14e409fbb19d87b62a5069224fea0ef8610902b4b1230",
+          "ff6ca95585d28ba6c0faed516a76c3eee695873bf8ea3a26c786d12290b0c770"
+        ],
+        [
+          "run:35",
+          "tests/test_online_buffer.py::test_compute_sampler_weights_trivial[0.0-4-6]",
+          "880eb9d250d2d5f6deb3f94396b15fca3104723ea3cd17818bc8b5ab9f7b31a2",
+          "c951c592ae32e6fa5ce6c3dd57224864924297d8ebc48021159f9b1f5eced2f8"
+        ],
+        [
+          "run:36",
+          "tests/test_online_buffer.py::test_compute_sampler_weights_trivial[1.0-0-1]",
+          "6018df5047cab25c26c3f24c028671c6d4f252777beae25672f0d933788fdf14",
+          "ee920770823ed5cc53daa671b1084178bb428e1c5b79ecdf21b676c104c88335"
+        ],
+        [
+          "run:37",
+          "tests/test_online_buffer.py::test_compute_sampler_weights_trivial[1.0-0-6]",
+          "e4f141f2c362c4aa641b05fd9097603976ebf31df0766120a050068fb6ca461c",
+          "c2ead43e58862ebc5aefa55d36e5b8c9e95f192d6c79fbaa30ea463a046fdff2"
+        ],
+        [
+          "run:38",
+          "tests/test_online_buffer.py::test_compute_sampler_weights_trivial[1.0-4-1]",
+          "2255cf02aeea45a67f00b52312a7b98d84647076e61b52a2a76a195494f81551",
+          "ba669dea08f70f9401fc955a27bb264daf185f5a7807d63ce74c63681c6dfa1b"
+        ],
+        [
+          "run:39",
+          "tests/test_online_buffer.py::test_compute_sampler_weights_trivial[1.0-4-6]",
+          "b6fa710cecba7ca645c8fe877ed72712fe2e020d7b8396a24e4d9a2e3077d25f",
+          "57b0d4f9a52d8174aacba3ced65caa5497b169561f3cfedc2bc9640ab60af477"
+        ],
+        [
+          "run:40",
+          "tests/test_online_buffer.py::test_compute_sampler_weights_nontrivial_ratio",
+          "048568ac38374d2c871710e4ddd1dc33799dbcbcce71e8213b640affa0e99c3f",
+          "d58e93339a7339cec956a9c93d5704db49cd9120e41fd88875991a3ad2611882"
+        ],
+        [
+          "run:41",
+          "tests/test_online_buffer.py::test_compute_sampler_weights_nontrivial_ratio_and_drop_last_n",
+          "9155f4d4e61de93cecfa3623aa96205714c13578cefc640c23c3dbb802de7d1d",
+          "bd81984556cf646eb8b0564ccedb7f45815954da73572bf627c2f38c0c2dbfdb"
+        ],
+        [
+          "run:42",
+          "tests/test_online_buffer.py::test_compute_sampler_weights_drop_n_last_frames",
+          "53551d47d9f752648786fd0024d9f8f022333cd77a143f6bebc98454248f461c",
+          "debb18652bc953c7e1acb51018e37fdbbd65a9f3679f527c129c8b7d7a01d1c5"
+        ],
+        [
+          "run:43",
+          "tests/test_visualize_dataset_html.py::test_visualize_dataset_html",
+          "d77acf2bfe5bf829b8596f03d4f1435b9812c4d285aacf40d4f3990c36448466",
+          "6ee38ef6e088085e1919ca44a5ea05ce1b2c8d40e203145c055029ef90713fee"
+        ]
+      ]
+    }
+  ]
+}

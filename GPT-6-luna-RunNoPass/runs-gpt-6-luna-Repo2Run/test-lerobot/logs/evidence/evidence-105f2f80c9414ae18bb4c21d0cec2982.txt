@@ -1,0 +1,197 @@
+{
+  "section": "repair attempt",
+  "value": {
+    "plan_sha256": "8876b6a1a8fa5657a66ce543599e0da31cb688c1a8e6e90f6bfd46e4e3f69912",
+    "source": "llm",
+    "progress": {
+      "score": 10.0,
+      "level": "provisioning",
+      "details": {
+        "completed_steps": 13,
+        "total_steps": 18,
+        "scoring_basis": "executed_installation_milestone",
+        "transition_bonus_diagnostic_only": 0.0,
+        "resolved_previous_targets": []
+      }
+    },
+    "failure": {
+      "stage": "provisioning",
+      "category": "timeout",
+      "targets": [
+        "timeout"
+      ],
+      "failed_step": "ci-test-prereq-02",
+      "evidence": "_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (797 kB)\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 797.6/797.6 kB 944.0 kB/s eta 0:00:00\nDownloading renamed_opencv_python_inference_engine-2022.1.5-py3-none-manylinux1_x86_64.whl (41.3 MB)\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 41.3/41.3 MB 852.8 kB/s eta 0:00:00\nUsing cached requests-2.34.2-py3-none-any.whl (73 kB)\nUsing cached urllib3-2.8.0-py3-none-any.whl (135 kB)\nDownloading rerun_sdk-0.39.0-cp310-abi3-manylinux_2_28_x86_64.whl (170.9 MB)",
+      "fingerprint": "1f6b18d89312c0710290",
+      "failure_count": 0,
+      "failure_set_sha256": ""
+    },
+    "accepted_as_best": false,
+    "repetition_scope": {
+      "kind": "ordinary"
+    },
+    "action_outcome": {
+      "plan_sha256": "8876b6a1a8fa5657a66ce543599e0da31cb688c1a8e6e90f6bfd46e4e3f69912",
+      "application": "observed",
+      "validation": "observed",
+      "conclusion": "observed_no_improvement",
+      "next_action": "block_repeat"
+    },
+    "startup_failure": "",
+    "repair_changes": {
+      "python_before": "3.10",
+      "python_after": "3.10",
+      "manager_before": "poetry",
+      "manager_after": "poetry",
+      "steps": [
+        {
+          "id": "controller-dependency-compatibility",
+          "command": "/usr/local/bin/python -m venv /opt/tools/compat && if /usr/local/bin/python -c \"import sys; sys.exit(sys.version_info >= (3, 8))\"; then /opt/tools/pip/bin/python -m pip --python /opt/tools/compat/bin/python install tomlkit==0.12.5 packaging==23.2; else /opt/tools/pip/bin/python -m pip --python /opt/tools/compat/bin/python install tomlkit==0.13.3 packaging==25.0; fi && /opt/tools/compat/bin/python - <<'REA_COMPAT'\ndef official_artifact_status(name, version, locked_files):\n    \"\"\"Absence in an authoritative release listing, never a wheel-tag inference.\"\"\"\n    import json\n    import re\n    import urllib.error\n    import urllib.parse\n    import urllib.request\n    url = 'https://pypi.org/pypi/' + urllib.parse.quote(name, safe='') + '/' + urllib.parse.quote(version, safe='') + '/json'\n    result = {'url': url, 'package': name, 'version': version, 'locked_files': locked_files,\n              'scope': 'official_release_listing', 'direct_artifact_availability': 'unchecked'}\n    try:\n        with urllib.request.urlopen(url, timeout=20) as response:\n            release = json.load(response)\n        files = release['urls']\n        if not isinstance(files, list) or any(not isinstance(f, dict) or not isinstance(f.get('digests'), dict)\n                or not isinstance(f['digests'].get('sha256'), str)\n                or not re.fullmatch(r'[a-fA-F0-9]{64}', f['digests']['sha256']) for f in files):\n            raise ValueError('Invalid official release listing')\n        hashes = {f.get('digests', {}).get('sha256') for f in files}\n        expected = {f['hash'][len('sha256:'):] for f in locked_files\n                    if isinstance(f.get('hash'), str) and f['hash'].startswith('sha256:')}\n        status = ('release_files_absent' if not files else 'locked_artifacts_absent'\n                  if expected and not expected.intersection(hashes) else 'original_artifact_present')\n        return {**result, 'status': status, 'published_files': len(files),\n                'missing_confirmed': status != 'original_artifact_present'}\n    except urllib.error.HTTPError as exc:\n        if exc.code == 404:\n            return {**result, 'status': 'release_absent', 'http_status': 404, 'missing_confirmed': True}\n        return {**result, 'status': 'unconfirmed', 'http_status': exc.code, 'missing_confirmed': False}\n    except (OSError, ValueError, KeyError, TypeError) as exc:\n        return {**result, 'status': 'unconfirmed', 'error': type(exc).__name__, 'missing_confirmed': False}\n\ndef rewrite_manifest(text, item, artifact):\n    \"\"\"Change only one direct dependency; retain markers, extras and test config.\"\"\"\n    import re\n    import tomlkit\n    from packaging.requirements import Requirement\n    from packaging.utils import canonicalize_name\n    from pathlib import PurePosixPath\n    old, new = canonicalize_name(item['package']), item['replacement_name']\n    count = 0\n\n    def requirement(value):\n        nonlocal count\n        req = Requirement(value)\n        if canonicalize_name(req.name) != old:\n            return value\n        count += 1\n        extras = '[' + ','.join(sorted(req.extras)) + ']' if req.extras else ''\n        return new + extras + ' @ ' + artifact + (' ; ' + str(req.marker) if req.marker else '')\n\n    if PurePosixPath(item['manifest']).name == 'pyproject.toml':\n        doc = tomlkit.parse(text)\n        project = doc.get('project', {})\n        for group in [project.get('dependencies', []), *project.get('optional-dependencies', {}).values()]:\n            for i, value in enumerate(group):\n                group[i] = requirement(value)\n        poetry = doc.get('tool', {}).get('poetry', {})\n        for group in [poetry.get('dependencies', {}), poetry.get('dev-dependencies', {}),\n                      *(v.get('dependencies', {}) for v in poetry.get('group', {}).values())]:\n            for name in list(group):\n                if canonicalize_name(name) != old:\n                    continue\n                if new != name and any(canonicalize_name(k) == canonicalize_name(new) for k in group):\n                    raise RuntimeError('Replacement collides with an existing direct dependency')\n                value = group.pop(name)\n                if isinstance(value, str):\n                    value = {}\n                if not isinstance(value, dict):\n                    raise RuntimeError('Unsupported multiple-constraint Poetry dependency')\n                value = {k: v for k, v in value.items() if k not in {'version', 'source', 'url', 'path', 'git', 'branch', 'tag', 'rev'}}\n                path = artifact.split('#', 1)[0]\n                value['path'] = path[len('file://'):] if path.startswith('file://') else path\n                group[new] = value\n                count += 1\n        for group in poetry.get('extras', {}).values():\n            for i, name in enumerate(group):\n                if canonicalize_name(name) == old:\n                    group[i] = new\n        result = tomlkit.dumps(doc)\n    else:\n        result = []\n        for block in re.split(r'(?<!\\\\)\\n', text):\n            flat = re.sub(r'\\\\\\s*\\n\\s*', ' ', block).strip()\n            if not flat or flat.startswith(('#', '-')):\n                result.append(block)\n                continue\n            value = re.sub(r'\\s+--hash=\\S+', '', flat)\n            try:\n                req = Requirement(value)\n            except ValueError:\n                result.append(block)\n                continue\n            if canonicalize_name(req.name) != old:\n                result.append(block)\n                continue\n            hashed = '--hash=' in flat\n            result.append(requirement(value) + (' --hash=sha256:' + artifact.rsplit('sha256=', 1)[1] if hashed else ''))\n        result = '\\n'.join(result)\n    if not count:\n        raise RuntimeError('Replacement is not a direct dependency in the selected manifest; inspect the declaring manifest')\n    return result\n\ndef runtime_compatibility(items):\n    import hashlib\n    import json\n    import os\n    import shutil\n    import subprocess\n    import urllib.request\n    import zipfile\n    from email.parser import BytesParser\n    from pathlib import Path\n    from packaging.utils import canonicalize_name\n    from packaging.version import Version\n    item = items[0]\n    ident = 'compat-' + hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()[:16]\n    source = Path('/workspace')\n    projection = Path('/opt/env-agent-compat') / ident / 'source'\n    profile = Path('/opt/env-agent-profiles') / ident\n    frozen = Path('/opt/env-agent-inputs/profiles') / ident\n    manifest = source / item['manifest']\n    if (any(p.is_symlink() for p in (manifest, *manifest.parents) if p != source and source in p.parents)\n            or source not in manifest.resolve().parents or not manifest.is_file()):\n        raise RuntimeError('Compatibility manifest must be a regular file inside the original checkout')\n    lock = manifest.parent / 'poetry.lock'\n    originals = {str(p.relative_to(source)): hashlib.sha256(p.read_bytes()).hexdigest()\n                 for p in (manifest, lock) if p.is_file()}\n    if lock.is_symlink():\n        raise RuntimeError('Compatibility does not rewrite symlinked locks')\n    if frozen.exists() and not profile.exists():\n        shutil.copytree(frozen, profile)\n    receipt = profile / 'profile.json'\n    saved = json.loads(receipt.read_text()) if receipt.exists() else None\n    if saved and (saved.get('config') != items or saved.get('source_hashes') != originals):\n        raise RuntimeError('Frozen dependency compatibility input mismatch')\n    official = None\n    if not saved:\n        import tomlkit\n        locked_files = []\n        if lock.exists():\n            packages = [p for p in tomlkit.parse(lock.read_text()).get('package', [])\n                        if canonicalize_name(p['name']) == canonicalize_name(item['package'])\n                        and Version(p['version']) == Version(item['version'])]\n            if len(packages) != 1 or packages[0].get('source'):\n                raise RuntimeError('Compatibility requires an unambiguous public-index lock entry')\n            locked_files = [dict(f) for f in packages[0].get('files', [])]\n        elif manifest.suffix == '.txt':\n            import re\n            from packaging.requirements import Requirement\n            for block in re.split(r'(?<!\\\\)\\n', manifest.read_text()):\n                flat = re.sub(r'\\\\\\s*\\n\\s*', ' ', block).strip()\n                try:\n                    req = Requirement(re.sub(r'\\s+--hash=\\S+', '', flat))\n                except ValueError:\n                    continue\n                if canonicalize_name(req.name) == canonicalize_name(item['package']):\n                    locked_files.extend({'hash': 'sha256:' + h} for h in re.findall(r'--hash=sha256:([a-fA-F0-9]{64})', flat))\n        official = official_artifact_status(item['package'], item['version'], locked_files)\n        if official['missing_confirmed'] is not True:\n            raise RuntimeError('Original official artifact absence is not confirmed: ' + json.dumps(official))\n    profile.mkdir(parents=True, exist_ok=True)\n    if projection.exists():\n        shutil.rmtree(projection)\n    shutil.copytree(source, projection, symlinks=True,\n                    ignore=shutil.ignore_patterns('__pycache__', '.pytest_cache', '.venv', '.tox', '.nox'))\n    target = projection / item['manifest']\n    if saved:\n        for name, digest in saved['files'].items():\n            path = profile / name\n            if not path.is_file() or path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:\n                raise RuntimeError('Frozen compatibility artifact hash mismatch: ' + name)\n        for name in saved['manifests']:\n            shutil.copy2(profile / 'manifests' / name, projection / name)\n    else:\n        wheelhouse = profile / 'wheels'\n        wheelhouse.mkdir(exist_ok=True)\n        # Use an explicit public source; do not leak private-index credentials.\n        name, version = item['replacement_name'], item['replacement_version']\n        with urllib.request.urlopen('https://pypi.org/pypi/' + name + '/' + version + '/json', timeout=30) as response:\n            release = json.load(response)\n        env = {k: v for k, v in os.environ.items() if not k.startswith(('PIP_', 'UV_'))}\n        subprocess.run(['/opt/tools/pip/bin/python', '-m', 'pip', '--isolated', 'download', '--no-deps',\n                        '--only-binary=:all:', '--index-url', 'https://pypi.org/simple', '--dest', str(wheelhouse),\n                        name + '==' + version], env=env, check=True)\n        wheels = list(wheelhouse.glob('*.whl'))\n        if len(wheels) != 1:\n            raise RuntimeError('Compatibility requires exactly one compatible published wheel')\n        wheel = wheels[0]\n        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()\n        published = next((f for f in release['urls'] if f['filename'] == wheel.name and\n                          f['digests']['sha256'] == digest and not f.get('yanked')), None)\n        if not published:\n            raise RuntimeError('Replacement artifact does not match the non-yanked publisher SHA256')\n        with zipfile.ZipFile(wheel) as archive:\n            names = [n for n in archive.namelist() if n.endswith('.dist-info/METADATA')]\n            if len(names) != 1:\n                raise RuntimeError('Ambiguous replacement wheel metadata')\n            metadata = BytesParser().parsebytes(archive.read(names[0]))\n        if canonicalize_name(metadata['Name']) != canonicalize_name(name) or Version(metadata['Version']) != Version(version):\n            raise RuntimeError('Replacement wheel package identity does not match the proposal')\n        target.write_text(rewrite_manifest(manifest.read_text(), item, wheel.as_uri() + '#sha256=' + digest))\n        manifests = [item['manifest']]\n        if lock.exists():\n            manager = '/opt/tools/poetry/bin/poetry'\n            if not Path(manager).is_file():\n                raise RuntimeError('Poetry lock recovery requires the isolated Poetry tool before this step')\n            subprocess.run([manager, 'lock'], cwd=target.parent, check=True)\n            manifests.append(str(lock.relative_to(source)))\n        for name in manifests:\n            output = profile / 'manifests' / name\n            output.parent.mkdir(parents=True, exist_ok=True)\n            shutil.copy2(projection / name, output)\n        saved = {'mode': 'dependency_compatibility', 'config': items, 'source_hashes': originals,\n                 'official_availability': official,\n                 'original_source_unchanged': True, 'exact_repository_dependencies': False,\n                 'artifact': {'filename': wheel.name, 'sha256': digest, 'url': published['url'],\n                              'name': item['replacement_name'], 'version': version}, 'manifests': manifests,\n                 'files': {str(p.relative_to(profile)): hashlib.sha256(p.read_bytes()).hexdigest()\n                           for p in profile.rglob('*') if p.is_file() and p != receipt}}\n        receipt.write_text(json.dumps(saved, sort_keys=True, indent=2))\n    for name, digest in originals.items():\n        if hashlib.sha256((source / name).read_bytes()).hexdigest() != digest:\n            raise RuntimeError('Original dependency inputs changed during compatibility preparation')\n    print('[dependency-compatibility] ' + json.dumps(saved, sort_keys=True), flush=True)\n\nruntime_compatibility([{'package': 'pyav', 'version': '13.1.0', 'replacement_name': 'av', 'replacement_version': '13.1.0', 'manifest': 'pyproject.toml', 'reason': 'The recorded PyAV 13.1 installation guide says to install `av`; the PyPI `av` 13.1.0 metadata identifies it as Pythonic FFmpeg bindings and lists a compatible CPython 3.10 Linux x86_64 wheel. This is a bounded same-version rename experiment, not a compatibility claim; the unchanged suite must validate it.', 'evidence': 'Unable to find installation candidates for pyav (13.1.0) during metadata preflight; immutable lock and configured source retained', 'before': 'controller-poetry-preflight-ci-test-prereq-02-3cae1c73'}])\nREA_COMPAT",
+          "cwd": ".",
+          "env": {}
+        }
+      ],
+      "removed_steps": [],
+      "env_updates": {},
+      "test_env_updates": {},
+      "native_dependencies": [],
+      "test_runtime_updates": {}
+    },
+    "failure_excerpt": "try_exporter_otlp_proto_common-1.45.2-py3-none-any.whl (15 kB)\n843: Downloading opentelemetry_proto-1.45.2-py3-none-any.whl (72 kB)\n844: Downloading protobuf-7.36.2-cp310-abi3-manylinux2014_x86_64.whl (343 kB)\n845: Downloading opentelemetry_sdk-1.45.2-py3-none-any.whl (141 kB)\n846: Downloading opentelemetry_semantic_conventions-0.66b2-py3-none-any.whl (206 kB)\n847: Downloading overrides-7.7.0-py3-none-any.whl (17 kB)\n848: Using cached packaging-26.4-py3-none-any.whl (140 kB)\n849: Downloading pandas-2.3.3-cp310-cp310-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl (12.8 MB)\n850:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 12.8/12.8 MB 1.5 MB/s eta 0:00:00\n851: Downloading pandocfilters-1.5.1-py2.py3-none-any.whl (8.7 kB)\n852: Downloading pathlib-1.0.1-py3-none-any.whl (14 kB)\n853: Downloading pettingzoo-1.24.3-py3-none-any.whl (847 kB)\n854:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 847.8/847.8 kB 1.7 MB/s eta 0:00:00\n855: Using cached pexpect-4.9.0-py2.py3-none-any.whl (63 kB)\n856: Using cached pillow-12.3.0-cp310-cp310-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (6.9 MB)\n857: Downloading pixel_ring-0.1.0-py2.py3-none-any.whl (10 kB)\n858: Using cached platformdirs-4.12.4-py3-none-any.whl (32 kB)\n859: Downloading plotly-7.2.0-py3-none-any.whl (9.7 MB)\n860:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 9.7/9.7 MB 2.1 MB/s eta 0:00:00\n861: Downloading pluggy-1.7.0-py3-none-any.whl (27 kB)\n862: Downloading pre_commit-4.6.2-py2.py3-none-any.whl (226 kB)\n863: Downloading prometheus_client-0.26.0-py3-none-any.whl (64 kB)\n864: Downloading psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl (155 kB)\n865: Using cached ptyprocess-0.7.0-py2.py3-none-any.whl (13 kB)\n866: Downloading pure_eval-0.2.4-py3-none-any.whl (11 kB)\n867: Downloading pyarrow-25.0.1-cp310-cp310-manylinux_2_28_x86_64.whl (50.1 MB)\n868:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 50.1/50.1 MB 1.6 MB/s eta 0:00:00\n869: Downloading pycollada-0.9.3-py3-none-any.whl (129 kB)\n870: Using cached pycparser-3.11-py3-none-any.whl (51 kB)\n871: Downloading pydantic_core-2.50.5-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (2.3 MB)\n872:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 2.3/2.3 MB 1.6 MB/s eta 0:00:00\n873: Downloading pygame-2.6.1-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (14.0 MB)\n874:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 14.0/14.0 MB 960.6 kB/s eta 0:00:00\n875: Using cached pyglet-2.1.19-py3-none-any.whl (1.0 MB)\n876: Downloading pygments-2.21.0-py3-none-any.whl (1.3 MB)\n877:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 1.3/1.3 MB 770.7 kB/s eta 0:00:00\n878: Downloading pymunk-7.4.0-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (1.1 MB)\n879:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 1.1/1.1 MB 783.3 kB/s eta 0:00:00\n880: Downloading pynput-1.8.2-py2.py3-none-any.whl (92 kB)\n881: Downloading pyparsing-3.3.3-py3-none-any.whl (126 kB)\n882: Downloading pyrealsense2-2.59.2.11152-cp310-cp310-manylinux1_x86_64.whl (13.6 MB)\n883:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 13.6/13.6 MB 1.5 MB/s eta 0:00:00\n884: Downloading pyribbit-0.1.47-py3-none-any.whl (1.2 MB)\n885:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 1.2/1.2 MB 1.6 MB/s eta 0:00:00\n886: Downloading pyserial-3.5-py2.py3-none-any.whl (90 kB)\n887: Downloading PySocks-1.7.1-py3-none-any.whl (16 kB)\n888: Downloading pytest_cov-7.1.0-py3-none-any.whl (22 kB)\n889: Downloading pytest-9.2.0-py3-none-any.whl (411 kB)\n890: Downloading python_dateutil-3.0.0-py2.py3-none-any.whl (94 kB)\n891: Using cached python_discovery-1.9.7-py3-none-any.whl (99 kB)\n892: Downloading python_json_logger-4.2.0-py3-none-any.whl (14 kB)\n893: Downloading python_utils-4.2.2-py3-none-any.whl (52 kB)\n894: Downloading python_xlib-0.33-py2.py3-none-any.whl (182 kB)\n895: Downloading pytz-2026.6-py2.py3-none-any.whl (506 kB)\n896: Downloading pyusb-1.3.1-py3-none-any.whl (58 kB)\n897: Downloading pyyaml-6.0.4-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (798 kB)\n898:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 798.9/798.9 kB 461.1 kB/s eta 0:00:00\n899: Downloading pyzmq-27.3.0-cp310-cp310-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl (874 kB)\n900:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 874.9/874.9 kB 711.5 kB/s eta 0:00:00\n901: Downloading referencing-0.37.0-py3-none-any.whl (26 kB)\n902: Downloading regex-2026.9.29-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (797 kB)\n903:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 797.6/797.6 kB 944.0 kB/s eta 0:00:00\n904: Downloading renamed_opencv_python_inference_engine-2022.1.5-py3-none-manylinux1_x86_64.whl (41.3 MB)\n905:    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 41.3/41.3 MB 852.8 kB/s eta 0:00:00\n906: Using cached requests-2.34.2-py3-none-any.whl (73 kB)\n907: Using cached urllib3-2.8.0-py3-none-any.whl (135 kB)\n908: Downloading rerun_sdk-0.39.0-cp310-abi3-manylinux_2_28_x86_64.whl (170.9 MB)\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "observed_environment": {
+      "python": {},
+      "package_changes": [],
+      "startup_failures": [],
+      "package_changes_truncated": false,
+      "failing_environments": [],
+      "inventory_available": false,
+      "native_dependencies": {},
+      "failures": [],
+      "instruction": "Package versions belong ONLY to their named interpreter. Installed versions are not proof that a failing test executed them. Inventory is a separate pre-test snapshot; prefer failure-time dependency_distribution_evidence and repair_effect when a runner recreated its environment. An unchanged tox/nox snapshot does not establish that a main-venv pin tested the hypothesis. A rollback does not erase these observations; a successful install is not evidence of API compatibility."
+    },
+    "repair_effect": {
+      "checks": [
+        {
+          "python": "/opt/tools/poetry/bin/python",
+          "name": "poetry",
+          "requirement": "poetry==1.8.4",
+          "step": "bootstrap-poetry",
+          "origin": "retained_step",
+          "install_python": "/opt/tools/poetry/bin/python",
+          "is_install_environment": true,
+          "is_failing_environment": false,
+          "before": "1.8.4",
+          "after": null,
+          "version_source": null,
+          "before_version_source": "recorded_inventory",
+          "changed": null,
+          "constraint_satisfied": null,
+          "status": "inventory_unavailable"
+        }
+      ],
+      "total_checks": 1,
+      "truncated": false,
+      "native_dependency_repairs": {},
+      "dependency_lifecycle": [],
+      "policy_effects": [],
+      "resolver_effects": [],
+      "dependency_combinations": [],
+      "full_regression": {
+        "status": "incomplete",
+        "original_scope_preserved": true,
+        "collection_matches_run": false,
+        "new_behavior_ids": [],
+        "remaining_behavior_ids": [],
+        "test_transitions": {
+          "verified": false,
+          "proof": "insufficient_per_test_outcome_evidence",
+          "resolved_tests": [],
+          "newly_failing_tests": [],
+          "remaining_failing_tests": [],
+          "instruction": "Resolved tests passed in this candidate; new failures are separate obligations. A partially successful combination is not globally disproven. Preserve its verified gains while repairing the new or remaining failures, then repeat the original full suite."
+        },
+        "counts": {}
+      },
+      "hypothesis_outcomes": [],
+      "uninspected_steps": [
+        "controller-dependency-compatibility"
+      ],
+      "uninspected_step_count": 1,
+      "instruction": "These compare explicit requested constraints with recorded versions, not test causality. Only failure-distribution evidence describes a failure-time version; recorded_inventory is a separate pre-test snapshot. A missing constraint is not proof that the compatibility hypothesis was tested; inspect later reinstalls and isolated resolvers. Conflicting versions remain unknown. constraint_observed does not prove compatibility. retained_constraint_regressed means a previously observed bound in an unchanged step no longer matches the resulting environment; inspect later installs before rejecting the hypothesis. Constraint files, markers, environment updates and unknown shell forms need separate evidence."
+    },
+    "verified_repair_provenance": {
+      "plan_sha256": "8876b6a1a8fa5657a66ce543599e0da31cb688c1a8e6e90f6bfd46e4e3f69912",
+      "newly_verified": [],
+      "regressed_targets": []
+    },
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-60cd189454a04a8cb4595be9e9152f52",
+        "kind": "command_output",
+        "name": "builder-02-explore-step-14-ci-test-prereq-02",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-lerobot/logs/evidence/evidence-60cd189454a04a8cb4595be9e9152f52.txt",
+        "sha256": "e951b93c3daf9411fc2c7c6556f5fcbf4c4388021b5dfff3ff51d15b7675cce2",
+        "bytes": 79329,
+        "original_bytes": 79329,
+        "truncated": false,
+        "command_log_part": 1,
+        "command_log_parts": 1,
+        "source_output_truncated": true
+      },
+      {
+        "artifact_id": "evidence-1acb8adfe2e6415e84ef707cc1960e54",
+        "kind": "command_output",
+        "name": "builder-02-explore-step-14-ci-test-prereq-02",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-lerobot/logs/evidence/evidence-1acb8adfe2e6415e84ef707cc1960e54.txt",
+        "sha256": "e951b93c3daf9411fc2c7c6556f5fcbf4c4388021b5dfff3ff51d15b7675cce2",
+        "bytes": 79329,
+        "original_bytes": 79329,
+        "truncated": false,
+        "source_output_truncated": true
+      },
+      {
+        "artifact_id": "evidence-f6737b0197f64478ac265091f7db822d",
+        "kind": "feedback",
+        "name": "candidate-02-feedback",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-lerobot/logs/evidence/evidence-f6737b0197f64478ac265091f7db822d.txt",
+        "sha256": "818af1695ca2f2ba9071632904e337626e8346cdfe58a83fc474a9d452ba65ea",
+        "bytes": 400161,
+        "original_bytes": 400161,
+        "truncated": false,
+        "candidate": "8876b6a1a8fa5657a66ce543599e0da31cb688c1a8e6e90f6bfd46e4e3f69912",
+        "stage": "provisioning"
+      }
+    ],
+    "partial_progress": false,
+    "test_scope_check": {
+      "ok": true,
+      "reasons": [],
+      "outcome_comparison": "not_comparable",
+      "corrected_fixture_count": 0,
+      "baseline_selection_sha256": null,
+      "candidate_selection_sha256": null
+    },
+    "branch_continuation": {
+      "allowed": false,
+      "depth": 0,
+      "best_checkpoint_retained": true,
+      "guarded_test_ids": [],
+      "test_transitions": {
+        "verified": false,
+        "proof": "insufficient_per_test_outcome_evidence",
+        "resolved_tests": [],
+        "newly_failing_tests": [],
+        "remaining_failing_tests": [],
+        "instruction": "Resolved tests passed in this candidate; new failures are separate obligations. A partially successful combination is not globally disproven. Preserve its verified gains while repairing the new or remaining failures, then repeat the original full suite."
+      },
+      "reason": "no_unexplored_verified_test_resolution",
+      "budget": "At most two consecutive non-best continuations; existing repair/time budgets remain unchanged.",
+      "failure_regression": {
+        "regressed": false,
+        "proof": "not_established",
+        "newly_failing_nodeids": []
+      }
+    },
+    "historical_only": false
+  }
+}
