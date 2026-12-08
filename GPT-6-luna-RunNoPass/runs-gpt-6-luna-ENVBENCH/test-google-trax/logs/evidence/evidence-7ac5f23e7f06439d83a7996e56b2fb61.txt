@@ -1,0 +1,2569 @@
+{
+  "plan": {
+    "python_version": "3.7",
+    "manager": "pip",
+    "rationale": "The failed installation log identifies safetensors 0.5.3’s source build and failure to resolve puccinialin. Publisher documentation says the maturin build hook requests puccinialin only when cargo is not found; that helper’s available release requires Python >=3.9, while this setup uses Python 3.7. Provisioning the real system Rust toolchain before the unchanged CI install should make cargo discoverable to the build hook and avoid that conditional dependency request, while still allowing the Rust build to run.",
+    "tool_versions": {
+      "pip": "24.0",
+      "uv": "0.6.17",
+      "poetry": "1.5.1",
+      "pdm": "2.5.6",
+      "pipenv": "2023.8.26",
+      "hatch": "1.7.0",
+      "micromamba": "2.10.0",
+      "pytest": "7.4.4",
+      "tox": "4.8.0",
+      "nox": "2023.4.22",
+      "pipx": "1.2.0"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==24.0 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-jaxlib-python37-wheel",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install 'https://storage.googleapis.com/jax-releases/nocuda/jaxlib-0.3.25-cp37-cp37m-manylinux2014_x86_64.whl'",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-rust-toolchain-for-build",
+        "command": "apt-get install -y --no-install-recommends cargo rustc",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "python -m pip install --upgrade pip\npython -m pip install -q -U setuptools numpy\npython -m pip install flake8 pytest\nif [[ 2.4.* == \"tf-nightly\" ]]; then python -m pip install tf-nightly; else python -m pip install -q \"tensorflow==\"2.4.*; fi\npip install -e .[tests,t5]\n",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[tests]'",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '7']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==7.4.4']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [],
+      "imports": [],
+      "runner": "command",
+      "command": "TRAX_TEST=\" lib\" ./oss_scripts/oss_tests.sh",
+      "per_test_timeout": 300,
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "TRAX_TEST": " lib"
+      },
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/build.yaml: TRAX_TEST=\" lib\" ./oss_scripts/oss_tests.sh",
+      "This addresses the observed puccinialin resolution failure; it does not establish that the subsequent build or complete test suite will pass."
+    ]
+  },
+  "feedback": {
+    "stage": "provisioning",
+    "mode": "checkpointed_exploration",
+    "failed_step": "ci-test-prereq-01",
+    "failed_step_index": 7,
+    "completed_steps": 7,
+    "reused_steps": 6,
+    "returncode": 1,
+    "command_returncode": 1,
+    "integrity": {
+      "kind": "integrity",
+      "ok": true,
+      "checked": 411,
+      "changed": [],
+      "schema_version": 3,
+      "git_metadata_protected": true,
+      "symlink_policy": "preserve-no-follow-v1",
+      "added": [],
+      "ci_generated_files": {
+        "status": "recorded",
+        "step": 7,
+        "added": [],
+        "updated_locks": [],
+        "source": {
+          "file": ".github/workflows/build.yaml",
+          "sha256": "877d3e385e7db530217b8c64541e1c03b32ce1166eef02735d8038f34174b771",
+          "job": "build",
+          "ci_step_index": 3
+        }
+      },
+      "probe_provenance": {
+        "runtime_id": "d420a96aeba84809889587a6ef8a262c",
+        "version": "0.21.310",
+        "source": "execution/runtime_probe.py",
+        "sha256": "592023f0418a181f23b1567948e57039058e1cea03087cc7b7a65f7b5f8dd924",
+        "bytes": 936037,
+        "origin": "package_import_snapshot"
+      }
+    },
+    "discarded_preparation": null,
+    "timed_out": false,
+    "cancelled": false,
+    "log_tail": "1: Looking in links: /opt/env-agent-wheels\n2: Requirement already satisfied: pip in /opt/venv/lib/python3.7/site-packages (23.0.1)\n3: Collecting pip\n51: Installing collected packages: zipp, typing-extensions, tomli, pyflakes, pycodestyle, packaging, mccabe, iniconfig, importlib-metadata, exceptiongroup, pluggy, flake8, pytest\n52: Successfully installed exceptiongroup-1.3.2 flake8-5.0.4 importlib-metadata-4.2.0 iniconfig-2.0.0 mccabe-0.7.0 packaging-24.0 pluggy-1.2.0 pycodestyle-2.9.1 pyflakes-2.5.0 pytest-7.4.4 tomli-2.0.1 typing-extensions-4.7.1 zipp-3.15.0\n53: ERROR: pip's dependency resolver does not currently take into account all the packages that are installed. This behaviour is the source of the following dependency conflicts.\n54: exceptiongroup 1.3.2 requires typing-extensions>=4.6.0; python_version < \"3.13\", but you have typing-extensions 3.7.4.3 which is incompatible.\n55: flake8 5.0.4 requires importlib-metadata<4.3,>=1.1.0; python_version < \"3.8\", but you have importlib-metadata 6.7.0 which is incompatible.\n381:   Downloading seqio_nightly-0.0.18.dev20250215-py3-none-any.whl.metadata (52 kB)\n382:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 52.2/52.2 kB 1.9 MB/s eta 0:00:00\n383: INFO: This is taking longer than usual. You might need to provide the dependency resolver with stricter constraints to reduce runtime. See https://pip.pypa.io/warnings/backtracking for guidance. If you want to abort this run, press Ctrl + C.\n384:   Downloading seqio_nightly-0.0.18.dev20250214-py3-none-any.whl.metadata (52 kB)\n385:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 52.2/52.2 kB 1.4 MB/s eta 0:00:00\n1289:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 996.3 kB/s eta 0:00:00\n1290:   Downloading seqio_nightly-0.0.17.dev20231118-py3-none-any.whl.metadata (51 kB)\n1291:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 625.6 kB/s eta 0:00:00\n1292:   Downloading seqio_nightly-0.0.17.dev20231117-py3-none-any.whl.metadata (51 kB)\n1293:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 580.6 kB/s eta 0:00:00\n1294:   Downloading seqio_nightly-0.0.17.dev20231116-py3-none-any.whl.metadata (51 kB)\n1295:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 985.4 kB/s eta 0:00:00\n1296:   Downloading seqio_nightly-0.0.17.dev20231115-py3-none-any.whl.metadata (51 kB)\n1297:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 2.5 MB/s eta 0:00:00\n1298:   Downloading seqio_nightly-0.0.17.dev20231114-py3-none-any.whl.metadata (51 kB)\n1299:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 615.5 kB/s eta 0:00:00\n1300:   Downloading seqio_nightly-0.0.17.dev20231113-py3-none-any.whl.metadata (51 kB)\n1301:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 600.1 kB/s eta 0:00:00\n1302:   Downloading seqio_nightly-0.0.17.dev20231112-py3-none-any.whl.metadata (51 kB)\n1303:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 884.8 kB/s eta 0:00:00\n1304:   Downloading seqio_nightly-0.0.17.dev20231111-py3-none-any.whl.metadata (51 kB)\n1305:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 3.0 MB/s eta 0:00:00\n1306:   Downloading seqio_nightly-0.0.17.dev20231110-py3-none-any.whl.metadata (51 kB)\n1307:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 769.1 kB/s eta 0:00:00\n1308:   Downloading seqio_nightly-0.0.17.dev20231109-py3-none-any.whl.metadata (51 kB)\n1309:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 651.9 kB/s eta 0:00:00\n1310:   Downloading seqio_nightly-0.0.17.dev20231108-py3-none-any.whl.metadata (51 kB)\n1311:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 616.0 kB/s eta 0:00:00\n1312:   Downloading seqio_nightly-0.0.17.dev20231107-py3-none-any.whl.metadata (51 kB)\n1313:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 600.6 kB/s eta 0:00:00\n1314:   Downloading seqio_nightly-0.0.17.dev20231106-py3-none-any.whl.metadata (51 kB)\n1315:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 10.3 MB/s eta 0:00:00\n1316:   Downloading seqio_nightly-0.0.17.dev20231105-py3-none-any.whl.metadata (51 kB)\n1317:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 722.8 kB/s eta 0:00:00\n1318:   Downloading seqio_nightly-0.0.17.dev20231104-py3-none-any.whl.metadata (51 kB)\n1319:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 671.3 kB/s eta 0:00:00\n1320:   Downloading seqio_nightly-0.0.17.dev20231103-py3-none-any.whl.metadata (51 kB)\n1321:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 692.2 kB/s eta 0:00:00\n1322:   Downloading seqio_nightly-0.0.17.dev20231102-py3-none-any.whl.metadata (51 kB)\n1323:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 634.2 kB/s eta 0:00:00\n1324:   Downloading seqio_nightly-0.0.17.dev20231101-py3-none-any.whl.metadata (51 kB)\n1325:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 635.9 kB/s eta 0:00:00\n1326:   Downloading seqio_nightly-0.0.17.dev20231031-py3-none-any.whl.metadata (51 kB)\n1327:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 654.8 kB/s eta 0:00:00\n1328:   Downloading seqio_nightly-0.0.17.dev20231030-py3-none-any.whl.metadata (51 kB)\n1329:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 717.8 kB/s eta 0:00:00\n1330:   Downloading seqio_nightly-0.0.17.dev20231029-py3-none-any.whl.metadata (51 kB)\n1331:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 599.5 kB/s eta 0:00:00\n1332:   Downloading seqio_nightly-0.0.17.dev20231028-py3-none-any.whl.metadata (51 kB)\n1333:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 701.0 kB/s eta 0:00:00\n1334:   Downloading seqio_nightly-0.0.17.dev20231027-py3-none-any.whl.metadata (51 kB)\n1335:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 674.4 kB/s eta 0:00:00\n1336:   Downloading seqio_nightly-0.0.17.dev20231026-py3-none-any.whl.metadata (51 kB)\n1337:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 4.1 MB/s eta 0:00:00\n1338:   Downloading seqio_nightly-0.0.17.dev20231025-py3-none-any.whl.metadata (51 kB)\n1339:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 2.5 MB/s eta 0:00:00\n1340:   Downloading seqio_nightly-0.0.17.dev20231024-py3-none-any.whl.metadata (51 kB)\n1341:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 798.6 kB/s eta 0:00:00\n1342:   Downloading seqio_nightly-0.0.17.dev20231023-py3-none-any.whl.metadata (51 kB)\n1343:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 640.0 kB/s eta 0:00:00\n1344:   Downloading seqio_nightly-0.0.17.dev20231022-py3-none-any.whl.metadata (51 kB)\n1345:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 9.5 MB/s eta 0:00:00\n1346:   Downloading seqio_nightly-0.0.17.dev20231021-py3-none-any.whl.metadata (51 kB)\n1347:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 676.4 kB/s eta 0:00:00\n1348:   Downloading seqio_nightly-0.0.17.dev20231020-py3-none-any.whl.metadata (51 kB)\n1349:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 1.3 MB/s eta 0:00:00\n1350:   Downloading seqio_nightly-0.0.17.dev20231019-py3-none-any.whl.metadata (51 kB)\n1351:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 702.2 kB/s eta 0:00:00\n1352:   Downloading seqio_nightly-0.0.17.dev20231018-py3-none-any.whl.metadata (51 kB)\n1353:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 1.1 MB/s eta 0:00:00\n1354:   Downloading seqio_nightly-0.0.17.dev20231017-py3-none-any.whl.metadata (51 kB)\n1355:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 743.7 kB/s eta 0:00:00\n1356:   Downloading seqio_nightly-0.0.17.dev20231016-py3-none-any.whl.metadata (51 kB)\n1357:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 4.2 MB/s eta 0:00:00\n1358:   Downloading seqio_nightly-0.0.17.dev20231015-py3-none-any.whl.metadata (51 kB)\n1359:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 9.2 MB/s eta 0:00:00\n1360:   Downloading seqio_nightly-0.0.17.dev20231014-py3-none-any.whl.metadata (51 kB)\n1361:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 717.4 kB/s eta 0:00:00\n1362:   Downloading seqio_nightly-0.0.17.dev20231013-py3-none-any.whl.metadata (51 kB)\n1363:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 7.0 MB/s eta 0:00:00\n1364:   Downloading seqio_nightly-0.0.17.dev20231012-py3-none-any.whl.metadata (51 kB)\n1365:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 761.2 kB/s eta 0:00:00\n1366:   Downloading seqio_nightly-0.0.17.dev20231011-py3-none-any.whl.metadata (51 kB)\n1367:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 6.6 MB/s eta 0:00:00\n1368:   Downloading seqio_nightly-0.0.17.dev20231010-py3-none-any.whl.metadata (51 kB)\n1369:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 51.9/51.9 kB 6.0 MB/s eta 0:00:00\n1370: Collecting absl-py (from trax==1.4.1)\n1371:   Downloading absl_py-1.4.0-py3-none-any.whl.metadata (2.3 kB)\n1372: Collecting googleapis-common-protos<2,>=1.52.0 (from tensorflow-metadata->tensorflow-datasets->trax==1.4.1)\n1373:   Downloading googleapis_common_protos-1.73.0-py3-none-any.whl.metadata (9.4 kB)\n1374: Requirement already satisfied: wheel<1.0,>=0.23.0 in /opt/venv/lib/python3.7/site-packages (from astunparse>=1.6.0->tensorflow<2.12,>=2.11.0->tensorflow-text->trax==1.4.1) (0.42.0)\n1375: Collecting webencodings (from bleach!=5.0.0->nbconvert->jupyter->trax==1.4.1)\n1376:   Downloading webencodings-0.5.1-py2.py3-none-any.whl.metadata (2.1 kB)\n1377: INFO: pip is looking at multiple versions of googleapis-common-protos to determine which version is compatible with other requirements. This could take a while.\n1378: Collecting googleapis-common-protos<2,>=1.52.0 (from tensorflow-metadata->tensorflow-datasets->trax==1.4.1)\n1379:   Downloading googleapis_common_protos-1.72.0-py3-none-any.whl.metadata (9.4 kB)\n1380:   Downloading googleapis_common_protos-1.71.0-py3-none-any.whl.metadata (9.4 kB)\n1381:   Downloading googleapis_common_protos-1.70.0-py3-none-any.whl.metadata (9.3 kB)\n1382:   Downloading googleapis_common_protos-1.69.2-py3-none-any.whl.metadata (9.3 kB)\n1383:   Downloading googleapis_common_protos-1.69.1-py2.py3-none-any.whl.metadata (9.3 kB)\n1384:   Downloading googleapis_common_protos-1.69.0-py2.py3-none-any.whl.metadata (5.1 kB)\n1385:   Downloading googleapis_common_protos-1.68.0-py2.py3-none-any.whl.metadata (5.1 kB)\n1386: INFO: pip is still looking at multiple versions of googleapis-common-protos to determine which version is compatible with other requirements. This could take a while.\n1387:   Downloading googleapis_common_protos-1.67.0-py2.py3-none-any.whl.metadata (5.1 kB)\n1388:   Downloading googleapis_common_protos-1.66.0-py2.py3-none-any.whl.metadata (1.5 kB)\n1389:   Downloading googleapis_common_protos-1.65.0-py2.py3-none-any.whl.metadata (1.5 kB)\n1390:   Downloading googleapis_common_protos-1.64.0-py2.py3-none-any.whl.metadata (1.5 kB)\n1391:   Downloading googleapis_common_protos-1.63.2-py2.py3-none-any.whl.metadata (1.5 kB)\n1392: INFO: This is taking longer than usual. You might need to provide the dependency resolver with stricter constraints to reduce runtime. See https://pip.pypa.io/warnings/backtracking for guidance. If you want to abort this run, press Ctrl + C.\n1393:   Downloading googleapis_common_protos-1.63.1-py2.py3-none-any.whl.metadata (1.5 kB)\n1394: Collecting fsspec (from huggingface-hub<1.0,>=0.14.1->transformers>=2.7.0->t5>=0.4.0->trax==1.4.1)\n1395:   Downloading fsspec-2023.1.0-py3-none-any.whl.metadata (5.5 kB)\n1396: Collecting jedi>=0.16 (from ipython>=7.23.1->ipykernel->jupyter->trax==1.4.1)\n1397:   Downloading jedi-0.19.2-py2.py3-none-any.whl.metadata (22 kB)\n1398: Collecting decorator (from ipython>=7.23.1->ipykernel->jupyter->trax==1.4.1)\n1399:   Downloading decorator-5.1.1-py3-none-any.whl.metadata (4.0 kB)\n1400: Collecting pickleshare (from ipython>=7.23.1->ipykernel->jupyter->trax==1.4.1)\n1401:   Downloading pickleshare-0.7.5-py2.py3-none-any.whl.metadata (1.5 kB)\n1402: Collecting backcall (from ipython>=7.23.1->ipykernel->jupyter->trax==1.4.1)\n1403:   Downloading backcall-0.2.0-py2.py3-none-any.whl.metadata (2.0 kB)\n1404: Collecting pexpect>4.3 (from ipython>=7.23.1->ipykernel->jupyter->trax==1.4.1)\n1405:   Downloading pexpect-4.9.0-py2.py3-none-any.whl.metadata (2.5 kB)\n1406: Collecting entrypoints (from jupyter-client>=6.1.12->ipykernel->jupyter->trax==1.4.1)\n1407:   Downloading entrypoints-0.4.2-py3-none-any.whl.metadata (2.6 kB)\n1408: Collecting anyio<4,>=3.1.0 (from jupyter-server<3,>=1.16.0->jupyterlab->jupyter->trax==1.4.1)\n1409:   Downloading anyio-3.7.1-py3-none-any.whl.metadata (4.7 kB)\n1410: Collecting websocket-client (from jupyter-server<3,>=1.16.0->jupyterlab->jupyter->trax==1.4.1)\n1411:   Downloading websocket_client-1.6.1-py3-none-any.whl.metadata (7.6 kB)\n1412: Collecting jupyter-server-fileid<1,>=0.6.0 (from jupyter-server-ydoc~=0.8.0->jupyterlab->jupyter->trax==1.4.1)\n1413:   Downloading jupyter_server_fileid-0.9.3-py3-none-any.whl.metadata (4.7 kB)\n1414: Collecting ypy-websocket<0.9.0,>=0.8.2 (from jupyter-server-ydoc~=0.8.0->jupyterlab->jupyter->trax==1.4.1)\n1415:   Downloading ypy_websocket-0.8.4-py3-none-any.whl.metadata (2.5 kB)\n1416: Collecting y-py<0.7.0,>=0.6.0 (from jupyter-ydoc~=0.2.4->jupyterlab->jupyter->trax==1.4.1)\n1417:   Downloading y_py-0.6.2-cp37-cp37m-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (5.6 kB)\n1418: Collecting json5>=0.9.0 (from jupyterlab-server~=2.19->jupyterlab->jupyter->trax==1.4.1)\n1419:   Downloading json5-0.9.16-py2.py3-none-any.whl.metadata (11 kB)\n1420: Collecting jsonschema>=4.17.3 (from jupyterlab-server~=2.19->jupyterlab->jupyter->trax==1.4.1)\n1421:   Downloading jsonschema-4.17.3-py3-none-any.whl.metadata (7.9 kB)\n1422: Collecting notebook-shim>=0.2.3 (from nbclassic->jupyterlab->jupyter->trax==1.4.1)\n1423:   Downloading notebook_shim-0.2.4-py3-none-any.whl.metadata (4.0 kB)\n1424: Collecting fastjsonschema (from nbformat->notebook->jupyter->trax==1.4.1)\n1425:   Downloading fastjsonschema-2.21.2-py3-none-any.whl.metadata (2.3 kB)\n1426: Collecting wcwidth (from prompt-toolkit>=3.0.30->jupyter-console->jupyter->trax==1.4.1)\n1427:   Downloading wcwidth-0.2.14-py2.py3-none-any.whl.metadata (15 kB)\n1428: Requirement already satisfied: google-auth<3,>=1.6.3 in /opt/venv/lib/python3.7/site-packages (from tensorboard<2.12,>=2.11->tensorflow<2.12,>=2.11.0->tensorflow-text->trax==1.4.1) (2.45.0)\n1429: Requirement already satisfied: google-auth-oauthlib<0.5,>=0.4.1 in /opt/venv/lib/python3.7/site-packages (from tensorboard<2.12,>=2.11->tensorflow<2.12,>=2.11.0->tensorflow-text->trax==1.4.1) (0.4.6)\n1430: Requirement already satisfied: markdown>=2.6.8 in /opt/venv/lib/python3.7/site-packages (from tensorboard<2.12,>=2.11->tensorflow<2.12,>=2.11.0->tensorflow-text->trax==1.4.1) (3.4.4)\n1431: Requirement already satisfied: tensorboard-data-server<0.7.0,>=0.6.0 in /opt/venv/lib/python3.7/site-packages (from tensorboard<2.12,>=2.11->tensorflow<2.12,>=2.11.0->tensorflow-text->trax==1.4.1) (0.6.1)\n1432: Requirement already satisfied: tensorboard-plugin-wit>=1.6.0 in /opt/venv/lib/python3.7/site-packages (from tensorboard<2.12,>=2.11->tensorflow<2.12,>=2.11.0->tensorflow-text->trax==1.4.1) (1.8.1)\n1433: Requirement already satisfied: werkzeug>=1.0.1 in /opt/venv/lib/python3.7/site-packages (from tensorboard<2.12,>=2.11->tensorflow<2.12,>=2.11.0->tensorflow-text->trax==1.4.1) (2.2.3)\n1434: Collecting ptyprocess (from terminado>=0.8.3->notebook->jupyter->trax==1.4.1)\n1435:   Downloading ptyprocess-0.7.0-py2.py3-none-any.whl.metadata (1.3 kB)\n1436: Collecting argon2-cffi-bindings (from argon2-cffi->notebook->jupyter->trax==1.4.1)\n1437:   Downloading argon2_cffi_bindings-21.2.0-cp36-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (6.7 kB)\n1438: Collecting soupsieve>=1.6.1 (from beautifulsoup4->nbconvert->jupyter->trax==1.4.1)\n1439:   Downloading soupsieve-2.4.1-py3-none-any.whl.metadata (4.7 kB)\n1440: Collecting flax (from clu->seqio-nightly->t5>=0.4.0->trax==1.4.1)\n1441:   Downloading flax-0.7.2-py3-none-any.whl.metadata (10.0 kB)\n1442: Collecting ml-collections (from clu->seqio-nightly->t5>=0.4.0->trax==1.4.1)\n1443:   Downloading ml_collections-0.1.1.tar.gz (77 kB)\n1444:      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 77.9/77.9 kB 662.0 kB/s eta 0:00:00\n1445:   Preparing metadata (setup.py): started\n1446:   Preparing metadata (setup.py): finished with status 'done'\n1447: Collecting docstring-parser>=0.12 (from pyglove->seqio-nightly->t5>=0.4.0->trax==1.4.1)\n1448:   Downloading docstring_parser-0.16-py3-none-any.whl.metadata (3.0 kB)\n1449: Collecting sniffio>=1.1 (from anyio<4,>=3.1.0->jupyter-server<3,>=1.16.0->jupyterlab->jupyter->trax==1.4.1)\n1450:   Downloading sniffio-1.3.1-py3-none-any.whl.metadata (3.9 kB)\n1451: Requirement already satisfied: cachetools<7.0,>=2.0.0 in /opt/venv/lib/python3.7/site-packages (from google-auth<3,>=1.6.3->tensorboard<2.12,>=2.11->tensorflow<2.12,>=2.11.0->tensorflow-text->trax==1.4.1) (5.5.2)\n1452: Requirement already satisfied: pyasn1-modules>=0.2.1 in /opt/venv/lib/python3.7/site-packages (from google-auth<3,>=1.6.3->tensorboard<2.12,>=2.11->tensorflow<2.12,>=2.11.0->tensorflow-text->trax==1.4.1) (0.3.0)\n1453: Requirement already satisfied: rsa<5,>=3.1.4 in /opt/venv/lib/python3.7/site-packages (from google-auth<3,>=1.6.3->tensorboard<2.12,>=2.11->tensorflow<2.12,>=2.11.0->tensorflow-text->trax==1.4.1) (4.9.1)\n1454: Requirement already satisfied: requests-oauthlib>=0.7.0 in /opt/venv/lib/python3.7/site-packages (from google-auth-oauthlib<0.5,>=0.4.1->tensorboard<2.12,>=2.11->tensorflow<2.12,>=2.11.0->tensorflow-text->trax==1.4.1) (2.0.0)\n1455: Collecting parso<0.9.0,>=0.8.4 (from jedi>=0.16->ipython>=7.23.1->ipykernel->jupyter->trax==1.4.1)\n1456:   Downloading parso-0.8.7-py2.py3-none-any.whl.metadata (8.2 kB)\n1457: Collecting pkgutil-resolve-name>=1.3.10 (from jsonschema>=4.17.3->jupyterlab-server~=2.19->jupyterlab->jupyter->trax==1.4.1)\n1458:   Downloading pkgutil_resolve_name-1.3.10-py3-none-any.whl.metadata (624 bytes)\n1459: Collecting pyrsistent!=0.17.0,!=0.17.1,!=0.17.2,>=0.14.0 (from jsonschema>=4.17.3->jupyterlab-server~=2.19->jupyterlab->jupyter->trax==1.4.1)\n1460:   Downloading pyrsistent-0.19.3-py3-none-any.whl.metadata (27 kB)\n1461: Collecting jupyter-events>=0.5.0 (from jupyter-server-fileid<1,>=0.6.0->jupyter-server-ydoc~=0.8.0->jupyterlab->jupyter->trax==1.4.1)\n1462:   Downloading jupyter_events-0.6.3-py3-none-any.whl.metadata (6.1 kB)\n1463: Collecting aiofiles<23,>=22.1.0 (from ypy-websocket<0.9.0,>=0.8.2->jupyter-server-ydoc~=0.8.0->jupyterlab->jupyter->trax==1.4.1)\n1464:   Downloading aiofiles-22.1.0-py3-none-any.whl.metadata (8.0 kB)\n1465: Collecting aiosqlite<1,>=0.17.0 (from ypy-websocket<0.9.0,>=0.8.2->jupyter-server-ydoc~=0.8.0->jupyterlab->jupyter->trax==1.4.1)\n1466:   Downloading aiosqlite-0.19.0-py3-none-any.whl.metadata (4.3 kB)\n1467: Collecting cffi>=1.0.1 (from argon2-cffi-bindings->argon2-cffi->notebook->jupyter->trax==1.4.1)\n1468:   Downloading cffi-1.15.1-cp37-cp37m-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (1.1 kB)\n1469: INFO: pip is looking at multiple versions of flax to determine which version is compatible with other requirements. This could take a while.\n1470: Collecting flax (from clu->seqio-nightly->t5>=0.4.0->trax==1.4.1)\n1471:   Downloading flax-0.7.0-py3-none-any.whl.metadata (9.9 kB)\n1472:   Downloading flax-0.6.11-py3-none-any.whl.metadata (9.9 kB)\n1473:   Downloading flax-0.6.10-py3-none-any.whl.metadata (9.9 kB)\n1474:   Downloading flax-0.6.9-py3-none-any.whl.metadata (9.9 kB)\n1475:   Downloading flax-0.6.8-py3-none-any.whl.metadata (9.9 kB)\n1476:   Downloading flax-0.6.7-py3-none-any.whl.metadata (9.8 kB)\n1477:   Downloading flax-0.6.6-py3-none-any.whl.metadata (9.6 kB)\n1478: INFO: pip is still looking at multiple versions of flax to determine which version is compatible with other requirements. This could take a while.\n1479:   Downloading flax-0.6.4-py3-none-any.whl.metadata (9.6 kB)\n1480: Collecting msgpack (from flax->clu->seqio-nightly->t5>=0.4.0->trax==1.4.1)\n1481:   Downloading msgpack-1.0.5-cp37-cp37m-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (8.8 kB)\n1482: Collecting optax (from flax->clu->seqio-nightly->t5>=0.4.0->trax==1.4.1)\n1483:   Downloading optax-0.1.4-py3-none-any.whl.metadata (12 kB)\n1484: Collecting orbax (from flax->clu->seqio-nightly->t5>=0.4.0->trax==1.4.1)\n1485:   Downloading orbax-0.1.9.tar.gz (1.6 kB)\n1486:   Preparing metadata (setup.py): started\n1487:   Preparing metadata (setup.py): finished with status 'done'\n1488: Collecting tensorstore (from flax->clu->seqio-nightly->t5>=0.4.0->trax==1.4.1)\n1489:   Downloading tensorstore-0.1.28-cp37-cp37m-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (1.6 kB)\n1490: Collecting rich>=11.1 (from flax->clu->seqio-nightly->t5>=0.4.0->trax==1.4.1)\n1491:   Downloading rich-13.8.1-py3-none-any.whl.metadata (18 kB)\n1492: Collecting contextlib2 (from ml-collections->clu->seqio-nightly->t5>=0.4.0->trax==1.4.1)\n1493:   Downloading contextlib2-21.6.0-py2.py3-none-any.whl.metadata (4.1 kB)\n1494: Collecting pycparser (from cffi>=1.0.1->argon2-cffi-bindings->argon2-cffi->notebook->jupyter->trax==1.4.1)\n1495:   Downloading pycparser-2.21-py2.py3-none-any.whl.metadata (1.1 kB)\n1496: Collecting python-json-logger>=2.0.4 (from jupyter-events>=0.5.0->jupyter-server-fileid<1,>=0.6.0->jupyter-server-ydoc~=0.8.0->jupyterlab->jupyter->trax==1.4.1)\n1497:   Downloading python_json_logger-3.0.1-py3-none-any.whl.metadata (7.8 kB)\n1498: Collecting rfc3339-validator (from jupyter-events>=0.5.0->jupyter-server-fileid<1,>=0.6.0->jupyter-server-ydoc~=0.8.0->jupyterlab->jupyter->trax==1.4.1)\n1499:   Downloading rfc3339_validator-0.1.4-py2.py3-none-any.whl.metadata (1.5 kB)\n1500: Collecting rfc3986-validator>=0.1.1 (from jupyter-events>=0.5.0->jupyter-server-fileid<1,>=0.6.0->jupyter-server-ydoc~=0.8.0->jupyterlab->jupyter->trax==1.4.1)\n1501:   Downloading rfc3986_validator-0.1.1-py2.py3-none-any.whl.metadata (1.7 kB)\n1502: Requirement already satisfied: pyasn1<0.6.0,>=0.4.6 in /opt/venv/lib/python3.7/site-packages (from pyasn1-modules>=0.2.1->google-auth<3,>=1.6.3->tensorboard<2.12,>=2.11->tensorflow<2.12,>=2.11.0->tensorflow-text->trax==1.4.1) (0.5.1)\n1503: Requirement already satisfied: oauthlib>=3.0.0 in /opt/venv/lib/python3.7/site-packages (from requests-oauthlib>=0.7.0->google-auth-oauthlib<0.5,>=0.4.1->tensorboard<2.12,>=2.11->tensorflow<2.12,>=2.11.0->tensorflow-text->trax==1.4.1) (3.2.2)\n1504: Collecting markdown-it-py>=2.2.0 (from rich>=11.1->flax->clu->seqio-nightly->t5>=0.4.0->trax==1.4.1)\n1505:   Downloading markdown_it_py-2.2.0-py3-none-any.whl.metadata (6.8 kB)\n1506: Collecting chex>=0.1.5 (from optax->flax->clu->seqio-nightly->t5>=0.4.0->trax==1.4.1)\n1507:   Downloading chex-0.1.5-py3-none-any.whl.metadata (17 kB)\n1508: INFO: pip is looking at multiple versions of orbax to determine which version is compatible with other requirements. This could take a while.\n1509: Collecting orbax (from flax->clu->seqio-nightly->t5>=0.4.0->trax==1.4.1)\n1510:   Downloading orbax-0.1.8.tar.gz (1.6 kB)\n1511:   Preparing metadata (setup.py): started\n1512:   Preparing metadata (setup.py): finished with status 'error'\n1513:   error: subprocess-exited-with-error\n1514:   \n1515:   × python setup.py egg_info did not run successfully.\n1516:   │ exit code: 1\n1517:   ╰─> [3 lines of output]\n1518:       \n1519:       *** Orbax is a namespace, and not a standalone package. For model checkpointing and exporting utilities, please install `orbax-checkpoint` and `orbax-export` respectively (instead of `orbax`). ***\n1520:       \n1521:       [end of output]\n1522:   \n1523:   note: This error originates from a subprocess, and is likely not a problem with pip.\n1524: error: metadata-generation-failed\n1525: \n1526: × Encountered error while generating package metadata.\n1527: ╰─> See above for output.\n1528: \n1529: note: This is an issue with the package mentioned above, not pip.\n1530: hint: See above for details.",
+    "failure_detail": "error: metadata-generation-failed",
+    "build_context": {
+      "phase": "Preparing metadata",
+      "package": null,
+      "isolated": false,
+      "isolation_evidence": "not_observed",
+      "editable_hook": false,
+      "editable_output_failure": false,
+      "backend_modules": [],
+      "root_cause": "",
+      "exceptions": [],
+      "source_files": [],
+      "environment_binding": {
+        "consumers": [],
+        "status": "unresolved_native_consumer",
+        "observed_environments": [
+          {
+            "python": "/opt/venv/bin/python",
+            "source": "failure_output_environment",
+            "roles": [
+              "log_candidate"
+            ],
+            "available": true,
+            "probe": {
+              "returncode": 0,
+              "timed_out": false,
+              "cancelled": false,
+              "timeout_reason": null,
+              "output_truncated": false,
+              "log_truncated": false,
+              "duration_seconds": 0.206,
+              "evidence_artifact": {
+                "artifact_id": "evidence-fe76f427582544fbab49f6f18f4fb478",
+                "kind": "package_inventory_probe",
+                "name": "builder-03-explore-failed-package-inventory-1",
+                "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-fe76f427582544fbab49f6f18f4fb478.txt",
+                "sha256": "192e9634cfced13cad9df3cfb34e238e60facf982a1fad8dc5e10b91077c3109",
+                "bytes": 21289,
+                "original_bytes": 21289,
+                "truncated": false
+              },
+              "packages_complete": true,
+              "metadata_errors": []
+            }
+          }
+        ],
+        "build_environment": {
+          "kind": "unknown",
+          "paths": [],
+          "inventory_observed": false,
+          "persistent_python": null
+        },
+        "instruction": "A command identifies intended consumers, not which subprocess failed. Post-failure inventories prove packages only in their own interpreter. Never substitute launcher or recipient packages for an isolated build overlay; unknown native forwarding needs runtime evidence."
+      }
+    },
+    "log_path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/run.log",
+    "output_truncated": false,
+    "log_truncated": false,
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+        "kind": "command_output",
+        "name": "builder-03-explore-step-08-ci-test-prereq-01",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-649aed51e8394f95b2364217c898a0ca.txt",
+        "sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5",
+        "bytes": 162188,
+        "original_bytes": 162188,
+        "truncated": false,
+        "command_log_part": 1,
+        "command_log_parts": 1,
+        "source_output_truncated": false
+      }
+    ],
+    "failed_command": {
+      "id": "ci-test-prereq-01",
+      "command": "python -m pip install --upgrade pip\npython -m pip install -q -U setuptools numpy\npython -m pip install flake8 pytest\nif [[ 2.4.* == \"tf-nightly\" ]]; then python -m pip install tf-nightly; else python -m pip install -q \"tensorflow==\"2.4.*; fi\npip install -e .[tests,t5]\n",
+      "cwd": ".",
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true"
+      },
+      "provides": [
+        "ci-step:3"
+      ]
+    },
+    "bootstrap_phase": null,
+    "execution_environment": {
+      "base_image": "python:3.7-slim-bookworm@sha256:b53f496ca43e5af6994f8e316cf03af31050bf7944e0e4a308ad86c001cf028b",
+      "platform": "linux/amd64",
+      "provisioning_dns": [
+        "202.120.80.2"
+      ],
+      "provisioning_policy": {
+        "user": "0:0",
+        "exploration_no_new_privileges": true,
+        "scope": "bootstrap_installation_and_constructed_image",
+        "owner": "controller"
+      },
+      "installation_cache": {
+        "volume": null,
+        "volumes": {
+          "pip": "repo-env-agent-install-3bb89c39c70bcbac30dcfa7c44bbc926-pip",
+          "uv": "repo-env-agent-install-3bb89c39c70bcbac30dcfa7c44bbc926-uv",
+          "poetry": "repo-env-agent-install-3bb89c39c70bcbac30dcfa7c44bbc926-poetry",
+          "apt": "repo-env-agent-install-3bb89c39c70bcbac30dcfa7c44bbc926-apt"
+        },
+        "reused": true,
+        "layout": "installer_directories_v2",
+        "policy": "shared",
+        "contents": "installer_downloads_and_built_artifacts"
+      },
+      "os_release": {
+        "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+        "VERSION_ID": "12",
+        "VERSION_CODENAME": "bookworm",
+        "ID": "debian"
+      },
+      "inventories": [
+        {
+          "python": "/opt/venv/bin/python",
+          "source": "failure_output_environment",
+          "roles": [
+            "log_candidate"
+          ],
+          "ownership_status": "interpreter_verified",
+          "available": true,
+          "probe": {
+            "returncode": 0,
+            "timed_out": false,
+            "cancelled": false,
+            "timeout_reason": null,
+            "output_truncated": false,
+            "log_truncated": false,
+            "duration_seconds": 0.206,
+            "evidence_artifact": {
+              "artifact_id": "evidence-fe76f427582544fbab49f6f18f4fb478",
+              "kind": "package_inventory_probe",
+              "name": "builder-03-explore-failed-package-inventory-1",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-fe76f427582544fbab49f6f18f4fb478.txt",
+              "sha256": "192e9634cfced13cad9df3cfb34e238e60facf982a1fad8dc5e10b91077c3109",
+              "bytes": 21289,
+              "original_bytes": 21289,
+              "truncated": false
+            },
+            "packages_complete": true,
+            "metadata_errors": []
+          },
+          "inventory": {
+            "python": {
+              "version": "3.7.17",
+              "executable": "/opt/venv/bin/python",
+              "prefix": "/opt/venv",
+              "base_prefix": "/usr/local",
+              "paths": {
+                "purelib": "/opt/venv/lib/python3.7/site-packages",
+                "platlib": "/opt/venv/lib/python3.7/site-packages",
+                "scripts": "/opt/venv/bin"
+              }
+            },
+            "observation_scope": "post_failure_inventory_not_failed_process_environment",
+            "packages": [
+              {
+                "name": "google-auth-oauthlib",
+                "version": "0.4.6",
+                "requires_dist": [
+                  "google-auth (>=1.0.0)",
+                  "requests-oauthlib (>=0.7.0)",
+                  "click (>=6.0.0) ; extra == 'tool'"
+                ],
+                "homepage": "https://github.com/GoogleCloudPlatform/google-auth-library-python-oauthlib",
+                "project_urls": []
+              },
+              {
+                "name": "protobuf",
+                "version": "3.20.3",
+                "requires_dist": [],
+                "homepage": "https://developers.google.com/protocol-buffers/",
+                "project_urls": []
+              },
+              {
+                "name": "wrapt",
+                "version": "1.12.1",
+                "requires_dist": [],
+                "homepage": "https://github.com/GrahamDumpleton/wrapt",
+                "project_urls": []
+              },
+              {
+                "name": "iniconfig",
+                "version": "2.0.0",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Homepage, https://github.com/pytest-dev/iniconfig"
+                ]
+              },
+              {
+                "name": "google-auth",
+                "version": "2.45.0",
+                "requires_dist": [
+                  "cachetools<7.0,>=2.0.0",
+                  "pyasn1-modules>=0.2.1",
+                  "rsa<5,>=3.1.4",
+                  "cryptography>=38.0.3; extra == \"cryptography\"",
+                  "cryptography<39.0.0; python_version < \"3.8\" and extra == \"cryptography\"",
+                  "aiohttp<4.0.0,>=3.6.2; extra == \"aiohttp\"",
+                  "requests<3.0.0,>=2.20.0; extra == \"aiohttp\"",
+                  "cryptography; extra == \"enterprise-cert\"",
+                  "pyopenssl; extra == \"enterprise-cert\"",
+                  "pyopenssl>=20.0.0; extra == \"pyopenssl\"",
+                  "cryptography>=38.0.3; extra == \"pyopenssl\"",
+                  "cryptography<39.0.0; python_version < \"3.8\" and extra == \"pyopenssl\"",
+                  "pyjwt>=2.0; extra == \"pyjwt\"",
+                  "cryptography>=38.0.3; extra == \"pyjwt\"",
+                  "cryptography<39.0.0; python_version < \"3.8\" and extra == \"pyjwt\"",
+                  "pyu2f>=0.1.5; extra == \"reauth\"",
+                  "requests<3.0.0,>=2.20.0; extra == \"requests\"",
+                  "grpcio; extra == \"testing\"",
+                  "flask; extra == \"testing\"",
+                  "freezegun; extra == \"testing\"",
+                  "mock; extra == \"testing\"",
+                  "oauth2client; extra == \"testing\"",
+                  "pyjwt>=2.0; extra == \"testing\"",
+                  "cryptography>=38.0.3; extra == \"testing\"",
+                  "cryptography<39.0.0; python_version < \"3.8\" and extra == \"testing\"",
+                  "pytest; extra == \"testing\"",
+                  "pytest-cov; extra == \"testing\"",
+                  "pytest-localserver; extra == \"testing\"",
+                  "pyopenssl>=20.0.0; extra == \"testing\"",
+                  "cryptography>=38.0.3; extra == \"testing\"",
+                  "cryptography<39.0.0; python_version < \"3.8\" and extra == \"testing\"",
+                  "pyu2f>=0.1.5; extra == \"testing\"",
+                  "responses; extra == \"testing\"",
+                  "urllib3; extra == \"testing\"",
+                  "packaging; extra == \"testing\"",
+                  "aiohttp<4.0.0,>=3.6.2; extra == \"testing\"",
+                  "requests<3.0.0,>=2.20.0; extra == \"testing\"",
+                  "aioresponses; extra == \"testing\"",
+                  "pytest-asyncio; extra == \"testing\"",
+                  "pyopenssl<24.3.0; extra == \"testing\"",
+                  "aiohttp<3.10.0; extra == \"testing\"",
+                  "urllib3; extra == \"urllib3\"",
+                  "packaging; extra == \"urllib3\""
+                ],
+                "homepage": "https://github.com/googleapis/google-auth-library-python",
+                "project_urls": []
+              },
+              {
+                "name": "six",
+                "version": "1.15.0",
+                "requires_dist": [],
+                "homepage": "https://github.com/benjaminp/six",
+                "project_urls": []
+              },
+              {
+                "name": "absl-py",
+                "version": "0.15.0",
+                "requires_dist": [
+                  "six",
+                  "enum34 ; python_version < \"3.4\""
+                ],
+                "homepage": "https://github.com/abseil/abseil-py",
+                "project_urls": []
+              },
+              {
+                "name": "oauthlib",
+                "version": "3.2.2",
+                "requires_dist": [
+                  "cryptography (>=3.0.0) ; extra == 'rsa'",
+                  "blinker (>=1.4.0) ; extra == 'signals'",
+                  "cryptography (>=3.0.0) ; extra == 'signedtoken'",
+                  "pyjwt (<3,>=2.0.0) ; extra == 'signedtoken'"
+                ],
+                "homepage": "https://github.com/oauthlib/oauthlib",
+                "project_urls": []
+              },
+              {
+                "name": "pytest",
+                "version": "7.4.4",
+                "requires_dist": [
+                  "iniconfig",
+                  "packaging",
+                  "pluggy <2.0,>=0.12",
+                  "exceptiongroup >=1.0.0rc8 ; python_version < \"3.11\"",
+                  "tomli >=1.0.0 ; python_version < \"3.11\"",
+                  "importlib-metadata >=0.12 ; python_version < \"3.8\"",
+                  "colorama ; sys_platform == \"win32\"",
+                  "argcomplete ; extra == 'testing'",
+                  "attrs >=19.2.0 ; extra == 'testing'",
+                  "hypothesis >=3.56 ; extra == 'testing'",
+                  "mock ; extra == 'testing'",
+                  "nose ; extra == 'testing'",
+                  "pygments >=2.7.2 ; extra == 'testing'",
+                  "requests ; extra == 'testing'",
+                  "setuptools ; extra == 'testing'",
+                  "xmlschema ; extra == 'testing'"
+                ],
+                "homepage": "https://docs.pytest.org/en/latest/",
+                "project_urls": [
+                  "Changelog, https://docs.pytest.org/en/stable/changelog.html",
+                  "Twitter, https://twitter.com/pytestdotorg",
+                  "Source, https://github.com/pytest-dev/pytest",
+                  "Tracker, https://github.com/pytest-dev/pytest/issues"
+                ]
+              },
+              {
+                "name": "tensorboard-data-server",
+                "version": "0.6.1",
+                "requires_dist": [],
+                "homepage": "https://github.com/tensorflow/tensorboard/tree/master/tensorboard/data/server",
+                "project_urls": []
+              },
+              {
+                "name": "urllib3",
+                "version": "2.0.7",
+                "requires_dist": [
+                  "brotli>=1.0.9; platform_python_implementation == 'CPython' and extra == 'brotli'",
+                  "brotlicffi>=0.8.0; platform_python_implementation != 'CPython' and extra == 'brotli'",
+                  "certifi; extra == 'secure'",
+                  "cryptography>=1.9; extra == 'secure'",
+                  "idna>=2.0.0; extra == 'secure'",
+                  "pyopenssl>=17.1.0; extra == 'secure'",
+                  "urllib3-secure-extra; extra == 'secure'",
+                  "pysocks!=1.5.7,<2.0,>=1.5.6; extra == 'socks'",
+                  "zstandard>=0.18.0; extra == 'zstd'"
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Changelog, https://github.com/urllib3/urllib3/blob/main/CHANGES.rst",
+                  "Documentation, https://urllib3.readthedocs.io",
+                  "Code, https://github.com/urllib3/urllib3",
+                  "Issue tracker, https://github.com/urllib3/urllib3/issues"
+                ]
+              },
+              {
+                "name": "gast",
+                "version": "0.3.3",
+                "requires_dist": [],
+                "homepage": "https://github.com/serge-sans-paille/gast/",
+                "project_urls": []
+              },
+              {
+                "name": "termcolor",
+                "version": "1.1.0",
+                "requires_dist": [],
+                "homepage": "http://pypi.python.org/pypi/termcolor",
+                "project_urls": []
+              },
+              {
+                "name": "tomli",
+                "version": "2.0.1",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Changelog, https://github.com/hukkin/tomli/blob/master/CHANGELOG.md",
+                  "Homepage, https://github.com/hukkin/tomli"
+                ]
+              },
+              {
+                "name": "Keras-Preprocessing",
+                "version": "1.1.2",
+                "requires_dist": [
+                  "numpy (>=1.9.1)",
+                  "six (>=1.9.0)",
+                  "scipy (>=0.14) ; extra == 'image'",
+                  "Pillow (>=5.2.0) ; extra == 'image'",
+                  "flake8 ; extra == 'pep8'",
+                  "pandas ; extra == 'tests'",
+                  "Pillow ; extra == 'tests'",
+                  "tensorflow ; extra == 'tests'",
+                  "keras ; extra == 'tests'",
+                  "pytest ; extra == 'tests'",
+                  "pytest-xdist ; extra == 'tests'",
+                  "pytest-cov ; extra == 'tests'"
+                ],
+                "homepage": "https://github.com/keras-team/keras-preprocessing",
+                "project_urls": []
+              },
+              {
+                "name": "astunparse",
+                "version": "1.6.3",
+                "requires_dist": [
+                  "wheel (<1.0,>=0.23.0)",
+                  "six (<2.0,>=1.6.1)"
+                ],
+                "homepage": "https://github.com/simonpercivall/astunparse",
+                "project_urls": []
+              },
+              {
+                "name": "flatbuffers",
+                "version": "1.12",
+                "requires_dist": [],
+                "homepage": "https://google.github.io/flatbuffers/",
+                "project_urls": [
+                  "Source, https://github.com/google/flatbuffers",
+                  "Documentation, https://google.github.io/flatbuffers/"
+                ]
+              },
+              {
+                "name": "exceptiongroup",
+                "version": "1.3.2",
+                "requires_dist": [
+                  "typing-extensions >= 4.6.0; python_version < '3.13'",
+                  "pytest >= 6 ; extra == \"test\""
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Changelog, https://github.com/agronholm/exceptiongroup/blob/main/CHANGES.rst",
+                  "Issue Tracker, https://github.com/agronholm/exceptiongroup/issues",
+                  "Source code, https://github.com/agronholm/exceptiongroup"
+                ]
+              },
+              {
+                "name": "tensorflow-estimator",
+                "version": "2.4.0",
+                "requires_dist": [],
+                "homepage": "https://www.tensorflow.org/",
+                "project_urls": []
+              },
+              {
+                "name": "pyflakes",
+                "version": "2.5.0",
+                "requires_dist": [],
+                "homepage": "https://github.com/PyCQA/pyflakes",
+                "project_urls": []
+              },
+              {
+                "name": "pyasn1-modules",
+                "version": "0.3.0",
+                "requires_dist": [
+                  "pyasn1 (<0.6.0,>=0.4.6)"
+                ],
+                "homepage": "https://github.com/pyasn1/pyasn1-modules",
+                "project_urls": [
+                  "Source, https://github.com/pyasn1/pyasn1-modules",
+                  "Issues, https://github.com/pyasn1/pyasn1-modules/issues",
+                  "Changelog, https://github.com/pyasn1/pyasn1-modules/blob/master/CHANGES.txt"
+                ]
+              },
+              {
+                "name": "zipp",
+                "version": "3.15.0",
+                "requires_dist": [
+                  "sphinx (>=3.5) ; extra == 'docs'",
+                  "jaraco.packaging (>=9) ; extra == 'docs'",
+                  "rst.linker (>=1.9) ; extra == 'docs'",
+                  "furo ; extra == 'docs'",
+                  "sphinx-lint ; extra == 'docs'",
+                  "jaraco.tidelift (>=1.4) ; extra == 'docs'",
+                  "pytest (>=6) ; extra == 'testing'",
+                  "pytest-checkdocs (>=2.4) ; extra == 'testing'",
+                  "flake8 (<5) ; extra == 'testing'",
+                  "pytest-cov ; extra == 'testing'",
+                  "pytest-enabler (>=1.3) ; extra == 'testing'",
+                  "jaraco.itertools ; extra == 'testing'",
+                  "jaraco.functools ; extra == 'testing'",
+                  "more-itertools ; extra == 'testing'",
+                  "big-O ; extra == 'testing'",
+                  "pytest-black (>=0.3.7) ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+                  "pytest-mypy (>=0.9.1) ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+                  "pytest-flake8 ; (python_version < \"3.12\") and extra == 'testing'"
+                ],
+                "homepage": "https://github.com/jaraco/zipp",
+                "project_urls": []
+              },
+              {
+                "name": "cachetools",
+                "version": "5.5.2",
+                "requires_dist": [],
+                "homepage": "https://github.com/tkem/cachetools/",
+                "project_urls": []
+              },
+              {
+                "name": "numpy",
+                "version": "1.19.5",
+                "requires_dist": [],
+                "homepage": "https://www.numpy.org",
+                "project_urls": [
+                  "Bug Tracker, https://github.com/numpy/numpy/issues",
+                  "Documentation, https://numpy.org/doc/1.19",
+                  "Source Code, https://github.com/numpy/numpy"
+                ]
+              },
+              {
+                "name": "setuptools",
+                "version": "68.0.0",
+                "requires_dist": [
+                  "sphinx (>=3.5) ; extra == 'docs'",
+                  "jaraco.packaging (>=9) ; extra == 'docs'",
+                  "rst.linker (>=1.9) ; extra == 'docs'",
+                  "furo ; extra == 'docs'",
+                  "sphinx-lint ; extra == 'docs'",
+                  "jaraco.tidelift (>=1.4) ; extra == 'docs'",
+                  "pygments-github-lexers (==0.0.5) ; extra == 'docs'",
+                  "sphinx-favicon ; extra == 'docs'",
+                  "sphinx-inline-tabs ; extra == 'docs'",
+                  "sphinx-reredirects ; extra == 'docs'",
+                  "sphinxcontrib-towncrier ; extra == 'docs'",
+                  "sphinx-notfound-page (==0.8.3) ; extra == 'docs'",
+                  "sphinx-hoverxref (<2) ; extra == 'docs'",
+                  "pytest (>=6) ; extra == 'testing'",
+                  "pytest-checkdocs (>=2.4) ; extra == 'testing'",
+                  "pytest-enabler (>=1.3) ; extra == 'testing'",
+                  "flake8-2020 ; extra == 'testing'",
+                  "virtualenv (>=13.0.0) ; extra == 'testing'",
+                  "wheel ; extra == 'testing'",
+                  "pip (>=19.1) ; extra == 'testing'",
+                  "jaraco.envs (>=2.2) ; extra == 'testing'",
+                  "pytest-xdist ; extra == 'testing'",
+                  "jaraco.path (>=3.2.0) ; extra == 'testing'",
+                  "build[virtualenv] ; extra == 'testing'",
+                  "filelock (>=3.4.0) ; extra == 'testing'",
+                  "pip-run (>=8.8) ; extra == 'testing'",
+                  "ini2toml[lite] (>=0.9) ; extra == 'testing'",
+                  "tomli-w (>=1.0.0) ; extra == 'testing'",
+                  "pytest-timeout ; extra == 'testing'",
+                  "pytest-perf ; extra == 'testing'",
+                  "pytest ; extra == 'testing-integration'",
+                  "pytest-xdist ; extra == 'testing-integration'",
+                  "pytest-enabler ; extra == 'testing-integration'",
+                  "virtualenv (>=13.0.0) ; extra == 'testing-integration'",
+                  "tomli ; extra == 'testing-integration'",
+                  "wheel ; extra == 'testing-integration'",
+                  "jaraco.path (>=3.2.0) ; extra == 'testing-integration'",
+                  "jaraco.envs (>=2.2) ; extra == 'testing-integration'",
+                  "build[virtualenv] ; extra == 'testing-integration'",
+                  "filelock (>=3.4.0) ; extra == 'testing-integration'",
+                  "pytest-black (>=0.3.7) ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+                  "pytest-cov ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+                  "pytest-mypy (>=0.9.1) ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+                  "pytest-ruff ; (sys_platform != \"cygwin\") and extra == 'testing'"
+                ],
+                "homepage": "https://github.com/pypa/setuptools",
+                "project_urls": [
+                  "Documentation, https://setuptools.pypa.io/",
+                  "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+                ]
+              },
+              {
+                "name": "google-pasta",
+                "version": "0.2.0",
+                "requires_dist": [
+                  "six"
+                ],
+                "homepage": "https://github.com/google/pasta",
+                "project_urls": []
+              },
+              {
+                "name": "h5py",
+                "version": "2.10.0",
+                "requires_dist": [
+                  "numpy (>=1.7)",
+                  "six"
+                ],
+                "homepage": "http://www.h5py.org",
+                "project_urls": []
+              },
+              {
+                "name": "importlib-metadata",
+                "version": "6.7.0",
+                "requires_dist": [
+                  "zipp (>=0.5)",
+                  "typing-extensions (>=3.6.4) ; python_version < \"3.8\"",
+                  "sphinx (>=3.5) ; extra == 'docs'",
+                  "jaraco.packaging (>=9) ; extra == 'docs'",
+                  "rst.linker (>=1.9) ; extra == 'docs'",
+                  "furo ; extra == 'docs'",
+                  "sphinx-lint ; extra == 'docs'",
+                  "jaraco.tidelift (>=1.4) ; extra == 'docs'",
+                  "ipython ; extra == 'perf'",
+                  "pytest (>=6) ; extra == 'testing'",
+                  "pytest-checkdocs (>=2.4) ; extra == 'testing'",
+                  "pytest-cov ; extra == 'testing'",
+                  "pytest-enabler (>=1.3) ; extra == 'testing'",
+                  "pytest-ruff ; extra == 'testing'",
+                  "packaging ; extra == 'testing'",
+                  "pyfakefs ; extra == 'testing'",
+                  "flufl.flake8 ; extra == 'testing'",
+                  "pytest-perf (>=0.9.2) ; extra == 'testing'",
+                  "pytest-black (>=0.3.7) ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+                  "pytest-mypy (>=0.9.1) ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+                  "importlib-resources (>=1.3) ; (python_version < \"3.9\") and extra == 'testing'"
+                ],
+                "homepage": "https://github.com/python/importlib_metadata",
+                "project_urls": []
+              },
+              {
+                "name": "pycodestyle",
+                "version": "2.9.1",
+                "requires_dist": [],
+                "homepage": "https://pycodestyle.pycqa.org/",
+                "project_urls": [
+                  "Changes, https://pycodestyle.pycqa.org/en/latest/developer.html#changes"
+                ]
+              },
+              {
+                "name": "tensorflow",
+                "version": "2.4.4",
+                "requires_dist": [
+                  "absl-py (~=0.10)",
+                  "astunparse (~=1.6.3)",
+                  "flatbuffers (~=1.12.0)",
+                  "google-pasta (~=0.2)",
+                  "h5py (~=2.10.0)",
+                  "keras-preprocessing (~=1.1.2)",
+                  "numpy (~=1.19.2)",
+                  "opt-einsum (~=3.3.0)",
+                  "protobuf (>=3.9.2)",
+                  "six (~=1.15.0)",
+                  "termcolor (~=1.1.0)",
+                  "typing-extensions (~=3.7.4)",
+                  "wheel (~=0.35)",
+                  "wrapt (~=1.12.1)",
+                  "gast (==0.3.3)",
+                  "tensorboard (~=2.4)",
+                  "tensorflow-estimator (<2.5.0,>=2.4.0)",
+                  "grpcio (~=1.32.0)"
+                ],
+                "homepage": "https://www.tensorflow.org/",
+                "project_urls": []
+              },
+              {
+                "name": "MarkupSafe",
+                "version": "2.1.5",
+                "requires_dist": [],
+                "homepage": "https://palletsprojects.com/p/markupsafe/",
+                "project_urls": [
+                  "Donate, https://palletsprojects.com/donate",
+                  "Documentation, https://markupsafe.palletsprojects.com/",
+                  "Changes, https://markupsafe.palletsprojects.com/changes/",
+                  "Source Code, https://github.com/pallets/markupsafe/",
+                  "Issue Tracker, https://github.com/pallets/markupsafe/issues/",
+                  "Chat, https://discord.gg/pallets"
+                ]
+              },
+              {
+                "name": "grpcio",
+                "version": "1.32.0",
+                "requires_dist": [
+                  "six (>=1.5.2)",
+                  "futures (>=2.2.0) ; python_version < \"3.2\"",
+                  "enum34 (>=1.0.4) ; python_version < \"3.4\"",
+                  "grpcio-tools (>=1.32.0) ; extra == 'protobuf'"
+                ],
+                "homepage": "https://grpc.io",
+                "project_urls": []
+              },
+              {
+                "name": "mccabe",
+                "version": "0.7.0",
+                "requires_dist": [],
+                "homepage": "https://github.com/pycqa/mccabe",
+                "project_urls": []
+              },
+              {
+                "name": "idna",
+                "version": "3.10",
+                "requires_dist": [
+                  "ruff >= 0.6.2 ; extra == \"all\"",
+                  "mypy >= 1.11.2 ; extra == \"all\"",
+                  "pytest >= 8.3.2 ; extra == \"all\"",
+                  "flake8 >= 7.1.1 ; extra == \"all\""
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Changelog, https://github.com/kjd/idna/blob/master/HISTORY.rst",
+                  "Issue tracker, https://github.com/kjd/idna/issues",
+                  "Source, https://github.com/kjd/idna"
+                ]
+              },
+              {
+                "name": "tensorboard",
+                "version": "2.11.2",
+                "requires_dist": [
+                  "absl-py (>=0.4)",
+                  "grpcio (>=1.24.3)",
+                  "google-auth (<3,>=1.6.3)",
+                  "google-auth-oauthlib (<0.5,>=0.4.1)",
+                  "markdown (>=2.6.8)",
+                  "numpy (>=1.12.0)",
+                  "protobuf (<4,>=3.9.2)",
+                  "requests (<3,>=2.21.0)",
+                  "setuptools (>=41.0.0)",
+                  "tensorboard-data-server (<0.7.0,>=0.6.0)",
+                  "tensorboard-plugin-wit (>=1.6.0)",
+                  "werkzeug (>=1.0.1)",
+                  "wheel (>=0.26)"
+                ],
+                "homepage": "https://github.com/tensorflow/tensorboard",
+                "project_urls": []
+              },
+              {
+                "name": "pyasn1",
+                "version": "0.5.1",
+                "requires_dist": [],
+                "homepage": "https://github.com/pyasn1/pyasn1",
+                "project_urls": [
+                  "Documentation, https://pyasn1.readthedocs.io",
+                  "Source, https://github.com/pyasn1/pyasn1",
+                  "Issues, https://github.com/pyasn1/pyasn1/issues",
+                  "Changelog, https://pyasn1.readthedocs.io/en/latest/changelog.html"
+                ]
+              },
+              {
+                "name": "flake8",
+                "version": "5.0.4",
+                "requires_dist": [
+                  "mccabe (<0.8.0,>=0.7.0)",
+                  "pycodestyle (<2.10.0,>=2.9.0)",
+                  "pyflakes (<2.6.0,>=2.5.0)",
+                  "importlib-metadata (<4.3,>=1.1.0) ; python_version < \"3.8\""
+                ],
+                "homepage": "https://github.com/pycqa/flake8",
+                "project_urls": []
+              },
+              {
+                "name": "Werkzeug",
+                "version": "2.2.3",
+                "requires_dist": [
+                  "MarkupSafe (>=2.1.1)",
+                  "watchdog ; extra == 'watchdog'"
+                ],
+                "homepage": "https://palletsprojects.com/p/werkzeug/",
+                "project_urls": [
+                  "Donate, https://palletsprojects.com/donate",
+                  "Documentation, https://werkzeug.palletsprojects.com/",
+                  "Changes, https://werkzeug.palletsprojects.com/changes/",
+                  "Source Code, https://github.com/pallets/werkzeug/",
+                  "Issue Tracker, https://github.com/pallets/werkzeug/issues/",
+                  "Twitter, https://twitter.com/PalletsTeam",
+                  "Chat, https://discord.gg/pallets"
+                ]
+              },
+              {
+                "name": "Markdown",
+                "version": "3.4.4",
+                "requires_dist": [
+                  "importlib-metadata (>=4.4) ; python_version < \"3.10\"",
+                  "mkdocs (>=1.0) ; extra == 'docs'",
+                  "mkdocs-nature (>=0.4) ; extra == 'docs'",
+                  "mdx-gh-links (>=0.2) ; extra == 'docs'",
+                  "coverage ; extra == 'testing'",
+                  "pyyaml ; extra == 'testing'"
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Homepage, https://Python-Markdown.github.io/",
+                  "Documentation, https://Python-Markdown.github.io/",
+                  "Repository, https://github.com/Python-Markdown/markdown",
+                  "Issue Tracker, https://github.com/Python-Markdown/markdown/issues",
+                  "Changelog, https://github.com/Python-Markdown/markdown/blob/master/docs/change_log/index.md"
+                ]
+              },
+              {
+                "name": "requests-oauthlib",
+                "version": "2.0.0",
+                "requires_dist": [
+                  "oauthlib >=3.0.0",
+                  "requests >=2.0.0",
+                  "oauthlib[signedtoken] >=3.0.0 ; extra == 'rsa'"
+                ],
+                "homepage": "https://github.com/requests/requests-oauthlib",
+                "project_urls": []
+              },
+              {
+                "name": "wheel",
+                "version": "0.42.0",
+                "requires_dist": [
+                  "pytest >= 6.0.0 ; extra == \"test\"",
+                  "setuptools >= 65 ; extra == \"test\""
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Changelog, https://wheel.readthedocs.io/en/stable/news.html",
+                  "Documentation, https://wheel.readthedocs.io/",
+                  "Issue Tracker, https://github.com/pypa/wheel/issues",
+                  "Source, https://github.com/pypa/wheel"
+                ]
+              },
+              {
+                "name": "opt-einsum",
+                "version": "3.3.0",
+                "requires_dist": [
+                  "numpy (>=1.7)",
+                  "sphinx (==1.2.3) ; extra == 'docs'",
+                  "sphinxcontrib-napoleon ; extra == 'docs'",
+                  "sphinx-rtd-theme ; extra == 'docs'",
+                  "numpydoc ; extra == 'docs'",
+                  "pytest ; extra == 'tests'",
+                  "pytest-cov ; extra == 'tests'",
+                  "pytest-pep8 ; extra == 'tests'"
+                ],
+                "homepage": "https://github.com/dgasmith/opt_einsum",
+                "project_urls": []
+              },
+              {
+                "name": "pluggy",
+                "version": "1.2.0",
+                "requires_dist": [
+                  "importlib-metadata (>=0.12) ; python_version < \"3.8\"",
+                  "pre-commit ; extra == 'dev'",
+                  "tox ; extra == 'dev'",
+                  "pytest ; extra == 'testing'",
+                  "pytest-benchmark ; extra == 'testing'"
+                ],
+                "homepage": "https://github.com/pytest-dev/pluggy",
+                "project_urls": []
+              },
+              {
+                "name": "pip",
+                "version": "24.0",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Homepage, https://pip.pypa.io/",
+                  "Documentation, https://pip.pypa.io",
+                  "Source, https://github.com/pypa/pip",
+                  "Changelog, https://pip.pypa.io/en/stable/news/"
+                ]
+              },
+              {
+                "name": "certifi",
+                "version": "2026.11.20",
+                "requires_dist": [],
+                "homepage": "https://github.com/certifi/python-certifi",
+                "project_urls": [
+                  "Source, https://github.com/certifi/python-certifi"
+                ]
+              },
+              {
+                "name": "typing-extensions",
+                "version": "3.7.4.3",
+                "requires_dist": [
+                  "typing (>=3.7.4) ; python_version < \"3.5\""
+                ],
+                "homepage": "https://github.com/python/typing/blob/master/typing_extensions/README.rst",
+                "project_urls": []
+              },
+              {
+                "name": "packaging",
+                "version": "24.0",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Documentation, https://packaging.pypa.io/",
+                  "Source, https://github.com/pypa/packaging"
+                ]
+              },
+              {
+                "name": "rsa",
+                "version": "4.9.1",
+                "requires_dist": [
+                  "pyasn1 (>=0.1.3)"
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Homepage, https://stuvel.eu/rsa",
+                  "Repository, https://github.com/sybrenstuvel/python-rsa"
+                ]
+              },
+              {
+                "name": "requests",
+                "version": "2.31.0",
+                "requires_dist": [
+                  "charset-normalizer (<4,>=2)",
+                  "idna (<4,>=2.5)",
+                  "urllib3 (<3,>=1.21.1)",
+                  "certifi (>=2017.4.17)",
+                  "PySocks (!=1.5.7,>=1.5.6) ; extra == 'socks'",
+                  "chardet (<6,>=3.0.2) ; extra == 'use_chardet_on_py3'"
+                ],
+                "homepage": "https://requests.readthedocs.io",
+                "project_urls": [
+                  "Documentation, https://requests.readthedocs.io",
+                  "Source, https://github.com/psf/requests"
+                ]
+              },
+              {
+                "name": "charset-normalizer",
+                "version": "3.5.3",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Changelog, https://github.com/jawah/charset_normalizer/blob/master/CHANGELOG.md",
+                  "Documentation, https://charset-normalizer.readthedocs.io/",
+                  "Code, https://github.com/jawah/charset_normalizer",
+                  "Issue tracker, https://github.com/jawah/charset_normalizer/issues"
+                ]
+              },
+              {
+                "name": "tensorboard-plugin-wit",
+                "version": "1.8.1",
+                "requires_dist": [],
+                "homepage": "https://whatif-tool.dev",
+                "project_urls": []
+              },
+              {
+                "name": "jaxlib",
+                "version": "0.3.25",
+                "requires_dist": [
+                  "scipy (>=1.5)",
+                  "numpy (>=1.20)"
+                ],
+                "homepage": "https://github.com/google/jax",
+                "project_urls": []
+              },
+              {
+                "name": "scipy",
+                "version": "1.7.3",
+                "requires_dist": [
+                  "numpy (<1.23.0,>=1.16.5)"
+                ],
+                "homepage": "https://www.scipy.org",
+                "project_urls": [
+                  "Bug Tracker, https://github.com/scipy/scipy/issues",
+                  "Documentation, https://docs.scipy.org/doc/scipy/reference/",
+                  "Source Code, https://github.com/scipy/scipy"
+                ]
+              }
+            ],
+            "packages_complete": true,
+            "errors": [],
+            "metadata_provider": "importlib_metadata"
+          }
+        }
+      ],
+      "dependency_syntax": [],
+      "inventory": {
+        "python": {
+          "version": "3.7.17",
+          "executable": "/opt/venv/bin/python",
+          "prefix": "/opt/venv",
+          "base_prefix": "/usr/local",
+          "paths": {
+            "purelib": "/opt/venv/lib/python3.7/site-packages",
+            "platlib": "/opt/venv/lib/python3.7/site-packages",
+            "scripts": "/opt/venv/bin"
+          }
+        },
+        "observation_scope": "post_failure_inventory_not_failed_process_environment",
+        "packages": [
+          {
+            "name": "google-auth-oauthlib",
+            "version": "0.4.6",
+            "requires_dist": [
+              "google-auth (>=1.0.0)",
+              "requests-oauthlib (>=0.7.0)",
+              "click (>=6.0.0) ; extra == 'tool'"
+            ],
+            "homepage": "https://github.com/GoogleCloudPlatform/google-auth-library-python-oauthlib",
+            "project_urls": []
+          },
+          {
+            "name": "protobuf",
+            "version": "3.20.3",
+            "requires_dist": [],
+            "homepage": "https://developers.google.com/protocol-buffers/",
+            "project_urls": []
+          },
+          {
+            "name": "wrapt",
+            "version": "1.12.1",
+            "requires_dist": [],
+            "homepage": "https://github.com/GrahamDumpleton/wrapt",
+            "project_urls": []
+          },
+          {
+            "name": "iniconfig",
+            "version": "2.0.0",
+            "requires_dist": [],
+            "homepage": "",
+            "project_urls": [
+              "Homepage, https://github.com/pytest-dev/iniconfig"
+            ]
+          },
+          {
+            "name": "google-auth",
+            "version": "2.45.0",
+            "requires_dist": [
+              "cachetools<7.0,>=2.0.0",
+              "pyasn1-modules>=0.2.1",
+              "rsa<5,>=3.1.4",
+              "cryptography>=38.0.3; extra == \"cryptography\"",
+              "cryptography<39.0.0; python_version < \"3.8\" and extra == \"cryptography\"",
+              "aiohttp<4.0.0,>=3.6.2; extra == \"aiohttp\"",
+              "requests<3.0.0,>=2.20.0; extra == \"aiohttp\"",
+              "cryptography; extra == \"enterprise-cert\"",
+              "pyopenssl; extra == \"enterprise-cert\"",
+              "pyopenssl>=20.0.0; extra == \"pyopenssl\"",
+              "cryptography>=38.0.3; extra == \"pyopenssl\"",
+              "cryptography<39.0.0; python_version < \"3.8\" and extra == \"pyopenssl\"",
+              "pyjwt>=2.0; extra == \"pyjwt\"",
+              "cryptography>=38.0.3; extra == \"pyjwt\"",
+              "cryptography<39.0.0; python_version < \"3.8\" and extra == \"pyjwt\"",
+              "pyu2f>=0.1.5; extra == \"reauth\"",
+              "requests<3.0.0,>=2.20.0; extra == \"requests\"",
+              "grpcio; extra == \"testing\"",
+              "flask; extra == \"testing\"",
+              "freezegun; extra == \"testing\"",
+              "mock; extra == \"testing\"",
+              "oauth2client; extra == \"testing\"",
+              "pyjwt>=2.0; extra == \"testing\"",
+              "cryptography>=38.0.3; extra == \"testing\"",
+              "cryptography<39.0.0; python_version < \"3.8\" and extra == \"testing\"",
+              "pytest; extra == \"testing\"",
+              "pytest-cov; extra == \"testing\"",
+              "pytest-localserver; extra == \"testing\"",
+              "pyopenssl>=20.0.0; extra == \"testing\"",
+              "cryptography>=38.0.3; extra == \"testing\"",
+              "cryptography<39.0.0; python_version < \"3.8\" and extra == \"testing\"",
+              "pyu2f>=0.1.5; extra == \"testing\"",
+              "responses; extra == \"testing\"",
+              "urllib3; extra == \"testing\"",
+              "packaging; extra == \"testing\"",
+              "aiohttp<4.0.0,>=3.6.2; extra == \"testing\"",
+              "requests<3.0.0,>=2.20.0; extra == \"testing\"",
+              "aioresponses; extra == \"testing\"",
+              "pytest-asyncio; extra == \"testing\"",
+              "pyopenssl<24.3.0; extra == \"testing\"",
+              "aiohttp<3.10.0; extra == \"testing\"",
+              "urllib3; extra == \"urllib3\"",
+              "packaging; extra == \"urllib3\""
+            ],
+            "homepage": "https://github.com/googleapis/google-auth-library-python",
+            "project_urls": []
+          },
+          {
+            "name": "six",
+            "version": "1.15.0",
+            "requires_dist": [],
+            "homepage": "https://github.com/benjaminp/six",
+            "project_urls": []
+          },
+          {
+            "name": "absl-py",
+            "version": "0.15.0",
+            "requires_dist": [
+              "six",
+              "enum34 ; python_version < \"3.4\""
+            ],
+            "homepage": "https://github.com/abseil/abseil-py",
+            "project_urls": []
+          },
+          {
+            "name": "oauthlib",
+            "version": "3.2.2",
+            "requires_dist": [
+              "cryptography (>=3.0.0) ; extra == 'rsa'",
+              "blinker (>=1.4.0) ; extra == 'signals'",
+              "cryptography (>=3.0.0) ; extra == 'signedtoken'",
+              "pyjwt (<3,>=2.0.0) ; extra == 'signedtoken'"
+            ],
+            "homepage": "https://github.com/oauthlib/oauthlib",
+            "project_urls": []
+          },
+          {
+            "name": "pytest",
+            "version": "7.4.4",
+            "requires_dist": [
+              "iniconfig",
+              "packaging",
+              "pluggy <2.0,>=0.12",
+              "exceptiongroup >=1.0.0rc8 ; python_version < \"3.11\"",
+              "tomli >=1.0.0 ; python_version < \"3.11\"",
+              "importlib-metadata >=0.12 ; python_version < \"3.8\"",
+              "colorama ; sys_platform == \"win32\"",
+              "argcomplete ; extra == 'testing'",
+              "attrs >=19.2.0 ; extra == 'testing'",
+              "hypothesis >=3.56 ; extra == 'testing'",
+              "mock ; extra == 'testing'",
+              "nose ; extra == 'testing'",
+              "pygments >=2.7.2 ; extra == 'testing'",
+              "requests ; extra == 'testing'",
+              "setuptools ; extra == 'testing'",
+              "xmlschema ; extra == 'testing'"
+            ],
+            "homepage": "https://docs.pytest.org/en/latest/",
+            "project_urls": [
+              "Changelog, https://docs.pytest.org/en/stable/changelog.html",
+              "Twitter, https://twitter.com/pytestdotorg",
+              "Source, https://github.com/pytest-dev/pytest",
+              "Tracker, https://github.com/pytest-dev/pytest/issues"
+            ]
+          },
+          {
+            "name": "tensorboard-data-server",
+            "version": "0.6.1",
+            "requires_dist": [],
+            "homepage": "https://github.com/tensorflow/tensorboard/tree/master/tensorboard/data/server",
+            "project_urls": []
+          },
+          {
+            "name": "urllib3",
+            "version": "2.0.7",
+            "requires_dist": [
+              "brotli>=1.0.9; platform_python_implementation == 'CPython' and extra == 'brotli'",
+              "brotlicffi>=0.8.0; platform_python_implementation != 'CPython' and extra == 'brotli'",
+              "certifi; extra == 'secure'",
+              "cryptography>=1.9; extra == 'secure'",
+              "idna>=2.0.0; extra == 'secure'",
+              "pyopenssl>=17.1.0; extra == 'secure'",
+              "urllib3-secure-extra; extra == 'secure'",
+              "pysocks!=1.5.7,<2.0,>=1.5.6; extra == 'socks'",
+              "zstandard>=0.18.0; extra == 'zstd'"
+            ],
+            "homepage": "",
+            "project_urls": [
+              "Changelog, https://github.com/urllib3/urllib3/blob/main/CHANGES.rst",
+              "Documentation, https://urllib3.readthedocs.io",
+              "Code, https://github.com/urllib3/urllib3",
+              "Issue tracker, https://github.com/urllib3/urllib3/issues"
+            ]
+          },
+          {
+            "name": "gast",
+            "version": "0.3.3",
+            "requires_dist": [],
+            "homepage": "https://github.com/serge-sans-paille/gast/",
+            "project_urls": []
+          },
+          {
+            "name": "termcolor",
+            "version": "1.1.0",
+            "requires_dist": [],
+            "homepage": "http://pypi.python.org/pypi/termcolor",
+            "project_urls": []
+          },
+          {
+            "name": "tomli",
+            "version": "2.0.1",
+            "requires_dist": [],
+            "homepage": "",
+            "project_urls": [
+              "Changelog, https://github.com/hukkin/tomli/blob/master/CHANGELOG.md",
+              "Homepage, https://github.com/hukkin/tomli"
+            ]
+          },
+          {
+            "name": "Keras-Preprocessing",
+            "version": "1.1.2",
+            "requires_dist": [
+              "numpy (>=1.9.1)",
+              "six (>=1.9.0)",
+              "scipy (>=0.14) ; extra == 'image'",
+              "Pillow (>=5.2.0) ; extra == 'image'",
+              "flake8 ; extra == 'pep8'",
+              "pandas ; extra == 'tests'",
+              "Pillow ; extra == 'tests'",
+              "tensorflow ; extra == 'tests'",
+              "keras ; extra == 'tests'",
+              "pytest ; extra == 'tests'",
+              "pytest-xdist ; extra == 'tests'",
+              "pytest-cov ; extra == 'tests'"
+            ],
+            "homepage": "https://github.com/keras-team/keras-preprocessing",
+            "project_urls": []
+          },
+          {
+            "name": "astunparse",
+            "version": "1.6.3",
+            "requires_dist": [
+              "wheel (<1.0,>=0.23.0)",
+              "six (<2.0,>=1.6.1)"
+            ],
+            "homepage": "https://github.com/simonpercivall/astunparse",
+            "project_urls": []
+          },
+          {
+            "name": "flatbuffers",
+            "version": "1.12",
+            "requires_dist": [],
+            "homepage": "https://google.github.io/flatbuffers/",
+            "project_urls": [
+              "Source, https://github.com/google/flatbuffers",
+              "Documentation, https://google.github.io/flatbuffers/"
+            ]
+          },
+          {
+            "name": "exceptiongroup",
+            "version": "1.3.2",
+            "requires_dist": [
+              "typing-extensions >= 4.6.0; python_version < '3.13'",
+              "pytest >= 6 ; extra == \"test\""
+            ],
+            "homepage": "",
+            "project_urls": [
+              "Changelog, https://github.com/agronholm/exceptiongroup/blob/main/CHANGES.rst",
+              "Issue Tracker, https://github.com/agronholm/exceptiongroup/issues",
+              "Source code, https://github.com/agronholm/exceptiongroup"
+            ]
+          },
+          {
+            "name": "tensorflow-estimator",
+            "version": "2.4.0",
+            "requires_dist": [],
+            "homepage": "https://www.tensorflow.org/",
+            "project_urls": []
+          },
+          {
+            "name": "pyflakes",
+            "version": "2.5.0",
+            "requires_dist": [],
+            "homepage": "https://github.com/PyCQA/pyflakes",
+            "project_urls": []
+          },
+          {
+            "name": "pyasn1-modules",
+            "version": "0.3.0",
+            "requires_dist": [
+              "pyasn1 (<0.6.0,>=0.4.6)"
+            ],
+            "homepage": "https://github.com/pyasn1/pyasn1-modules",
+            "project_urls": [
+              "Source, https://github.com/pyasn1/pyasn1-modules",
+              "Issues, https://github.com/pyasn1/pyasn1-modules/issues",
+              "Changelog, https://github.com/pyasn1/pyasn1-modules/blob/master/CHANGES.txt"
+            ]
+          },
+          {
+            "name": "zipp",
+            "version": "3.15.0",
+            "requires_dist": [
+              "sphinx (>=3.5) ; extra == 'docs'",
+              "jaraco.packaging (>=9) ; extra == 'docs'",
+              "rst.linker (>=1.9) ; extra == 'docs'",
+              "furo ; extra == 'docs'",
+              "sphinx-lint ; extra == 'docs'",
+              "jaraco.tidelift (>=1.4) ; extra == 'docs'",
+              "pytest (>=6) ; extra == 'testing'",
+              "pytest-checkdocs (>=2.4) ; extra == 'testing'",
+              "flake8 (<5) ; extra == 'testing'",
+              "pytest-cov ; extra == 'testing'",
+              "pytest-enabler (>=1.3) ; extra == 'testing'",
+              "jaraco.itertools ; extra == 'testing'",
+              "jaraco.functools ; extra == 'testing'",
+              "more-itertools ; extra == 'testing'",
+              "big-O ; extra == 'testing'",
+              "pytest-black (>=0.3.7) ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+              "pytest-mypy (>=0.9.1) ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+              "pytest-flake8 ; (python_version < \"3.12\") and extra == 'testing'"
+            ],
+            "homepage": "https://github.com/jaraco/zipp",
+            "project_urls": []
+          },
+          {
+            "name": "cachetools",
+            "version": "5.5.2",
+            "requires_dist": [],
+            "homepage": "https://github.com/tkem/cachetools/",
+            "project_urls": []
+          },
+          {
+            "name": "numpy",
+            "version": "1.19.5",
+            "requires_dist": [],
+            "homepage": "https://www.numpy.org",
+            "project_urls": [
+              "Bug Tracker, https://github.com/numpy/numpy/issues",
+              "Documentation, https://numpy.org/doc/1.19",
+              "Source Code, https://github.com/numpy/numpy"
+            ]
+          },
+          {
+            "name": "setuptools",
+            "version": "68.0.0",
+            "requires_dist": [
+              "sphinx (>=3.5) ; extra == 'docs'",
+              "jaraco.packaging (>=9) ; extra == 'docs'",
+              "rst.linker (>=1.9) ; extra == 'docs'",
+              "furo ; extra == 'docs'",
+              "sphinx-lint ; extra == 'docs'",
+              "jaraco.tidelift (>=1.4) ; extra == 'docs'",
+              "pygments-github-lexers (==0.0.5) ; extra == 'docs'",
+              "sphinx-favicon ; extra == 'docs'",
+              "sphinx-inline-tabs ; extra == 'docs'",
+              "sphinx-reredirects ; extra == 'docs'",
+              "sphinxcontrib-towncrier ; extra == 'docs'",
+              "sphinx-notfound-page (==0.8.3) ; extra == 'docs'",
+              "sphinx-hoverxref (<2) ; extra == 'docs'",
+              "pytest (>=6) ; extra == 'testing'",
+              "pytest-checkdocs (>=2.4) ; extra == 'testing'",
+              "pytest-enabler (>=1.3) ; extra == 'testing'",
+              "flake8-2020 ; extra == 'testing'",
+              "virtualenv (>=13.0.0) ; extra == 'testing'",
+              "wheel ; extra == 'testing'",
+              "pip (>=19.1) ; extra == 'testing'",
+              "jaraco.envs (>=2.2) ; extra == 'testing'",
+              "pytest-xdist ; extra == 'testing'",
+              "jaraco.path (>=3.2.0) ; extra == 'testing'",
+              "build[virtualenv] ; extra == 'testing'",
+              "filelock (>=3.4.0) ; extra == 'testing'",
+              "pip-run (>=8.8) ; extra == 'testing'",
+              "ini2toml[lite] (>=0.9) ; extra == 'testing'",
+              "tomli-w (>=1.0.0) ; extra == 'testing'",
+              "pytest-timeout ; extra == 'testing'",
+              "pytest-perf ; extra == 'testing'",
+              "pytest ; extra == 'testing-integration'",
+              "pytest-xdist ; extra == 'testing-integration'",
+              "pytest-enabler ; extra == 'testing-integration'",
+              "virtualenv (>=13.0.0) ; extra == 'testing-integration'",
+              "tomli ; extra == 'testing-integration'",
+              "wheel ; extra == 'testing-integration'",
+              "jaraco.path (>=3.2.0) ; extra == 'testing-integration'",
+              "jaraco.envs (>=2.2) ; extra == 'testing-integration'",
+              "build[virtualenv] ; extra == 'testing-integration'",
+              "filelock (>=3.4.0) ; extra == 'testing-integration'",
+              "pytest-black (>=0.3.7) ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+              "pytest-cov ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+              "pytest-mypy (>=0.9.1) ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+              "pytest-ruff ; (sys_platform != \"cygwin\") and extra == 'testing'"
+            ],
+            "homepage": "https://github.com/pypa/setuptools",
+            "project_urls": [
+              "Documentation, https://setuptools.pypa.io/",
+              "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+            ]
+          },
+          {
+            "name": "google-pasta",
+            "version": "0.2.0",
+            "requires_dist": [
+              "six"
+            ],
+            "homepage": "https://github.com/google/pasta",
+            "project_urls": []
+          },
+          {
+            "name": "h5py",
+            "version": "2.10.0",
+            "requires_dist": [
+              "numpy (>=1.7)",
+              "six"
+            ],
+            "homepage": "http://www.h5py.org",
+            "project_urls": []
+          },
+          {
+            "name": "importlib-metadata",
+            "version": "6.7.0",
+            "requires_dist": [
+              "zipp (>=0.5)",
+              "typing-extensions (>=3.6.4) ; python_version < \"3.8\"",
+              "sphinx (>=3.5) ; extra == 'docs'",
+              "jaraco.packaging (>=9) ; extra == 'docs'",
+              "rst.linker (>=1.9) ; extra == 'docs'",
+              "furo ; extra == 'docs'",
+              "sphinx-lint ; extra == 'docs'",
+              "jaraco.tidelift (>=1.4) ; extra == 'docs'",
+              "ipython ; extra == 'perf'",
+              "pytest (>=6) ; extra == 'testing'",
+              "pytest-checkdocs (>=2.4) ; extra == 'testing'",
+              "pytest-cov ; extra == 'testing'",
+              "pytest-enabler (>=1.3) ; extra == 'testing'",
+              "pytest-ruff ; extra == 'testing'",
+              "packaging ; extra == 'testing'",
+              "pyfakefs ; extra == 'testing'",
+              "flufl.flake8 ; extra == 'testing'",
+              "pytest-perf (>=0.9.2) ; extra == 'testing'",
+              "pytest-black (>=0.3.7) ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+              "pytest-mypy (>=0.9.1) ; (platform_python_implementation != \"PyPy\") and extra == 'testing'",
+              "importlib-resources (>=1.3) ; (python_version < \"3.9\") and extra == 'testing'"
+            ],
+            "homepage": "https://github.com/python/importlib_metadata",
+            "project_urls": []
+          },
+          {
+            "name": "pycodestyle",
+            "version": "2.9.1",
+            "requires_dist": [],
+            "homepage": "https://pycodestyle.pycqa.org/",
+            "project_urls": [
+              "Changes, https://pycodestyle.pycqa.org/en/latest/developer.html#changes"
+            ]
+          },
+          {
+            "name": "tensorflow",
+            "version": "2.4.4",
+            "requires_dist": [
+              "absl-py (~=0.10)",
+              "astunparse (~=1.6.3)",
+              "flatbuffers (~=1.12.0)",
+              "google-pasta (~=0.2)",
+              "h5py (~=2.10.0)",
+              "keras-preprocessing (~=1.1.2)",
+              "numpy (~=1.19.2)",
+              "opt-einsum (~=3.3.0)",
+              "protobuf (>=3.9.2)",
+              "six (~=1.15.0)",
+              "termcolor (~=1.1.0)",
+              "typing-extensions (~=3.7.4)",
+              "wheel (~=0.35)",
+              "wrapt (~=1.12.1)",
+              "gast (==0.3.3)",
+              "tensorboard (~=2.4)",
+              "tensorflow-estimator (<2.5.0,>=2.4.0)",
+              "grpcio (~=1.32.0)"
+            ],
+            "homepage": "https://www.tensorflow.org/",
+            "project_urls": []
+          },
+          {
+            "name": "MarkupSafe",
+            "version": "2.1.5",
+            "requires_dist": [],
+            "homepage": "https://palletsprojects.com/p/markupsafe/",
+            "project_urls": [
+              "Donate, https://palletsprojects.com/donate",
+              "Documentation, https://markupsafe.palletsprojects.com/",
+              "Changes, https://markupsafe.palletsprojects.com/changes/",
+              "Source Code, https://github.com/pallets/markupsafe/",
+              "Issue Tracker, https://github.com/pallets/markupsafe/issues/",
+              "Chat, https://discord.gg/pallets"
+            ]
+          },
+          {
+            "name": "grpcio",
+            "version": "1.32.0",
+            "requires_dist": [
+              "six (>=1.5.2)",
+              "futures (>=2.2.0) ; python_version < \"3.2\"",
+              "enum34 (>=1.0.4) ; python_version < \"3.4\"",
+              "grpcio-tools (>=1.32.0) ; extra == 'protobuf'"
+            ],
+            "homepage": "https://grpc.io",
+            "project_urls": []
+          },
+          {
+            "name": "mccabe",
+            "version": "0.7.0",
+            "requires_dist": [],
+            "homepage": "https://github.com/pycqa/mccabe",
+            "project_urls": []
+          },
+          {
+            "name": "idna",
+            "version": "3.10",
+            "requires_dist": [
+              "ruff >= 0.6.2 ; extra == \"all\"",
+              "mypy >= 1.11.2 ; extra == \"all\"",
+              "pytest >= 8.3.2 ; extra == \"all\"",
+              "flake8 >= 7.1.1 ; extra == \"all\""
+            ],
+            "homepage": "",
+            "project_urls": [
+              "Changelog, https://github.com/kjd/idna/blob/master/HISTORY.rst",
+              "Issue tracker, https://github.com/kjd/idna/issues",
+              "Source, https://github.com/kjd/idna"
+            ]
+          },
+          {
+            "name": "tensorboard",
+            "version": "2.11.2",
+            "requires_dist": [
+              "absl-py (>=0.4)",
+              "grpcio (>=1.24.3)",
+              "google-auth (<3,>=1.6.3)",
+              "google-auth-oauthlib (<0.5,>=0.4.1)",
+              "markdown (>=2.6.8)",
+              "numpy (>=1.12.0)",
+              "protobuf (<4,>=3.9.2)",
+              "requests (<3,>=2.21.0)",
+              "setuptools (>=41.0.0)",
+              "tensorboard-data-server (<0.7.0,>=0.6.0)",
+              "tensorboard-plugin-wit (>=1.6.0)",
+              "werkzeug (>=1.0.1)",
+              "wheel (>=0.26)"
+            ],
+            "homepage": "https://github.com/tensorflow/tensorboard",
+            "project_urls": []
+          },
+          {
+            "name": "pyasn1",
+            "version": "0.5.1",
+            "requires_dist": [],
+            "homepage": "https://github.com/pyasn1/pyasn1",
+            "project_urls": [
+              "Documentation, https://pyasn1.readthedocs.io",
+              "Source, https://github.com/pyasn1/pyasn1",
+              "Issues, https://github.com/pyasn1/pyasn1/issues",
+              "Changelog, https://pyasn1.readthedocs.io/en/latest/changelog.html"
+            ]
+          },
+          {
+            "name": "flake8",
+            "version": "5.0.4",
+            "requires_dist": [
+              "mccabe (<0.8.0,>=0.7.0)",
+              "pycodestyle (<2.10.0,>=2.9.0)",
+              "pyflakes (<2.6.0,>=2.5.0)",
+              "importlib-metadata (<4.3,>=1.1.0) ; python_version < \"3.8\""
+            ],
+            "homepage": "https://github.com/pycqa/flake8",
+            "project_urls": []
+          },
+          {
+            "name": "Werkzeug",
+            "version": "2.2.3",
+            "requires_dist": [
+              "MarkupSafe (>=2.1.1)",
+              "watchdog ; extra == 'watchdog'"
+            ],
+            "homepage": "https://palletsprojects.com/p/werkzeug/",
+            "project_urls": [
+              "Donate, https://palletsprojects.com/donate",
+              "Documentation, https://werkzeug.palletsprojects.com/",
+              "Changes, https://werkzeug.palletsprojects.com/changes/",
+              "Source Code, https://github.com/pallets/werkzeug/",
+              "Issue Tracker, https://github.com/pallets/werkzeug/issues/",
+              "Twitter, https://twitter.com/PalletsTeam",
+              "Chat, https://discord.gg/pallets"
+            ]
+          },
+          {
+            "name": "Markdown",
+            "version": "3.4.4",
+            "requires_dist": [
+              "importlib-metadata (>=4.4) ; python_version < \"3.10\"",
+              "mkdocs (>=1.0) ; extra == 'docs'",
+              "mkdocs-nature (>=0.4) ; extra == 'docs'",
+              "mdx-gh-links (>=0.2) ; extra == 'docs'",
+              "coverage ; extra == 'testing'",
+              "pyyaml ; extra == 'testing'"
+            ],
+            "homepage": "",
+            "project_urls": [
+              "Homepage, https://Python-Markdown.github.io/",
+              "Documentation, https://Python-Markdown.github.io/",
+              "Repository, https://github.com/Python-Markdown/markdown",
+              "Issue Tracker, https://github.com/Python-Markdown/markdown/issues",
+              "Changelog, https://github.com/Python-Markdown/markdown/blob/master/docs/change_log/index.md"
+            ]
+          },
+          {
+            "name": "requests-oauthlib",
+            "version": "2.0.0",
+            "requires_dist": [
+              "oauthlib >=3.0.0",
+              "requests >=2.0.0",
+              "oauthlib[signedtoken] >=3.0.0 ; extra == 'rsa'"
+            ],
+            "homepage": "https://github.com/requests/requests-oauthlib",
+            "project_urls": []
+          },
+          {
+            "name": "wheel",
+            "version": "0.42.0",
+            "requires_dist": [
+              "pytest >= 6.0.0 ; extra == \"test\"",
+              "setuptools >= 65 ; extra == \"test\""
+            ],
+            "homepage": "",
+            "project_urls": [
+              "Changelog, https://wheel.readthedocs.io/en/stable/news.html",
+              "Documentation, https://wheel.readthedocs.io/",
+              "Issue Tracker, https://github.com/pypa/wheel/issues",
+              "Source, https://github.com/pypa/wheel"
+            ]
+          },
+          {
+            "name": "opt-einsum",
+            "version": "3.3.0",
+            "requires_dist": [
+              "numpy (>=1.7)",
+              "sphinx (==1.2.3) ; extra == 'docs'",
+              "sphinxcontrib-napoleon ; extra == 'docs'",
+              "sphinx-rtd-theme ; extra == 'docs'",
+              "numpydoc ; extra == 'docs'",
+              "pytest ; extra == 'tests'",
+              "pytest-cov ; extra == 'tests'",
+              "pytest-pep8 ; extra == 'tests'"
+            ],
+            "homepage": "https://github.com/dgasmith/opt_einsum",
+            "project_urls": []
+          },
+          {
+            "name": "pluggy",
+            "version": "1.2.0",
+            "requires_dist": [
+              "importlib-metadata (>=0.12) ; python_version < \"3.8\"",
+              "pre-commit ; extra == 'dev'",
+              "tox ; extra == 'dev'",
+              "pytest ; extra == 'testing'",
+              "pytest-benchmark ; extra == 'testing'"
+            ],
+            "homepage": "https://github.com/pytest-dev/pluggy",
+            "project_urls": []
+          },
+          {
+            "name": "pip",
+            "version": "24.0",
+            "requires_dist": [],
+            "homepage": "",
+            "project_urls": [
+              "Homepage, https://pip.pypa.io/",
+              "Documentation, https://pip.pypa.io",
+              "Source, https://github.com/pypa/pip",
+              "Changelog, https://pip.pypa.io/en/stable/news/"
+            ]
+          },
+          {
+            "name": "certifi",
+            "version": "2026.11.20",
+            "requires_dist": [],
+            "homepage": "https://github.com/certifi/python-certifi",
+            "project_urls": [
+              "Source, https://github.com/certifi/python-certifi"
+            ]
+          },
+          {
+            "name": "typing-extensions",
+            "version": "3.7.4.3",
+            "requires_dist": [
+              "typing (>=3.7.4) ; python_version < \"3.5\""
+            ],
+            "homepage": "https://github.com/python/typing/blob/master/typing_extensions/README.rst",
+            "project_urls": []
+          },
+          {
+            "name": "packaging",
+            "version": "24.0",
+            "requires_dist": [],
+            "homepage": "",
+            "project_urls": [
+              "Documentation, https://packaging.pypa.io/",
+              "Source, https://github.com/pypa/packaging"
+            ]
+          },
+          {
+            "name": "rsa",
+            "version": "4.9.1",
+            "requires_dist": [
+              "pyasn1 (>=0.1.3)"
+            ],
+            "homepage": "",
+            "project_urls": [
+              "Homepage, https://stuvel.eu/rsa",
+              "Repository, https://github.com/sybrenstuvel/python-rsa"
+            ]
+          },
+          {
+            "name": "requests",
+            "version": "2.31.0",
+            "requires_dist": [
+              "charset-normalizer (<4,>=2)",
+              "idna (<4,>=2.5)",
+              "urllib3 (<3,>=1.21.1)",
+              "certifi (>=2017.4.17)",
+              "PySocks (!=1.5.7,>=1.5.6) ; extra == 'socks'",
+              "chardet (<6,>=3.0.2) ; extra == 'use_chardet_on_py3'"
+            ],
+            "homepage": "https://requests.readthedocs.io",
+            "project_urls": [
+              "Documentation, https://requests.readthedocs.io",
+              "Source, https://github.com/psf/requests"
+            ]
+          },
+          {
+            "name": "charset-normalizer",
+            "version": "3.5.3",
+            "requires_dist": [],
+            "homepage": "",
+            "project_urls": [
+              "Changelog, https://github.com/jawah/charset_normalizer/blob/master/CHANGELOG.md",
+              "Documentation, https://charset-normalizer.readthedocs.io/",
+              "Code, https://github.com/jawah/charset_normalizer",
+              "Issue tracker, https://github.com/jawah/charset_normalizer/issues"
+            ]
+          },
+          {
+            "name": "tensorboard-plugin-wit",
+            "version": "1.8.1",
+            "requires_dist": [],
+            "homepage": "https://whatif-tool.dev",
+            "project_urls": []
+          },
+          {
+            "name": "jaxlib",
+            "version": "0.3.25",
+            "requires_dist": [
+              "scipy (>=1.5)",
+              "numpy (>=1.20)"
+            ],
+            "homepage": "https://github.com/google/jax",
+            "project_urls": []
+          },
+          {
+            "name": "scipy",
+            "version": "1.7.3",
+            "requires_dist": [
+              "numpy (<1.23.0,>=1.16.5)"
+            ],
+            "homepage": "https://www.scipy.org",
+            "project_urls": [
+              "Bug Tracker, https://github.com/scipy/scipy/issues",
+              "Documentation, https://docs.scipy.org/doc/scipy/reference/",
+              "Source Code, https://github.com/scipy/scipy"
+            ]
+          }
+        ],
+        "packages_complete": true,
+        "errors": [],
+        "metadata_provider": "importlib_metadata"
+      },
+      "inventory_owner": {
+        "python": "/opt/venv/bin/python",
+        "source": "failure_output_environment",
+        "roles": [
+          "log_candidate"
+        ],
+        "ownership_status": "interpreter_verified",
+        "available": true,
+        "probe": {
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "timeout_reason": null,
+          "output_truncated": false,
+          "log_truncated": false,
+          "duration_seconds": 0.206,
+          "evidence_artifact": {
+            "artifact_id": "evidence-fe76f427582544fbab49f6f18f4fb478",
+            "kind": "package_inventory_probe",
+            "name": "builder-03-explore-failed-package-inventory-1",
+            "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-fe76f427582544fbab49f6f18f4fb478.txt",
+            "sha256": "192e9634cfced13cad9df3cfb34e238e60facf982a1fad8dc5e10b91077c3109",
+            "bytes": 21289,
+            "original_bytes": 21289,
+            "truncated": false
+          },
+          "packages_complete": true,
+          "metadata_errors": []
+        }
+      },
+      "installation_candidate_plan_sha256": "9fac056b78913ff0eefd923d5aa292f5caf3c9b1b3916a9b9a9734f764c058df",
+      "installation_steps": [
+        {
+          "origin_candidate_plan_sha256": "4fa1cfc2585f82a68849523eb779ee468a9688bb3ddf72c451ac128765da2c3b",
+          "step_prefix_sha256": "4f24ee14eb76f85e08f629caeb98787dba3aef177662757b5f419f66b6cb9bf1",
+          "step_index": 0,
+          "step": {
+            "id": "prepare-build-wheel-directory",
+            "command": "mkdir -p /opt/env-agent-wheels",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.107,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-80806086928a49b283d8c390b5f986e8",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-80806086928a49b283d8c390b5f986e8.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "4fa1cfc2585f82a68849523eb779ee468a9688bb3ddf72c451ac128765da2c3b",
+          "step_prefix_sha256": "905b373a21564522f6f93d9b03c5a3473a34e3b2bbbc5b850960749968f683c3",
+          "step_index": 1,
+          "step": {
+            "id": "configure-debian-https",
+            "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-02-configure-debian-https",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.195,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-d7be2e5007c0409ea7ce1fc1741c6a76",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-02-configure-debian-https",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-d7be2e5007c0409ea7ce1fc1741c6a76.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "4fa1cfc2585f82a68849523eb779ee468a9688bb3ddf72c451ac128765da2c3b",
+          "step_prefix_sha256": "85e6c1bc72d2804a975e926f92e93f23e5898946b8acf9d15173dbf2150b14a0",
+          "step_index": 2,
+          "step": {
+            "id": "prepare-native-build-prerequisites",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-03-prepare-native-build-prerequisites",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 56.906,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-3235a369829544a7b1c93103d4d52a0d",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-03-prepare-native-build-prerequisites",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-3235a369829544a7b1c93103d4d52a0d.txt",
+              "sha256": "4a465258c815720d40e53d16e45eb8c334d56fa56814db1bd1ba20dac8b79103",
+              "bytes": 38993,
+              "original_bytes": 38993,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "4fa1cfc2585f82a68849523eb779ee468a9688bb3ddf72c451ac128765da2c3b",
+          "step_prefix_sha256": "bc8ec8822681b7e0f113b1547ae2cb5f78ec2f8e8bfbec282a4229e841abf8c7",
+          "step_index": 3,
+          "step": {
+            "id": "bootstrap-pip",
+            "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==24.0 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+            "cwd": ".",
+            "env": {
+              "VIRTUAL_ENV": ""
+            }
+          },
+          "command_name": "builder-01-explore-step-04-bootstrap-pip",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 6.305,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-415bc0d8a9b348ee82de43f8fcec1c2a",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-04-bootstrap-pip",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-415bc0d8a9b348ee82de43f8fcec1c2a.txt",
+              "sha256": "831f0f16e6f2244df32d273e2bef44d1a16fbb3ec2f7f2f29eee8a4a2f709f09",
+              "bytes": 478,
+              "original_bytes": 478,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "4fa1cfc2585f82a68849523eb779ee468a9688bb3ddf72c451ac128765da2c3b",
+          "step_prefix_sha256": "9e0335679ff967f9cb799cf83f1b633255c35b39e2dfdeaa5e6147f1ad53a9b0",
+          "step_index": 4,
+          "step": {
+            "id": "create-project-env",
+            "command": "/usr/local/bin/python -m venv /opt/venv",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-05-create-project-env",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 2.212,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-e6c92ab9a2474ca0a5ce51e98e9692fa",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-05-create-project-env",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-e6c92ab9a2474ca0a5ce51e98e9692fa.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "f3192d0e2423ff9de18b95568efae898e6db81ec6d979a51e7b41faaaff08cf7",
+          "step_prefix_sha256": "80b3efd3dac3186f3949d43e05423018d89f49f780c5e52402fccab1a2ef4bf7",
+          "step_index": 5,
+          "step": {
+            "id": "install-jaxlib-python37-wheel",
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install 'https://storage.googleapis.com/jax-releases/nocuda/jaxlib-0.3.25-cp37-cp37m-manylinux2014_x86_64.whl'",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-02-explore-step-06-install-jaxlib-python37-wheel",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 26.809,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-5e4d074e97a840c38bfce16b199c0cf8",
+              "kind": "command_output",
+              "name": "builder-02-explore-step-06-install-jaxlib-python37-wheel",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-5e4d074e97a840c38bfce16b199c0cf8.txt",
+              "sha256": "743728ed7e2c15820593d23933392c864f4fe9f16727cbe3bf1fb159ae437f53",
+              "bytes": 1104,
+              "original_bytes": 1104,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "9fac056b78913ff0eefd923d5aa292f5caf3c9b1b3916a9b9a9734f764c058df",
+          "step_prefix_sha256": "18730314ad564b6443eff877f4ba516c28e952164c536ecf56fecdedb0411459",
+          "step_index": 6,
+          "step": {
+            "id": "install-rust-toolchain-for-build",
+            "command": "apt-get install -y --no-install-recommends cargo rustc",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-03-explore-step-07-install-rust-toolchain-for-build",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 31.908,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-4755e1a98ec64430bc3c30ec888de27e",
+              "kind": "command_output",
+              "name": "builder-03-explore-step-07-install-rust-toolchain-for-build",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-4755e1a98ec64430bc3c30ec888de27e.txt",
+              "sha256": "cdebf15528a8c31111831d2e7a27b3c984660c8d0c8a66da521792be03ab811a",
+              "bytes": 9784,
+              "original_bytes": 9784,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "9fac056b78913ff0eefd923d5aa292f5caf3c9b1b3916a9b9a9734f764c058df",
+          "step_prefix_sha256": "fa4c3dc31387c83c677d30f88c643f965ae8787d2e76af7ce13aa8ebf1244700",
+          "step_index": 7,
+          "step": {
+            "id": "ci-test-prereq-01",
+            "command": "python -m pip install --upgrade pip\npython -m pip install -q -U setuptools numpy\npython -m pip install flake8 pytest\nif [[ 2.4.* == \"tf-nightly\" ]]; then python -m pip install tf-nightly; else python -m pip install -q \"tensorflow==\"2.4.*; fi\npip install -e .[tests,t5]\n",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "provides": [
+              "ci-step:3"
+            ]
+          },
+          "command_name": "builder-03-explore-step-08-ci-test-prereq-01",
+          "returncode": 1,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 547.178,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+              "kind": "command_output",
+              "name": "builder-03-explore-step-08-ci-test-prereq-01",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-649aed51e8394f95b2364217c898a0ca.txt",
+              "sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5",
+              "bytes": 162188,
+              "original_bytes": 162188,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        }
+      ],
+      "preparation_checkpoint": {
+        "image": "repo-env-agent:checkpoint-243d869caabe",
+        "completed_steps": 7,
+        "candidate_plan_sha256": "9fac056b78913ff0eefd923d5aa292f5caf3c9b1b3916a9b9a9734f764c058df",
+        "scope": "successful_preparation_prefix"
+      }
+    },
+    "critic": {
+      "category": "unknown_provisioning_failure",
+      "retryable": true,
+      "diagnosis": "failure is not covered by deterministic rules",
+      "suggested_action": "use the execution log and repository evidence to propose a minimal repair",
+      "evidence": "",
+      "source": "deterministic_critic"
+    },
+    "transport_history": [],
+    "transport_evidence": {
+      "failed_packages": [],
+      "interruptions": [],
+      "incomplete_reads": [],
+      "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+      "detail": "error: metadata-generation-failed",
+      "proxy_failure": false,
+      "apt_state_incomplete": false
+    },
+    "last_activity": {
+      "network_rx_bytes": 719271304,
+      "write_bytes": 2409226240,
+      "cpu_ticks": 4851,
+      "active_files": [],
+      "network_bytes_per_second": 74866,
+      "activity_observed": true,
+      "summary": "网络接收 0.07 MB/s"
+    },
+    "timeout_reason": null,
+    "transport_repair_requested": null,
+    "transport_retries_exhausted": false,
+    "exploration_runs": 1,
+    "repair_routing": {
+      "allowed": true,
+      "owner": "builder",
+      "reason": "diagnose_environment_with_llm"
+    },
+    "diagnostic_sources": [
+      {
+        "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+        "label": "failed-installation-command:part:1/1",
+        "context": {
+          "stage": "provisioning",
+          "step": {
+            "id": "ci-test-prereq-01",
+            "command": "python -m pip install --upgrade pip\npython -m pip install -q -U setuptools numpy\npython -m pip install flake8 pytest\nif [[ 2.4.* == \"tf-nightly\" ]]; then python -m pip install tf-nightly; else python -m pip install -q \"tensorflow==\"2.4.*; fi\npip install -e .[tests,t5]\n",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "provides": [
+              "ci-step:3"
+            ]
+          },
+          "returncode": 1,
+          "timed_out": false,
+          "execution_environment": {
+            "base_image": "python:3.7-slim-bookworm@sha256:b53f496ca43e5af6994f8e316cf03af31050bf7944e0e4a308ad86c001cf028b",
+            "platform": "linux/amd64",
+            "os_release": {
+              "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+              "VERSION_ID": "12",
+              "VERSION_CODENAME": "bookworm",
+              "ID": "debian"
+            },
+            "inventory_owner": {
+              "python": "/opt/venv/bin/python",
+              "source": "failure_output_environment",
+              "roles": [
+                "log_candidate"
+              ],
+              "ownership_status": "interpreter_verified",
+              "available": true,
+              "probe": {
+                "returncode": 0,
+                "timed_out": false,
+                "cancelled": false,
+                "timeout_reason": null,
+                "output_truncated": false,
+                "log_truncated": false,
+                "duration_seconds": 0.206,
+                "evidence_artifact": {
+                  "artifact_id": "evidence-fe76f427582544fbab49f6f18f4fb478",
+                  "kind": "package_inventory_probe",
+                  "name": "builder-03-explore-failed-package-inventory-1",
+                  "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-fe76f427582544fbab49f6f18f4fb478.txt",
+                  "sha256": "192e9634cfced13cad9df3cfb34e238e60facf982a1fad8dc5e10b91077c3109",
+                  "bytes": 21289,
+                  "original_bytes": 21289,
+                  "truncated": false
+                },
+                "packages_complete": true,
+                "metadata_errors": []
+              }
+            },
+            "interpreters": [
+              {
+                "python": "/opt/venv/bin/python",
+                "source": "failure_output_environment",
+                "roles": [
+                  "log_candidate"
+                ],
+                "ownership_status": "interpreter_verified",
+                "available": true,
+                "probe": {
+                  "returncode": 0,
+                  "timed_out": false,
+                  "cancelled": false,
+                  "timeout_reason": null,
+                  "output_truncated": false,
+                  "log_truncated": false,
+                  "duration_seconds": 0.206,
+                  "evidence_artifact": {
+                    "artifact_id": "evidence-fe76f427582544fbab49f6f18f4fb478",
+                    "kind": "package_inventory_probe",
+                    "name": "builder-03-explore-failed-package-inventory-1",
+                    "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-trax-run-2/logs/evidence/evidence-fe76f427582544fbab49f6f18f4fb478.txt",
+                    "sha256": "192e9634cfced13cad9df3cfb34e238e60facf982a1fad8dc5e10b91077c3109",
+                    "bytes": 21289,
+                    "original_bytes": 21289,
+                    "truncated": false
+                  },
+                  "packages_complete": true,
+                  "metadata_errors": []
+                },
+                "python_metadata": {
+                  "version": "3.7.17",
+                  "executable": "/opt/venv/bin/python",
+                  "prefix": "/opt/venv",
+                  "base_prefix": "/usr/local",
+                  "paths": {
+                    "purelib": "/opt/venv/lib/python3.7/site-packages",
+                    "platlib": "/opt/venv/lib/python3.7/site-packages",
+                    "scripts": "/opt/venv/bin"
+                  }
+                }
+              }
+            ]
+          },
+          "command_log_part": 1,
+          "command_log_parts": 1
+        },
+        "candidate_plan_sha256": "9fac056b78913ff0eefd923d5aa292f5caf3c9b1b3916a9b9a9734f764c058df",
+        "source_complete": true
+      }
+    ],
+    "installation_research": {
+      "candidate_plan_sha256": "9fac056b78913ff0eefd923d5aa292f5caf3c9b1b3916a9b9a9734f764c058df",
+      "step": {
+        "id": "ci-test-prereq-01",
+        "command": "python -m pip install --upgrade pip\npython -m pip install -q -U setuptools numpy\npython -m pip install flake8 pytest\nif [[ 2.4.* == \"tf-nightly\" ]]; then python -m pip install tf-nightly; else python -m pip install -q \"tensorflow==\"2.4.*; fi\npip install -e .[tests,t5]\n",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88",
+      "requirements": [
+        {
+          "package": "orbax",
+          "requirement": "orbax==0.1.8",
+          "quote": "Downloading orbax-0.1.8.tar.gz",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "orbax",
+          "requirement": "orbax==0.1.9",
+          "quote": "Downloading orbax-0.1.9.tar.gz",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "ml-collections",
+          "requirement": "ml-collections==0.1.1",
+          "quote": "Downloading ml_collections-0.1.1.tar.gz",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "safetensors",
+          "requirement": "safetensors==0.5.3",
+          "quote": "Using cached safetensors-0.5.3.tar.gz",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "promise",
+          "requirement": "promise==2.3",
+          "quote": "Using cached promise-2.3.tar.gz",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "rouge-score",
+          "requirement": "rouge-score==0.1.2",
+          "quote": "Using cached rouge_score-0.1.2.tar.gz",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "wrapt",
+          "requirement": "wrapt==1.11.2",
+          "quote": "Using cached wrapt-1.11.2.tar.gz",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "jax",
+          "requirement": "jax==0.3.25",
+          "quote": "Using cached jax-0.3.25.tar.gz",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "gym",
+          "requirement": "gym==0.26.2",
+          "quote": "Using cached gym-0.26.2.tar.gz",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "zipp",
+          "requirement": "zipp==3.15.0",
+          "quote": "Using cached zipp-3.15.0-py3-none-any.whl",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "typing-extensions",
+          "requirement": "typing-extensions==4.7.1",
+          "quote": "Using cached typing_extensions-4.7.1-py3-none-any.whl",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "packaging",
+          "requirement": "packaging==24.0",
+          "quote": "Using cached packaging-24.0-py3-none-any.whl",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "iniconfig",
+          "requirement": "iniconfig==2.0.0",
+          "quote": "Using cached iniconfig-2.0.0-py3-none-any.whl",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "tomli",
+          "requirement": "tomli==2.0.1",
+          "quote": "Using cached tomli-2.0.1-py3-none-any.whl",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "pyflakes",
+          "requirement": "pyflakes==2.5.0",
+          "quote": "Using cached pyflakes-2.5.0-py2.py3-none-any.whl",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        },
+        {
+          "package": "pycodestyle",
+          "requirement": "pycodestyle==2.9.1",
+          "quote": "Using cached pycodestyle-2.9.1-py2.py3-none-any.whl",
+          "role": "resolver_candidate_not_installed",
+          "source_id": "evidence-649aed51e8394f95b2364217c898a0ca",
+          "source_sha256": "90f9c7cb23b0cfb8f2a3ba46fb0d3623ac7eb2bcd0386f5851569f3b8b2e7eb5"
+        }
+      ],
+      "interpreter_ownership": "unverified",
+      "queries": [
+        {
+          "kind": "dependency_releases",
+          "name": "orbax",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "ml-collections",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "safetensors",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "promise",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "rouge-score",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "wrapt",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "jax",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "gym",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "zipp",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "typing-extensions",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "packaging",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "iniconfig",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "tomli",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "pyflakes",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        },
+        {
+          "kind": "dependency_releases",
+          "name": "pycodestyle",
+          "environment": "installation:596b41938a14e182254f8d287bc464cf1e2e1673379669899f49d1431f699e88"
+        }
+      ],
+      "scope": "failed_installer_requirement_not_installed_distribution",
+      "instruction": "This environment is an installation-step research scope, not a Python path. The failed step declared or the resolver reported these requirements; a compound step does not prove every subcommand ran. Research publisher metadata and artifact sources; do not infer installed versions, build-isolation ownership or compatibility. Markers are retained resolver evidence, not unconditional installation permission. Copy the supplied queries; the runtime Python path is not this research scope.",
+      "receipt_sha256": "02e29f2fe3cf95476dc4b705f797846efedce63a8a1b6aa7074607a610b32ccd"
+    },
+    "candidate_plan_sha256": "9fac056b78913ff0eefd923d5aa292f5caf3c9b1b3916a9b9a9734f764c058df"
+  },
+  "execution_index": 3
+}
