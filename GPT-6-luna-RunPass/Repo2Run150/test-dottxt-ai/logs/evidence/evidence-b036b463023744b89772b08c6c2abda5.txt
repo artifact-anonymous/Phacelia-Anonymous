@@ -1,0 +1,502 @@
+{
+  "plan": {
+    "python_version": "3.10",
+    "manager": "conda",
+    "rationale": "The provisioning failure is a transport interruption while fetching gcc-12 from Debian, which left dpkg partially configured. Repair by adding a dedicated prerequisite step that retries the same Debian package transaction against the same package set, then let the existing rust/toolchain step continue unchanged.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.0.5",
+      "pytest": "8.3.5"
+    },
+    "env": {
+      "CARGO_HOME": "/opt/cargo",
+      "PATH": "/opt/cargo/bin:/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "PIP_CACHE_DIR": "/opt/env-agent-cache/pip",
+      "PIP_DEFAULT_TIMEOUT": "120",
+      "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+      "PIP_FIND_LINKS": "/opt/env-agent-wheels",
+      "PIP_NO_CACHE_DIR": "",
+      "PIP_NO_INPUT": "1",
+      "PIP_RESUME_RETRIES": "10",
+      "PIP_RETRIES": "5",
+      "RUSTUP_HOME": "/opt/rustup",
+      "SHELL": "/bin/bash",
+      "UV_CACHE_DIR": "/opt/env-agent-cache/uv",
+      "UV_NO_CACHE": "false",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends git) || (sleep 2 && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "bootstrap-micromamba",
+        "command": "/usr/local/bin/python -c 'import io,os,platform,tarfile,urllib.request; arch={'\"'\"'x86_64'\"'\"':'\"'\"'linux-64'\"'\"','\"'\"'aarch64'\"'\"':'\"'\"'linux-aarch64'\"'\"'}.get(platform.machine()); assert arch, '\"'\"'Micromamba adapter supports Linux amd64/arm64 only'\"'\"'; url='\"'\"'https://micro.mamba.pm/api/micromamba/'\"'\"'+arch+'\"'\"'/2.0.5'\"'\"'; response=urllib.request.urlopen(url,timeout=120); raw=response.read(32000001); assert len(raw)<=32000000, '\"'\"'Micromamba archive exceeds limit'\"'\"'; expected=response.headers.get('\"'\"'Content-Length'\"'\"'); response.close(); assert expected is None or len(raw)==int(expected), '\"'\"'incomplete-download: Micromamba Content-Length mismatch'\"'\"'; archive=tarfile.open(fileobj=io.BytesIO(raw),mode='\"'\"'r:bz2'\"'\"'); member=archive.getmember('\"'\"'bin/micromamba'\"'\"'); assert member.isfile() and member.size<32000000, '\"'\"'Invalid binary'\"'\"'; os.makedirs('\"'\"'/opt/tools/micromamba'\"'\"',exist_ok=True); open('\"'\"'/opt/tools/micromamba/micromamba'\"'\"','\"'\"'wb'\"'\"').write(archive.extractfile(member).read()); os.chmod('\"'\"'/opt/tools/micromamba/micromamba'\"'\"',0o755)'",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "install-build-essential-prereq",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update && ((apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends build-essential ca-certificates curl pkg-config) || (sleep 5 && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && dpkg --configure -a && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends build-essential ca-certificates curl pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-rust-toolchain",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential ca-certificates curl pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends build-essential ca-certificates curl pkg-config) || (sleep 2 && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends build-essential ca-certificates curl pkg-config)) && curl --fail --show-error --location --retry 3 https://sh.rustup.rs --output /opt/rustup-init.sh && sh /opt/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.94.1 && /opt/cargo/bin/rustc --version && /opt/cargo/bin/cargo --version",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "create-conda-env",
+        "command": "/opt/tools/micromamba/micromamba create --yes --prefix /opt/venv python=3.10 pip",
+        "cwd": ".",
+        "env": {
+          "MAMBA_ROOT_PREFIX": "/opt/mamba",
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "prepare-cpu-framework",
+        "command": "# REA_CPU_PROFILE_V1\n/opt/tools/pip/bin/python - <<'REA_CPU'\ndef runtime_cpu_profile(config):\n    # This function is embedded verbatim in the installation recipe.\n    import hashlib\n    import importlib.metadata\n    import json\n    import os\n    from pathlib import Path\n    import shutil\n    import subprocess\n    import sys\n    try:\n        from packaging.requirements import Requirement\n        from packaging.markers import default_environment\n    except ImportError:\n        from pip._vendor.packaging.requirements import Requirement\n        from pip._vendor.packaging.markers import default_environment\n    profile_id = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:16]\n    profile = Path('/opt/env-agent-profiles') / profile_id\n    profile.mkdir(parents=True, exist_ok=True)\n    frozen = Path('/opt/env-agent-inputs/profiles') / profile_id\n    if (frozen / 'profile.json').is_file():\n        saved = json.loads((frozen / 'profile.json').read_text())\n        if saved['config'] != config:\n            raise RuntimeError('Frozen dependency profile does not match installation recipe')\n        shutil.copytree(frozen, profile, dirs_exist_ok=True)\n    receipt_file = profile / 'profile.json'\n    pip = ['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python']\n    def run(argv, **kwargs):\n        print('[dependency-profile]', ' '.join(str(x) for x in argv), flush=True)\n        if argv[:len(pip)] == pip and not kwargs:\n            # A truncated PEP 691 index response can be cached by pip. Retry\n            # that specific failure once without the cache; other transport\n            # retries remain governed by the controller's shared budget.\n            for attempt in range(2):\n                command = [str(x) for x in argv]\n                if attempt:\n                    command.append('--no-cache-dir')\n                env = None\n                if 'download' in argv:\n                    # A project-wide extra index must not compete with the CPU\n                    # index for these framework artifacts. Keep its settings on\n                    # ordinary dependency installation, as well as proxy/retry\n                    # settings here, but disable alternative artifact sources.\n                    env = {**os.environ, 'PIP_CONFIG_FILE': os.devnull, 'PIP_EXTRA_INDEX_URL': '',\n                           'PIP_FIND_LINKS': '', 'PIP_NO_INDEX': ''}\n                child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)\n                tail = ''\n                for line in child.stdout:\n                    print(line, end='', flush=True)\n                    tail = (tail + line)[-20000:]\n                child.stdout.close()\n                code = child.wait()\n                if not code:\n                    return subprocess.CompletedProcess(command, code)\n                if attempt or not ('pip/_internal/index/' in tail and 'JSONDecodeError:' in tail):\n                    raise subprocess.CalledProcessError(code, command)\n                print('[dependency-profile] Truncated package index; retry once without cached response', flush=True)\n        return subprocess.run([str(x) for x in argv], check=True, **kwargs)\n    if config['mode'] == 'pip':\n        specs = config['requirements']\n        if receipt_file.is_file():\n            specs = json.loads(receipt_file.read_text())['selected_requirements']\n        environment = default_environment()\n        environment.update(json.loads(subprocess.check_output(['/opt/venv/bin/python', '-c',\n            'import json,sys; print(json.dumps({\"python_version\":\"%s.%s\"%sys.version_info[:2],\"python_full_version\":\"%s.%s.%s\"%sys.version_info[:3]}))'], text=True)))\n        specs = [str(r) for s in specs for r in [Requirement(s)] if not r.marker or r.marker.evaluate(environment)]\n        if not specs:\n            return\n        # Download just framework wheels from the CPU index. Their ordinary\n        # dependencies still use the repository's regular package indexes.\n        wheelhouse = profile / 'wheels'\n        wheelhouse.mkdir(exist_ok=True)\n        if not receipt_file.is_file() or not list(wheelhouse.glob('*.whl')):\n            run(pip + ['download', '--no-deps', '--only-binary=:all:', '--index-url', config['index'], '--dest', str(wheelhouse), *specs])\n            # torchvision/torchaudio themselves depend on torch. Resolve the\n            # complete framework family from wheel metadata before the regular\n            # installer can select a CUDA torch from the ordinary index.\n            import email\n            import zipfile\n            family = {'torch', 'torchvision', 'torchaudio'}\n            for _ in range(len(family)):\n                needed = set(specs)\n                for wheel in wheelhouse.glob('*.whl'):\n                    with zipfile.ZipFile(wheel) as archive:\n                        metadata = next(n for n in archive.namelist() if n.endswith('.dist-info/METADATA'))\n                        message = email.message_from_bytes(archive.read(metadata))\n                    for value in message.get_all('Requires-Dist', []):\n                        req = Requirement(value)\n                        if req.name.lower() in family and (not req.marker or req.marker.evaluate(environment)):\n                            if req.url:\n                                raise RuntimeError('CPU framework dependency requires an explicit artifact URL')\n                            needed.add(str(req))\n                if needed == set(specs):\n                    break\n                specs = sorted(needed)\n                # Remove obsolete selections before resolving intersecting\n                # original and transitive version constraints together.\n                for wheel in wheelhouse.glob('*.whl'):\n                    wheel.unlink()\n                run(pip + ['download', '--no-deps', '--only-binary=:all:', '--index-url', config['index'], '--dest', str(wheelhouse), *specs])\n        wheels = sorted(wheelhouse.glob('*.whl'))\n        run(pip + ['install', *wheels])\n        query = 'import json,importlib.metadata as m; print(json.dumps({n:m.version(n) for n in ' + repr([Requirement(r).name for r in specs]) + '}))'\n        versions = json.loads(subprocess.check_output(['/opt/venv/bin/python', '-c', query], text=True))\n        specs = [name + '==' + version for name, version in sorted(versions.items())]\n        constraints = profile / 'constraints.txt'\n        constraints.write_text('\\n'.join(specs) + '\\n')\n        import shlex\n        with open('/opt/env-agent-runtime.env', 'a') as stream:\n            prior = os.environ.get('PIP_CONSTRAINT', '').split()\n            value = ' '.join(dict.fromkeys([*prior, str(constraints)]))\n            stream.write('export PIP_CONSTRAINT=' + shlex.quote(value) + '\\n')\n        receipt_file.write_text(json.dumps({'config': config, 'selected_requirements': specs,\n                                            'mode': 'cpu_artifacts', 'original_source_unchanged': True}, indent=2))\n        return\n\n    original = Path.cwd()\n    manager = '/opt/tools/poetry/bin/poetry'\n    args = config['args']\n    pyproject = original / 'pyproject.toml'\n    lock = original / 'poetry.lock'\n    source_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (pyproject, lock) if p.is_file()}\n    if receipt_file.is_file():\n        saved = json.loads(receipt_file.read_text())\n        if saved.get('source_hashes') != source_hashes:\n            raise RuntimeError('CPU dependency profile belongs to different repository inputs')\n    else:\n        # Use Poetry's actual installation selection for this interpreter and\n        # group/extra set. Export's independent dependency walker can reject\n        # otherwise installable historical locks with overlapping markers.\n        preview = run([manager, '--no-ansi', 'install', '--dry-run', '-vv', '--no-root',\n                       *[a for a in args if a != '--no-root']], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)\n        (profile / 'repository-selection.txt').write_text(preview.stdout)\n        import re\n        operations = []\n        for line in preview.stdout.splitlines():\n            operation = re.search(r\"(?:Installing|Updating) ([A-Za-z0-9_.-]+) \\(([^)]+)\\)\", line)\n            if operation is None or re.search(r'(?i)Skipped.*Not required', line):\n                continue\n            operations.append(operation.groups())\n        selected = {}\n        for name, version in operations:\n            if name not in {'torch', 'torchvision', 'torchaudio'}:\n                continue\n            version = version.split(' -> ')[-1]\n            if name in selected and selected[name] != version:\n                raise RuntimeError('Ambiguous active lock versions for ' + name)\n            selected[name] = version\n        if not selected:\n            receipt_file.write_text(json.dumps({'config': config, 'source_hashes': source_hashes,\n                'mode': 'repository', 'reason': 'No active framework dependencies in selected groups'}))\n        else:\n            # Poetry already resolved its immutable lock for the actual target.\n            # Preserve that selection as exact pip requirements. Only NVIDIA's\n            # transitive CUDA distributions are omitted from the root list:\n            # pip still resolves every selected package's real metadata, so any\n            # remaining dependency on NVIDIA is installed rather than ignored.\n            # Explicit accelerator dependencies opt out at controller selection.\n            requirements, omitted = [], []\n            for name, version in operations:\n                version = version.split(' -> ')[-1]\n                if not re.fullmatch(r'[0-9][A-Za-z0-9.!+_-]*', version):\n                    raise RuntimeError('CPU projection cannot preserve this non-index artifact: ' + name + ' ' + version)\n                if name in selected:\n                    continue\n                if name.lower().startswith('nvidia-') or name.lower() in {'triton', 'pytorch-triton'}:\n                    omitted.append(name + '==' + version)\n                else:\n                    requirements.append(name + '==' + version)\n            requirements = sorted(set(requirements))\n            (profile / 'requirements.txt').write_text('\\n'.join(requirements) + '\\n')\n            wheelhouse = profile / 'wheels'\n            wheelhouse.mkdir(exist_ok=True)\n            specs = [name + '==' + version for name, version in sorted(selected.items())]\n            run(pip + ['download', '--no-deps', '--only-binary=:all:', '--index-url', config['index'],\n                       '--dest', str(wheelhouse), *specs])\n            receipt_file.write_text(json.dumps({'config': config, 'source_hashes': source_hashes,\n                'mode': 'locked_cpu_projection', 'selected_framework_versions': selected,\n                'repository_versions_preserved': requirements, 'omitted_cuda_roots': omitted,\n                'resolver_checks_remaining_dependencies': True, 'original_source_unchanged': True}, indent=2))\n    saved = json.loads(receipt_file.read_text())\n    if saved['mode'] == 'repository':\n        run([manager, 'install', *args])\n        return\n    if saved['mode'] != 'locked_cpu_projection':\n        raise RuntimeError('Unsupported frozen CPU dependency profile')\n    wheels = sorted((profile / 'wheels').glob('*.whl'))\n    if len(wheels) != len(saved['selected_framework_versions']):\n        raise RuntimeError('Incomplete frozen CPU framework wheels')\n    run(pip + ['install', '--requirement', str(profile / 'requirements.txt'), *wheels])\n    if '--no-root' not in args:\n        run(pip + ['install', '--no-deps', '-e', str(original)])\n    if {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (pyproject, lock) if p.is_file()} != source_hashes:\n        raise RuntimeError('Repository dependency inputs changed during CPU preparation')\n\nruntime_cpu_profile({'mode': 'pip', 'packages': ['torch'], 'requirements': ['torch'], 'index': 'https://download.pytorch.org/whl/cpu'})\nREA_CPU",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "environment:/opt/tools/pip",
+          "environment:/opt/venv"
+        ],
+        "provides": [
+          "cpu-framework"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "cpu-framework"
+        ]
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools-rust && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=45' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools_scm[toml]>=6.2' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.8']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.metadata import version, PackageNotFoundError\ntry:\n    version('pytest')\nexcept PackageNotFoundError:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "pytest",
+      "per_test_timeout": 120,
+      "env": {}
+    },
+    "warnings": [
+      "Conda support is Linux glibc amd64/arm64 environment.yml only; channels/builds are not fully locked, activation scripts and conda-lock need custom steps",
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry README.md: pytest",
+      "The project builds a Rust extension during editable installation, so Rust toolchain and native build prerequisites are required before pip install -e '.[test]'."
+    ]
+  },
+  "feedback": {
+    "stage": "provisioning",
+    "mode": "checkpointed_exploration",
+    "failed_step": "ci-test-prereq-01",
+    "failed_step_index": 8,
+    "completed_steps": 8,
+    "reused_steps": 4,
+    "returncode": 1,
+    "command_returncode": 1,
+    "integrity": null,
+    "timed_out": false,
+    "log_tail": "1: Looking in links: /opt/env-agent-wheels\n2: Obtaining file:///workspace\n3:   Installing build dependencies: started\n327:   error: subprocess-exited-with-error\n773:            Running `/opt/rustup/toolc [line truncated]\n774:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name build_script_build --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/quote-1.0.47/build.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type bin --emit=dep-info,link -C embed-bitcode=no --cfg 'feature=\"default\"' --cfg 'feature=\"proc-macro\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"default\", \"proc-macro\"))' -C metadata=b690bb54f594d14b -C extra-filename=-9302f52a5d1592f5 --out-dir /workspace/target/debug/build/quote-9302f52a5d1592f5 -L dependency=/workspace/target/debug/deps --cap-lints allow`\n775:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name unicode_ident --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/unicode-ident-1.0.26/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=4de0dc74c7577415 -C extra-filename=-faf731ffa5d71bac --out-dir /workspace/target/debug/deps -L dependency=/workspace/target/debug/deps --cap-lints allow`\n776:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name once_cell --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --cfg 'feature=\"alloc\"' --cfg 'feature=\"default\"' --cfg 'feature=\"race\"' --cfg 'feature=\"std\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"alloc\", \"atomic-polyfill\", \"critical-section\", \"default\", \"parking_lot\", \"portable-atomic\", \"race\", \"std\", \"unstable\"))' -C metadata=e6bd64e0d129ac3d -C e [line truncated]\n777:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name cfg_if --edition=2018 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cfg-if-1.0.5/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"core\", \"rustc-dep-of-std\"))' -C metadata=714706e653010ec6 -C extra-filename=-d1d38aa9bf5da6ad --out-dir /workspace/target/debug/deps -L dependency=/workspace/target/debug/deps --cap-lints allow`\n779:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name stable_deref_trait --edition=2015 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/stable_deref_trait-1.2.1/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"alloc\", \"default\", \"std\"))' -C metadata=13b837a5b5957173 -C extra-filename=-6bf588ccb2604e3d --out-dir /workspace/target/debug/deps -L dependency=/workspace/target/debug/deps --cap-lints allow`\n781:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name build_script_build --edition=2018 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/target-lexicon-0.12.16/build.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type bin --emit=dep-info,link -C embed-bitcode=no --cfg 'feature=\"default\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"arch_zkasm\", \"default\", \"serde\", \"serde_support\", \"std\"))' -C metadata=12a6e2651a27b75f -C extra-filename=-92a6b90bbbab24bd --out-dir /workspace/target/debug/build/target-lexicon-92a6b90bbbab24bd -L dependency=/workspace/target/debug/ [line truncated]\n783:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name pkg_config --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pkg-config-0.3.34/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=cbacbce7ee8f350e -C extra-filename=-cd3145d83f5ae973 --out-dir /workspace/target/debug/deps -L dependency=/workspace/target/debug/deps --cap-lints allow`\n785:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name cc --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cc-1.5.1/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no --allow=unexpected_cfgs '--warn=clippy::ptr_cast_constness' '--warn=clippy::ptr_as_ptr' --warn=missing_docs '--warn=clippy::manual_let_else' '--warn=clippy::doc_markdown' '--warn=clippy::disallowed_methods' '--warn=clippy::borrow_as_ptr' --check-cfg 'cfg(disable_clang_cl_tests)' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values( [line truncated]\n787:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name writeable --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/writeable-0.6.4/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 '--warn=clippy::wildcard_dependencies' '--warn=clippy::useless_transmute' --warn=unused_qualifications --warn=unused_macro_rules --warn=unused_lifetimes '--warn=clippy::unnecessary_wraps' --warn=unexpected_cfgs '--deny=clippy::trivially_copy_pass_by_ref' --deny=trivial_numeric_casts '--warn=clippy::transmutes_expr [line truncated]\n789:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name litemap --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/litemap-0.8.3/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 '--warn=clippy::wildcard_dependencies' '--warn=clippy::useless_transmute' --warn=unused_qualifications --warn=unused_macro_rules --warn=unused_lifetimes '--warn=clippy::unnecessary_wraps' --warn=unexpected_cfgs '--deny=clippy::trivially_copy_pass_by_ref' --deny=trivial_numeric_casts '--warn=clippy::transmutes_expressi [line truncated]\n794:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name build_script_build --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.229/build.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type bin --emit=dep-info,link -C embed-bitcode=no --cfg 'feature=\"result\"' --cfg 'feature=\"std\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"alloc\", \"default\", \"rc\", \"result\", \"std\", \"unstable\"))' -C metadata=8a1f15e62497a6fd -C extra-filename=-67d162b363a01014 --out-dir /workspace/target/debug/build/serde_core-67d162b363a01014 -L dependency=/workspace/tar [line truncated]\n795:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name libc --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libc-0.2.189/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --allow=unused_qualifications '--warn=clippy::unnecessary_semicolon' '--allow=clippy::unnecessary_cast' '--warn=clippy::ptr_as_ptr' '--allow=clippy::non_minimal_cfg' '--allow=clippy::missing_safety_doc' '--warn=clippy::map_unwrap_or' '--warn=clippy::manual_assert' '--allow=clippy::identity_op' '--warn=clippy::explicit_ite [line truncated]\n797:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name target_lexicon --edition=2018 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/target-lexicon-0.12.16/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no --cfg 'feature=\"default\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"arch_zkasm\", \"default\", \"serde\", \"serde_support\", \"std\"))' -C metadata=9284e29337c2fb94 -C extra-filename=-289316e768f6348a --out-dir /workspace/target/debug/deps -L dependency=/workspace/target/debug/deps --cap-lints allow --c [line truncated]\n799:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name vcpkg --edition=2015 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/vcpkg-0.2.15/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=616e1d1f94df89d7 -C extra-filename=-f48073ca47d53812 --out-dir /workspace/target/debug/deps -L dependency=/workspace/target/debug/deps --cap-lints allow`\n801:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name memchr --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/memchr-2.8.3/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --cfg 'feature=\"alloc\"' --cfg 'feature=\"std\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"alloc\", \"core\", \"default\", \"libc\", \"logging\", \"rustc-dep-of-std\", \"std\", \"use_std\"))' -C metadata=3fb24c8683a1dfb0 -C extra-filename=-39e829d3658f9d7b --out-dir /workspace/target/debug/deps -L dependency=/works [line truncated]\n803:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name build_script_build --edition=2024 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/icu_normalizer_data-2.3.0/build.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type bin --emit=dep-info,link -C embed-bitcode=no --warn=unexpected_cfgs --check-cfg 'cfg(icu4x_custom_data)' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=e903480062e9936b -C extra-filename=-91860a7cf1d69722 --out-dir /workspace/target/debug/build/icu_normalizer_data-91860a7cf1d69722 -L dependency=/workspace/target/debug/deps --cap-lints allow`\n804:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name proc_macro2 --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/proc-macro2-1.0.107/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no --cfg 'feature=\"default\"' --cfg 'feature=\"proc-macro\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"default\", \"nightly\", \"proc-macro\", \"span-locations\"))' -C metadata=d2e7e0a739d89198 -C extra-filename=-7b32974688df0b02 --out-dir /workspace/target/debug/deps -L dependency=/workspace/target/debug/deps -- [line truncated]\n807:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name build_script_build --edition=2024 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/icu_properties_data-2.3.0/build.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type bin --emit=dep-info,link -C embed-bitcode=no --warn=unexpected_cfgs --check-cfg 'cfg(icu4x_custom_data)' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=d93361f82901df1f -C extra-filename=-deeaafff8fabaa3c --out-dir /workspace/target/debug/build/icu_properties_data-deeaafff8fabaa3c -L dependency=/workspace/target/debug/deps --cap-lints allow`\n809:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name getrandom --edition=2018 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/getrandom-0.2.17/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --cfg 'feature=\"std\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"compiler_builtins\", \"core\", \"custom\", \"js\", \"js-sys\", \"linux_disable_fallback\", \"rdrand\", \"rustc-dep-of-std\", \"std\", \"test-in-browser\", \"wasm-bindgen\"))' -C metadata=a49d3fd503278f51 -C extra-filename=-879a2cfffecf7160 --out-di [line truncated]\n811:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name utf8_iter --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/utf8_iter-1.0.4/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=b162ac7a37a9cf64 -C extra-filename=-2c7f74e47dacbd18 --out-dir /workspace/target/debug/deps -L dependency=/workspace/target/debug/deps --cap-lints allow`\n813:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name build_script_build --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pyo3-build-config-0.22.6/build.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type bin --emit=dep-info,link -C embed-bitcode=no --cfg 'feature=\"default\"' --cfg 'feature=\"extension-module\"' --cfg 'feature=\"resolve-config\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"abi3\", \"abi3-py310\", \"abi3-py311\", \"abi3-py312\", \"abi3-py37\", \"abi3-py38\", \"abi3-py39\", \"default\", \"extension-module\", \"python3-dll-a\", \"resolve-config\"))' -C metad [line truncated]\n815:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name build_script_build --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ring-0.17.14/build.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type bin --emit=dep-info,link -C embed-bitcode=no --cfg 'feature=\"alloc\"' --cfg 'feature=\"default\"' --cfg 'feature=\"dev_urandom_fallback\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"alloc\", \"default\", \"dev_urandom_fallback\", \"less-safe-getrandom-custom-or-rdrand\", \"less-safe-getrandom-espidf\", \"slow_tests\", \"std\", \"test_logging\", \"unstable-testing-arm-no-hw\", \" [line truncated]\n818:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name serde_core --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.229/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --cfg 'feature=\"result\"' --cfg 'feature=\"std\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"alloc\", \"default\", \"rc\", \"result\", \"std\", \"unstable\"))' -C metadata=3217e0b3989c7674 -C extra-filename=-68b3191c01520f1b --out-dir /workspace/target/debug/deps -L dependency=/workspace/target/debug/d [line truncated]\n819:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name quote --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/quote-1.0.47/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no --cfg 'feature=\"default\"' --cfg 'feature=\"proc-macro\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"default\", \"proc-macro\"))' -C metadata=e15e587cfad25868 -C extra-filename=-009bf60aea258af5 --out-dir /workspace/target/debug/deps -L dependency=/workspace/target/debug/deps --extern proc_macro2=/workspace/target/debug [line truncated]\n821:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name build_script_main --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/openssl-sys-0.9.117/build/main.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type bin --emit=dep-info,link -C embed-bitcode=no --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"aws-lc\", \"aws-lc-fips\", \"bindgen\", \"bssl-sys\", \"openssl-src\", \"unstable_boringssl\", \"vendored\"))' -C metadata=7776a4863cb92536 -C extra-filename=-660e5093b6f6d6cb --out-dir /workspace/target/debug/build/openssl-sys-660e5093b6f6d6cb -L dependency=/workspace/ta [line truncated]\n823:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name zeroize --edition=2024 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.0/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 '--warn=clippy::unwrap_used' '--warn=clippy::unwrap_in_result' --warn=unused_qualifications --warn=unused_lifetimes '--warn=clippy::unnecessary_safety_comment' '--warn=clippy::undocumented_unsafe_blocks' '--warn=clippy::trivially_copy_pass_by_ref' --warn=trivial_numeric_casts --warn=trivial_casts '--warn=clippy::std_i [line truncated]\n825:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name smallvec --edition=2018 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/smallvec-1.16.2/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --cfg 'feature=\"const_generics\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"arbitrary\", \"bincode\", \"const_generics\", \"const_new\", \"drain_filter\", \"drain_keep_rest\", \"impl_bincode\", \"malloc_size_of\", \"may_dangle\", \"serde\", \"specialization\", \"union\", \"unty\", \"write\"))' -C metadata=f18715a2bb765e [line truncated]\n827:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name build_script_build --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-utils-0.8.23/build.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type bin --emit=dep-info,link -C embed-bitcode=no --warn=unexpected_cfgs '--allow=clippy::lint_groups_priority' '--allow=clippy::declare_interior_mutable_const' --check-cfg 'cfg(crossbeam_loom)' --check-cfg 'cfg(crossbeam_sanitize)' --cfg 'feature=\"default\"' --cfg 'feature=\"std\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"default\", \"loom\", \"nightly\",  [line truncated]\n829:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name syn --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/syn-3.0.6/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no --cfg 'feature=\"clone-impls\"' --cfg 'feature=\"default\"' --cfg 'feature=\"derive\"' --cfg 'feature=\"extra-traits\"' --cfg 'feature=\"fold\"' --cfg 'feature=\"parsing\"' --cfg 'feature=\"printing\"' --cfg 'feature=\"proc-macro\"' --cfg 'feature=\"visit\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"clone-impls\", \"default\", \"derive\", \" [line truncated]\n831:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name syn --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/syn-2.0.119/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no --cfg 'feature=\"clone-impls\"' --cfg 'feature=\"default\"' --cfg 'feature=\"derive\"' --cfg 'feature=\"extra-traits\"' --cfg 'feature=\"full\"' --cfg 'feature=\"parsing\"' --cfg 'feature=\"printing\"' --cfg 'feature=\"proc-macro\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"clone-impls\", \"default\", \"derive\", \"extra-traits\", \"fold\", [line truncated]\n835:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name rustls_pki_types --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rustls-pki-types-1.15.1/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --warn=unused_qualifications --warn=unused_import_braces --warn=unused_extern_crates --warn=unreachable_pub --warn=unnameable_types --warn=unexpected_cfgs --warn=trivial_numeric_casts --warn=elided_lifetimes_in_paths --check-cfg 'cfg(rustls_pki_types_docsrs)' --cfg 'feature=\"alloc\"' --cfg 'feature=\" [line truncated]\n836:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name pyo3_build_config --edition=2021 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pyo3-build-config-0.22.6/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no --cfg 'feature=\"default\"' --cfg 'feature=\"extension-module\"' --cfg 'feature=\"resolve-config\"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values(\"abi3\", \"abi3-py310\", \"abi3-py311\", \"abi3-py312\", \"abi3-py37\", \"abi3-py38\", \"abi3-py39\", \"default\", \"extension-module\", \"python3-dll-a\", \"resolve-config\")) [line truncated]\n838:            Running `/opt/rustup/toolchains/1.94.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name icu_normalizer_data --edition=2024 /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/icu_normalizer_data-2.3.0/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --warn=unexpected_cfgs --check-cfg 'cfg(icu4x_custom_data)' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=45c3a8a32f9ce42f -C extra-filename=-146f5526969fe8d3 --out-dir /workspace/target/debug/deps -L dependency=/workspace/target/debug/deps --cap-lints allow -- [line truncated]\n841:       error: failed to run custom build command for `openssl-sys v0.9.117`\n843:       Caused by:\n931:         Could not find openssl via pkg-config:\n949:         cargo:warning=Could not find directory of OpenSSL installation, and this `-sys` crate cannot proceed without this knowledge. If OpenSSL is installed and this crate had trouble finding it,  you can set the `OPENSSL_DIR` environment variable for the compilation process. See stderr section below for further information.\n954:         Could not find directory of OpenSSL installation, and this `-sys` crate cannot\n972:       error: `cargo rustc --lib --message-format=json-render-diagnostics --manifest-path Cargo.toml -v --features 'pyo3/extension-module python-bindings' --crate-type cdylib -- --crate-type=cdylib` failed with code 101\n975:   note: This error originates from a subprocess, and is likely not a problem with pip.\n976:   ERROR: Failed building editable for outlines_core\n977: Failed to build outlines_core\n978: ERROR: Failed to build installable wheels for some pyproject.toml based projects (outlines_core)",
+    "failure_detail": "Package openssl was not found in the pkg-config search path.\nThe system library `openssl` required by crate `openssl-sys` was not found.",
+    "build_context": {
+      "phase": "Building editable for outlines_core",
+      "package": "outlines_core",
+      "isolated": true,
+      "isolation_evidence": "temporary_build_environment_path",
+      "editable_hook": true,
+      "editable_output_failure": false,
+      "backend_modules": [
+        "setuptools"
+      ],
+      "root_cause": "",
+      "exceptions": [],
+      "source_files": []
+    },
+    "log_path": "/Users/bin/Desktop/auto-env-agent7-optimized-v20-fixed/runs/test-dottxt-ai/logs/run.log",
+    "output_truncated": false,
+    "log_truncated": false,
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-ed618e6894a24248acddae5e089275b6",
+        "kind": "command_output",
+        "name": "builder-02-explore-step-09-ci-test-prereq-01",
+        "path": "/Users/bin/Desktop/auto-env-agent7-optimized-v20-fixed/runs/test-dottxt-ai/logs/evidence/evidence-ed618e6894a24248acddae5e089275b6.txt",
+        "sha256": "bbdea6f3aa0020818cecc7b32995e41fe5edad4baf71de559881ad940845907d",
+        "bytes": 110525,
+        "original_bytes": 110525,
+        "truncated": false,
+        "source_output_truncated": false
+      }
+    ],
+    "failed_command": {
+      "id": "ci-test-prereq-01",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+      "cwd": ".",
+      "env": {},
+      "requires": [
+        "cpu-framework"
+      ]
+    },
+    "execution_environment": {
+      "base_image": "python:3.10-slim-bookworm@sha256:2559be987fd64d61badbdafd303ea58a9ccab36d6c3c08bce219e762177d2eca",
+      "platform": "linux/amd64",
+      "os_release": {
+        "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+        "VERSION_ID": "12",
+        "VERSION_CODENAME": "bookworm",
+        "ID": "debian"
+      },
+      "inventories": [
+        {
+          "python": "/opt/venv/bin/python",
+          "source": "failure_output_environment",
+          "available": true,
+          "inventory": {
+            "python": {
+              "version": "3.10.21",
+              "executable": "/opt/venv/bin/python",
+              "prefix": "/opt/venv"
+            },
+            "packages": [
+              {
+                "name": "fsspec",
+                "version": "2026.9.0"
+              },
+              {
+                "name": "networkx",
+                "version": "3.4.2"
+              },
+              {
+                "name": "MarkupSafe",
+                "version": "3.0.3"
+              },
+              {
+                "name": "wheel",
+                "version": "0.48.0"
+              },
+              {
+                "name": "mpmath",
+                "version": "1.3.0"
+              },
+              {
+                "name": "setuptools",
+                "version": "84.0.0"
+              },
+              {
+                "name": "pip",
+                "version": "26.2.1"
+              },
+              {
+                "name": "Jinja2",
+                "version": "3.1.6"
+              },
+              {
+                "name": "packaging",
+                "version": "26.3"
+              },
+              {
+                "name": "torch",
+                "version": "2.14.0+cpu"
+              },
+              {
+                "name": "sympy",
+                "version": "1.14.0"
+              },
+              {
+                "name": "typing_extensions",
+                "version": "4.16.0"
+              },
+              {
+                "name": "filelock",
+                "version": "4.0.4"
+              }
+            ]
+          }
+        },
+        {
+          "python": "/opt/tools/pip/bin/python",
+          "source": "failed_step_environment",
+          "available": true,
+          "inventory": {
+            "python": {
+              "version": "3.10.21",
+              "executable": "/opt/tools/pip/bin/python",
+              "prefix": "/opt/tools/pip"
+            },
+            "packages": [
+              {
+                "name": "pip",
+                "version": "25.1.1"
+              },
+              {
+                "name": "setuptools",
+                "version": "79.0.1"
+              }
+            ]
+          }
+        }
+      ],
+      "inventory": {
+        "python": {
+          "version": "3.10.21",
+          "executable": "/opt/venv/bin/python",
+          "prefix": "/opt/venv"
+        },
+        "packages": [
+          {
+            "name": "fsspec",
+            "version": "2026.9.0"
+          },
+          {
+            "name": "networkx",
+            "version": "3.4.2"
+          },
+          {
+            "name": "MarkupSafe",
+            "version": "3.0.3"
+          },
+          {
+            "name": "wheel",
+            "version": "0.48.0"
+          },
+          {
+            "name": "mpmath",
+            "version": "1.3.0"
+          },
+          {
+            "name": "setuptools",
+            "version": "84.0.0"
+          },
+          {
+            "name": "pip",
+            "version": "26.2.1"
+          },
+          {
+            "name": "Jinja2",
+            "version": "3.1.6"
+          },
+          {
+            "name": "packaging",
+            "version": "26.3"
+          },
+          {
+            "name": "torch",
+            "version": "2.14.0+cpu"
+          },
+          {
+            "name": "sympy",
+            "version": "1.14.0"
+          },
+          {
+            "name": "typing_extensions",
+            "version": "4.16.0"
+          },
+          {
+            "name": "filelock",
+            "version": "4.0.4"
+          }
+        ]
+      },
+      "inventory_owner": {
+        "python": "/opt/venv/bin/python",
+        "source": "failure_output_environment",
+        "available": true
+      }
+    },
+    "critic": {
+      "category": "network_failure",
+      "retryable": true,
+      "diagnosis": "matched provisioning failure evidence",
+      "suggested_action": "retry the same deterministic step before changing dependencies",
+      "evidence": "unexpected eof",
+      "source": "deterministic_critic",
+      "component": "environment",
+      "confidence": "evidence_matched",
+      "recovery_route": "retry_original_inputs"
+    },
+    "transport_history": [],
+    "transport_evidence": {
+      "failed_packages": [],
+      "interruptions": [
+        "warning: spurious network error (3 tries remaining): [56] Failure when receiving data from the peer (OpenSSL SSL_read: OpenSSL/3.5.4: error:0A000126:SSL routines::unexpected eof while reading, errno 0)"
+      ],
+      "incomplete_reads": [],
+      "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+      "detail": "Package openssl was not found in the pkg-config search path.\nThe system library `openssl` required by crate `openssl-sys` was not found.",
+      "proxy_failure": false,
+      "apt_state_incomplete": false
+    },
+    "last_activity": {
+      "network_rx_bytes": 833561542,
+      "write_bytes": 1033093120,
+      "cpu_ticks": 3866,
+      "active_files": [],
+      "network_bytes_per_second": 146141,
+      "activity_observed": true,
+      "summary": "网络接收 0.15 MB/s"
+    },
+    "timeout_reason": null,
+    "transport_repair_requested": null,
+    "transport_retries_exhausted": false,
+    "exploration_runs": 1,
+    "transport_guidance": {
+      "cause": "artifact_transport",
+      "instruction": "Preserve required artifacts and build constraints. Repeated EOF/HTTP 5xx is not a package-version conflict. APT --fix-broken repairs partial installation state but still needs a working transport. If retries are exhausted, inspect the recorded endpoints/proxy evidence; consider HTTPS on the SAME repository origin, cache retention, or a verified supported artifact provider. Do not disable TLS/signature/hash checks, delete prerequisites, change host proxy settings, or present noninteractive mode as a network fix."
+    },
+    "transport_recovery": {
+      "failed_step": "ci-test-prereq-01",
+      "allowed_step_env": {
+        "PIP_RETRIES": {
+          "min": 1,
+          "max": 10
+        },
+        "PIP_DEFAULT_TIMEOUT": {
+          "min": 30,
+          "max": 300
+        },
+        "PIP_NO_CACHE_DIR": {
+          "choices": [
+            "true",
+            ""
+          ]
+        },
+        "PIP_RESUME_RETRIES": {
+          "min": 1,
+          "max": 10
+        }
+      },
+      "tool_versions": {
+        "pip": "25.1.1",
+        "uv": "0.6.17",
+        "poetry": "2.1.2",
+        "pdm": "2.24.0",
+        "pipenv": "2024.4.1",
+        "hatch": "1.14.0",
+        "micromamba": "2.0.5",
+        "pytest": "8.3.5"
+      },
+      "instruction": "Replace only the failed step env using supported string values. Preserve its command/cwd and all other steps, global env, tools and tests. Explain why these settings address the observed transfer failure. For a truncated cached package-index response, PIP_NO_CACHE_DIR=true bypasses that cache for this step. PIP_* does not configure the Poetry downloader; Poetry range resume requires server support."
+    },
+    "repair_routing": {
+      "allowed": true,
+      "owner": "builder",
+      "reason": "diagnose_environment_with_llm"
+    },
+    "diagnostic_sources": [
+      {
+        "source_id": "evidence-295f90c03cff4797980eeb907d82a4b5",
+        "label": "failed-installation-command",
+        "context": {
+          "stage": "provisioning",
+          "step": {
+            "id": "ci-test-prereq-01",
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+            "cwd": ".",
+            "env": {},
+            "requires": [
+              "cpu-framework"
+            ]
+          },
+          "returncode": 1,
+          "timed_out": false,
+          "execution_environment": {
+            "base_image": "python:3.10-slim-bookworm@sha256:2559be987fd64d61badbdafd303ea58a9ccab36d6c3c08bce219e762177d2eca",
+            "platform": "linux/amd64",
+            "os_release": {
+              "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+              "VERSION_ID": "12",
+              "VERSION_CODENAME": "bookworm",
+              "ID": "debian"
+            },
+            "inventory_owner": {
+              "python": "/opt/venv/bin/python",
+              "source": "failure_output_environment",
+              "available": true
+            },
+            "interpreters": [
+              {
+                "python": "/opt/venv/bin/python",
+                "source": "failure_output_environment",
+                "available": true,
+                "python_metadata": {
+                  "version": "3.10.21",
+                  "executable": "/opt/venv/bin/python",
+                  "prefix": "/opt/venv"
+                }
+              },
+              {
+                "python": "/opt/tools/pip/bin/python",
+                "source": "failed_step_environment",
+                "available": true,
+                "python_metadata": {
+                  "version": "3.10.21",
+                  "executable": "/opt/tools/pip/bin/python",
+                  "prefix": "/opt/tools/pip"
+                }
+              }
+            ]
+          }
+        },
+        "candidate_plan_sha256": "de3845a8a728030635abfb3e57df23c5f29d998d78647b18ee355b66873d373f",
+        "source_complete": true
+      }
+    ],
+    "candidate_plan_sha256": "de3845a8a728030635abfb3e57df23c5f29d998d78647b18ee355b66873d373f"
+  },
+  "execution_index": 2
+}

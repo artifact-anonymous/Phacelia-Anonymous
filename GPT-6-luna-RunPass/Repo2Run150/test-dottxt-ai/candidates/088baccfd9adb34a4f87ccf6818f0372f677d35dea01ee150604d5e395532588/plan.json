@@ -1,0 +1,135 @@
+{
+  "python_version": "3.10",
+  "manager": "conda",
+  "rationale": "The existing plan needs correction because the selected workflow is simply the repository’s Python test job/README flow: install with editable test extras, then run pytest. Repository evidence shows this project builds a Rust extension during installation via setuptools-rust and PyO3 (pyproject.toml build-system requires setuptools-rust; setup.py defines a RustExtension; Cargo.toml enables pyo3 python-bindings). Therefore Rust must be prepared before pip install -e '.[test]'. The current plan already does that and should retain those steps. However, it also performs redundant and conflicting installs: it installs -e '.[test]' multiple times, including once with --no-deps after a full editable install. The selected CI workflow .github/workflows/tests.yml only does one install step (pip install -e .[test]) before pytest, and README says the same. Additionally, the conda environment seed omits declared runtime dependencies interegular and the full test extra set, so creating a partially populated conda env and then layering repeated pip installs is unnecessary. A minimal correction is to keep the existing bootstrap/system/Rust/CPU-framework steps, create the Python 3.10 conda env with pip, run a single evidence-backed editable install of '.[test]', and keep the fixed pytest test scope unchanged.",
+  "tool_versions": {
+    "pip": "25.1.1",
+    "uv": "0.6.17",
+    "poetry": "2.1.2",
+    "pdm": "2.24.0",
+    "pipenv": "2024.4.1",
+    "hatch": "1.14.0",
+    "micromamba": "2.0.5",
+    "pytest": "8.3.5"
+  },
+  "env": {
+    "CARGO_HOME": "/opt/cargo",
+    "PATH": "/opt/cargo/bin:/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "PIP_CACHE_DIR": "/opt/env-agent-cache/pip",
+    "PIP_DEFAULT_TIMEOUT": "120",
+    "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+    "PIP_FIND_LINKS": "/opt/env-agent-wheels",
+    "PIP_NO_CACHE_DIR": "",
+    "PIP_NO_INPUT": "1",
+    "PIP_RESUME_RETRIES": "10",
+    "PIP_RETRIES": "5",
+    "RUSTUP_HOME": "/opt/rustup",
+    "SHELL": "/bin/bash",
+    "UV_CACHE_DIR": "/opt/env-agent-cache/uv",
+    "UV_NO_CACHE": "false",
+    "VIRTUAL_ENV": "/opt/venv"
+  },
+  "steps": [
+    {
+      "id": "prepare-build-wheel-directory",
+      "command": "mkdir -p /opt/env-agent-wheels",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "install-evidence-system-tools",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends git) || (sleep 2 && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends git))",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "bootstrap-micromamba",
+      "command": "/usr/local/bin/python -c 'import io,os,platform,tarfile,urllib.request; arch={'\"'\"'x86_64'\"'\"':'\"'\"'linux-64'\"'\"','\"'\"'aarch64'\"'\"':'\"'\"'linux-aarch64'\"'\"'}.get(platform.machine()); assert arch, '\"'\"'Micromamba adapter supports Linux amd64/arm64 only'\"'\"'; url='\"'\"'https://micro.mamba.pm/api/micromamba/'\"'\"'+arch+'\"'\"'/2.0.5'\"'\"'; response=urllib.request.urlopen(url,timeout=120); raw=response.read(32000001); assert len(raw)<=32000000, '\"'\"'Micromamba archive exceeds limit'\"'\"'; expected=response.headers.get('\"'\"'Content-Length'\"'\"'); response.close(); assert expected is None or len(raw)==int(expected), '\"'\"'incomplete-download: Micromamba Content-Length mismatch'\"'\"'; archive=tarfile.open(fileobj=io.BytesIO(raw),mode='\"'\"'r:bz2'\"'\"'); member=archive.getmember('\"'\"'bin/micromamba'\"'\"'); assert member.isfile() and member.size<32000000, '\"'\"'Invalid binary'\"'\"'; os.makedirs('\"'\"'/opt/tools/micromamba'\"'\"',exist_ok=True); open('\"'\"'/opt/tools/micromamba/micromamba'\"'\"','\"'\"'wb'\"'\"').write(archive.extractfile(member).read()); os.chmod('\"'\"'/opt/tools/micromamba/micromamba'\"'\"',0o755)'",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "prepare-rust-toolchain",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential ca-certificates curl pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends build-essential ca-certificates curl pkg-config) || (sleep 2 && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends build-essential ca-certificates curl pkg-config)) && curl --fail --show-error --location --retry 3 https://sh.rustup.rs --output /opt/rustup-init.sh && sh /opt/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.94.1 && /opt/cargo/bin/rustc --version && /opt/cargo/bin/cargo --version",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "create-conda-env",
+      "command": "/opt/tools/micromamba/micromamba create --yes --prefix /opt/venv python=3.10 pip",
+      "cwd": ".",
+      "env": {
+        "MAMBA_ROOT_PREFIX": "/opt/mamba",
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "prepare-cpu-framework",
+      "command": "# REA_CPU_PROFILE_V1\n/opt/tools/pip/bin/python - <<'REA_CPU'\ndef runtime_cpu_profile(config):\n    # This function is embedded verbatim in the installation recipe.\n    import hashlib\n    import importlib.metadata\n    import json\n    import os\n    from pathlib import Path\n    import shutil\n    import subprocess\n    import sys\n    try:\n        from packaging.requirements import Requirement\n        from packaging.markers import default_environment\n    except ImportError:\n        from pip._vendor.packaging.requirements import Requirement\n        from pip._vendor.packaging.markers import default_environment\n    profile_id = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:16]\n    profile = Path('/opt/env-agent-profiles') / profile_id\n    profile.mkdir(parents=True, exist_ok=True)\n    frozen = Path('/opt/env-agent-inputs/profiles') / profile_id\n    if (frozen / 'profile.json').is_file():\n        saved = json.loads((frozen / 'profile.json').read_text())\n        if saved['config'] != config:\n            raise RuntimeError('Frozen dependency profile does not match installation recipe')\n        shutil.copytree(frozen, profile, dirs_exist_ok=True)\n    receipt_file = profile / 'profile.json'\n    pip = ['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python']\n    def run(argv, **kwargs):\n        print('[dependency-profile]', ' '.join(str(x) for x in argv), flush=True)\n        if argv[:len(pip)] == pip and not kwargs:\n            # A truncated PEP 691 index response can be cached by pip. Retry\n            # that specific failure once without the cache; other transport\n            # retries remain governed by the controller's shared budget.\n            for attempt in range(2):\n                command = [str(x) for x in argv]\n                if attempt:\n                    command.append('--no-cache-dir')\n                env = None\n                if 'download' in argv:\n                    # A project-wide extra index must not compete with the CPU\n                    # index for these framework artifacts. Keep its settings on\n                    # ordinary dependency installation, as well as proxy/retry\n                    # settings here, but disable alternative artifact sources.\n                    env = {**os.environ, 'PIP_CONFIG_FILE': os.devnull, 'PIP_EXTRA_INDEX_URL': '',\n                           'PIP_FIND_LINKS': '', 'PIP_NO_INDEX': ''}\n                child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)\n                tail = ''\n                for line in child.stdout:\n                    print(line, end='', flush=True)\n                    tail = (tail + line)[-20000:]\n                child.stdout.close()\n                code = child.wait()\n                if not code:\n                    return subprocess.CompletedProcess(command, code)\n                if attempt or not ('pip/_internal/index/' in tail and 'JSONDecodeError:' in tail):\n                    raise subprocess.CalledProcessError(code, command)\n                print('[dependency-profile] Truncated package index; retry once without cached response', flush=True)\n        return subprocess.run([str(x) for x in argv], check=True, **kwargs)\n    if config['mode'] == 'pip':\n        specs = config['requirements']\n        if receipt_file.is_file():\n            specs = json.loads(receipt_file.read_text())['selected_requirements']\n        environment = default_environment()\n        environment.update(json.loads(subprocess.check_output(['/opt/venv/bin/python', '-c',\n            'import json,sys; print(json.dumps({\"python_version\":\"%s.%s\"%sys.version_info[:2],\"python_full_version\":\"%s.%s.%s\"%sys.version_info[:3]}))'], text=True)))\n        specs = [str(r) for s in specs for r in [Requirement(s)] if not r.marker or r.marker.evaluate(environment)]\n        if not specs:\n            return\n        # Download just framework wheels from the CPU index. Their ordinary\n        # dependencies still use the repository's regular package indexes.\n        wheelhouse = profile / 'wheels'\n        wheelhouse.mkdir(exist_ok=True)\n        if not receipt_file.is_file() or not list(wheelhouse.glob('*.whl')):\n            run(pip + ['download', '--no-deps', '--only-binary=:all:', '--index-url', config['index'], '--dest', str(wheelhouse), *specs])\n            # torchvision/torchaudio themselves depend on torch. Resolve the\n            # complete framework family from wheel metadata before the regular\n            # installer can select a CUDA torch from the ordinary index.\n            import email\n            import zipfile\n            family = {'torch', 'torchvision', 'torchaudio'}\n            for _ in range(len(family)):\n                needed = set(specs)\n                for wheel in wheelhouse.glob('*.whl'):\n                    with zipfile.ZipFile(wheel) as archive:\n                        metadata = next(n for n in archive.namelist() if n.endswith('.dist-info/METADATA'))\n                        message = email.message_from_bytes(archive.read(metadata))\n                    for value in message.get_all('Requires-Dist', []):\n                        req = Requirement(value)\n                        if req.name.lower() in family and (not req.marker or req.marker.evaluate(environment)):\n                            if req.url:\n                                raise RuntimeError('CPU framework dependency requires an explicit artifact URL')\n                            needed.add(str(req))\n                if needed == set(specs):\n                    break\n                specs = sorted(needed)\n                # Remove obsolete selections before resolving intersecting\n                # original and transitive version constraints together.\n                for wheel in wheelhouse.glob('*.whl'):\n                    wheel.unlink()\n                run(pip + ['download', '--no-deps', '--only-binary=:all:', '--index-url', config['index'], '--dest', str(wheelhouse), *specs])\n        wheels = sorted(wheelhouse.glob('*.whl'))\n        run(pip + ['install', *wheels])\n        query = 'import json,importlib.metadata as m; print(json.dumps({n:m.version(n) for n in ' + repr([Requirement(r).name for r in specs]) + '}))'\n        versions = json.loads(subprocess.check_output(['/opt/venv/bin/python', '-c', query], text=True))\n        specs = [name + '==' + version for name, version in sorted(versions.items())]\n        constraints = profile / 'constraints.txt'\n        constraints.write_text('\\n'.join(specs) + '\\n')\n        import shlex\n        with open('/opt/env-agent-runtime.env', 'a') as stream:\n            prior = os.environ.get('PIP_CONSTRAINT', '').split()\n            value = ' '.join(dict.fromkeys([*prior, str(constraints)]))\n            stream.write('export PIP_CONSTRAINT=' + shlex.quote(value) + '\\n')\n        receipt_file.write_text(json.dumps({'config': config, 'selected_requirements': specs,\n                                            'mode': 'cpu_artifacts', 'original_source_unchanged': True}, indent=2))\n        return\n\n    original = Path.cwd()\n    manager = '/opt/tools/poetry/bin/poetry'\n    args = config['args']\n    pyproject = original / 'pyproject.toml'\n    lock = original / 'poetry.lock'\n    source_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (pyproject, lock) if p.is_file()}\n    if receipt_file.is_file():\n        saved = json.loads(receipt_file.read_text())\n        if saved.get('source_hashes') != source_hashes:\n            raise RuntimeError('CPU dependency profile belongs to different repository inputs')\n    else:\n        # Use Poetry's actual installation selection for this interpreter and\n        # group/extra set. Export's independent dependency walker can reject\n        # otherwise installable historical locks with overlapping markers.\n        preview = run([manager, '--no-ansi', 'install', '--dry-run', '-vv', '--no-root',\n                       *[a for a in args if a != '--no-root']], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)\n        (profile / 'repository-selection.txt').write_text(preview.stdout)\n        import re\n        operations = []\n        for line in preview.stdout.splitlines():\n            operation = re.search(r\"(?:Installing|Updating) ([A-Za-z0-9_.-]+) \\(([^)]+)\\)\", line)\n            if operation is None or re.search(r'(?i)Skipped.*Not required', line):\n                continue\n            operations.append(operation.groups())\n        selected = {}\n        for name, version in operations:\n            if name not in {'torch', 'torchvision', 'torchaudio'}:\n                continue\n            version = version.split(' -> ')[-1]\n            if name in selected and selected[name] != version:\n                raise RuntimeError('Ambiguous active lock versions for ' + name)\n            selected[name] = version\n        if not selected:\n            receipt_file.write_text(json.dumps({'config': config, 'source_hashes': source_hashes,\n                'mode': 'repository', 'reason': 'No active framework dependencies in selected groups'}))\n        else:\n            # Poetry already resolved its immutable lock for the actual target.\n            # Preserve that selection as exact pip requirements. Only NVIDIA's\n            # transitive CUDA distributions are omitted from the root list:\n            # pip still resolves every selected package's real metadata, so any\n            # remaining dependency on NVIDIA is installed rather than ignored.\n            # Explicit accelerator dependencies opt out at controller selection.\n            requirements, omitted = [], []\n            for name, version in operations:\n                version = version.split(' -> ')[-1]\n                if not re.fullmatch(r'[0-9][A-Za-z0-9.!+_-]*', version):\n                    raise RuntimeError('CPU projection cannot preserve this non-index artifact: ' + name + ' ' + version)\n                if name in selected:\n                    continue\n                if name.lower().startswith('nvidia-') or name.lower() in {'triton', 'pytorch-triton'}:\n                    omitted.append(name + '==' + version)\n                else:\n                    requirements.append(name + '==' + version)\n            requirements = sorted(set(requirements))\n            (profile / 'requirements.txt').write_text('\\n'.join(requirements) + '\\n')\n            wheelhouse = profile / 'wheels'\n            wheelhouse.mkdir(exist_ok=True)\n            specs = [name + '==' + version for name, version in sorted(selected.items())]\n            run(pip + ['download', '--no-deps', '--only-binary=:all:', '--index-url', config['index'],\n                       '--dest', str(wheelhouse), *specs])\n            receipt_file.write_text(json.dumps({'config': config, 'source_hashes': source_hashes,\n                'mode': 'locked_cpu_projection', 'selected_framework_versions': selected,\n                'repository_versions_preserved': requirements, 'omitted_cuda_roots': omitted,\n                'resolver_checks_remaining_dependencies': True, 'original_source_unchanged': True}, indent=2))\n    saved = json.loads(receipt_file.read_text())\n    if saved['mode'] == 'repository':\n        run([manager, 'install', *args])\n        return\n    if saved['mode'] != 'locked_cpu_projection':\n        raise RuntimeError('Unsupported frozen CPU dependency profile')\n    wheels = sorted((profile / 'wheels').glob('*.whl'))\n    if len(wheels) != len(saved['selected_framework_versions']):\n        raise RuntimeError('Incomplete frozen CPU framework wheels')\n    run(pip + ['install', '--requirement', str(profile / 'requirements.txt'), *wheels])\n    if '--no-root' not in args:\n        run(pip + ['install', '--no-deps', '-e', str(original)])\n    if {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (pyproject, lock) if p.is_file()} != source_hashes:\n        raise RuntimeError('Repository dependency inputs changed during CPU preparation')\n\nruntime_cpu_profile({'mode': 'pip', 'packages': ['torch'], 'requirements': ['torch'], 'index': 'https://download.pytorch.org/whl/cpu'})\nREA_CPU",
+      "cwd": ".",
+      "env": {},
+      "requires": [
+        "environment:/opt/tools/pip",
+        "environment:/opt/venv"
+      ],
+      "provides": [
+        "cpu-framework"
+      ]
+    },
+    {
+      "id": "ci-test-prereq-01",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+      "cwd": ".",
+      "env": {},
+      "requires": [
+        "cpu-framework"
+      ]
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools-rust && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=45' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools_scm[toml]>=6.2' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.8']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-ensure-pytest",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.metadata import version, PackageNotFoundError\ntry:\n    version('pytest')\nexcept PackageNotFoundError:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+      "cwd": ".",
+      "env": {}
+    }
+  ],
+  "test": {
+    "python": "/opt/venv/bin/python",
+    "cwd": ".",
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "runner": "command",
+    "command": "pytest",
+    "per_test_timeout": 120,
+    "env": {}
+  },
+  "warnings": [
+    "Conda support is Linux glibc amd64/arm64 environment.yml only; channels/builds are not fully locked, activation scripts and conda-lock need custom steps",
+    "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+    "Using repository test entry README.md: pytest",
+    "The project builds a Rust extension during editable installation, so Rust toolchain and native build prerequisites are required before pip install -e '.[test]'."
+  ]
+}
