@@ -1,0 +1,36 @@
+{
+  "groups": [
+    {
+      "behavior_id": "behavior:40936309e7109da5",
+      "intentional_error_input": "No intentional invalid input is evident. The test sends the expected model ID, `Systran/faster-whisper-tiny.en`, to the transcription endpoint and then DELETE; the 10 ms sleep is a timing measure, not an invalid-input case.",
+      "causal_chain": "The test starts the transcription POST as a background task, sleeps 10 ms, and issues DELETE (tests/model_manager_test.py:78–85). The transcription handler uses the supplied model and calls `model_manager.load_model(model)` inside its model context (routers/stt.py:208–220). The manager registers the model when `load_model` is called; `SelfDisposingModel.__enter__` then loads it and increments its reference count (model_manager.py:89–95, 129–142). DELETE looks up that manager entry; a missing entry raises KeyError, whereas an entry whose model is not loaded or is in use raises ValueError (model_manager.py:43–48, 122–127). The DELETE route translates KeyError to HTTP 404 with `Model not found` and ValueError to HTTP 409 (routers/misc.py:48–58). The observed 404 body therefore supports that the manager lookup found no entry at DELETE time. A plausible upstream cause is that the transcription task had not yet reached `load_model` when DELETE ran; the recorded response does not prove that timing explanation or exclude another reason the key was absent.",
+      "alternatives": [
+        {
+          "lane_id": "owner-0:fastapi",
+          "supports": "FastAPI handles the route, but the observed body and repository route code identify application-level KeyError-to-404 translation rather than a demonstrated FastAPI compatibility failure.",
+          "against_or_unknown": "The source-to-call timing is not observed. The supplied evidence does not compare FastAPI releases or establish dependency-caused behavior."
+        },
+        {
+          "lane_id": "owner-0:httpx",
+          "supports": "The test uses HTTPX ASGITransport, and the DELETE response is observed.",
+          "against_or_unknown": "Nothing here shows a client transport or response-decoding fault; the response body matches the application's explicit 404 branch. The HTTPX lane does not establish why the manager entry was missing."
+        },
+        {
+          "lane_id": "owner-0:anyio",
+          "supports": "AnyIO is used to read the test audio file.",
+          "against_or_unknown": "That file read precedes creation of the transcription task. No evidence connects AnyIO's file operation to the manager lookup or the 404."
+        },
+        {
+          "lane_id": "owner-0:coupled",
+          "supports": "A coordinated framework change could be considered only if execution evidence later showed a dependency boundary affecting request scheduling or routing.",
+          "against_or_unknown": "No such boundary is demonstrated. Other provider lanes and the coupled lane have no observed intervention results establishing a version-related cause."
+        }
+      ],
+      "parent_api_conversion": "The supplied model field is a string; the transcription route's model validator only substitutes the configured model for `whisper-1`, so this supplied model ID is not intentionally rewritten. The parent application catches KeyError from `unload_model` and returns 404 `Model not found`; it catches ValueError and returns 409. The actual 404 is consistent with the missing-entry branch, not the in-use branch.",
+      "child_argv": "No child command or subprocess invocation is recorded for this test.",
+      "child_exit": "Not applicable: there is no observed child process or child exit status.",
+      "parent_translation": "The parent route translates the manager's KeyError to the observed 404 response. The test assertion then reports that response as a mismatch against the expected 409.",
+      "hypothesis": "The test's fixed 10 ms delay does not ensure that the transcription request has reached model registration before DELETE. If DELETE wins that race, the manager has no matching entry and the route returns 404; if registration and use have begun, the in-use ValueError path can return 409. This timing hypothesis is supported by the test's ordering and the distinct manager/route branches, but the exact request progress at DELETE time remains unobserved."
+    }
+  ]
+}
