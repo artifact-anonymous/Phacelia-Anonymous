@@ -1,0 +1,98 @@
+{
+  "python_version": "3.8",
+  "manager": "pip",
+  "rationale": "Repair two separate environment prerequisites in the failing /opt/venv test environment: the PDF conversion log reports SVG conversion failure, so add Debian's rsvg-convert provider to the existing Pandoc/LaTeX installation; file assertions check beneath /workspace/testing/media_root while the declared media fixtures are in testing/media, so stage those fixtures at the exact configured media root before verification. These are hypotheses to validate with the unchanged complete suite.",
+  "tool_versions": {
+    "pip": "25.0.1"
+  },
+  "env": {
+    "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "PIP_CACHE_DIR": "/opt/env-agent-cache/pip",
+    "PIP_DEFAULT_TIMEOUT": "120",
+    "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+    "PIP_FIND_LINKS": "/opt/env-agent-wheels /opt/env-agent-inputs/wheels",
+    "PIP_NO_CACHE_DIR": "",
+    "PIP_NO_INPUT": "1",
+    "PIP_RETRIES": "5",
+    "POETRY_CACHE_DIR": "/opt/env-agent-cache/poetry",
+    "SHELL": "/bin/bash",
+    "UV_CACHE_DIR": "/opt/env-agent-cache/uv",
+    "UV_NO_CACHE": "false",
+    "VIRTUAL_ENV": "/opt/venv"
+  },
+  "steps": [
+    {
+      "id": "prepare-build-wheel-directory",
+      "command": "mkdir -p /opt/env-agent-wheels",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.0.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "create-project-env",
+      "command": "/usr/local/bin/python -m venv /opt/venv",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "install-project",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[dev]' --constraint /opt/env-agent-inputs/constraints-5e9e782492abe769.txt",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '8']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.8']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-ensure-pytest",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && cp -a /opt/env-agent-inputs/wheels/. /opt/env-agent-wheels/ # frozen-wheel-recipe:86680f21685d9b775acbddf2493cb001196e6401618aba8c915a9fff6714826f",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "provision-pandoc",
+      "command": "cat > /tmp/rdmo-apt-sources.list <<'EOF'\ndeb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian bookworm main\ndeb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian bookworm-updates main\ndeb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian-security bookworm-security main\nEOF\napt-get -o Dir::Etc::sourcelist=/tmp/rdmo-apt-sources.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=5 -o Acquire::https::Timeout=30 update && apt-get -o Dir::Etc::sourcelist=/tmp/rdmo-apt-sources.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=5 -o Acquire::https::Timeout=30 install -y pandoc librsvg2-bin texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended texlive-xetex && command -v pandoc && command -v rsvg-convert && command -v pdflatex && command -v xelatex",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-test-media-fixtures",
+      "command": "mkdir -p /workspace/testing/media_root && cp -a /workspace/testing/media/. /workspace/testing/media_root/",
+      "cwd": ".",
+      "env": {}
+    }
+  ],
+  "test": {
+    "python": "/opt/venv/bin/python",
+    "cwd": ".",
+    "roots": [
+      "rdmo"
+    ],
+    "imports": [],
+    "runner": "command",
+    "command": "pytest",
+    "per_test_timeout": 120,
+    "env": {},
+    "services": []
+  },
+  "warnings": [
+    "The observed MEDIA_ROOT file-existence failures are not addressed: the attempted fixture-copy source path was absent, and the available evidence does not establish the correct fixture source.",
+    "The SVG converter and media-fixture staging are evidence-based environment hypotheses; neither has yet been verified by a new test run."
+  ]
+}
