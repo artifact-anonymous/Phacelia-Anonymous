@@ -1,0 +1,27 @@
+{
+  "kind": "file",
+  "name": "tests/test_neuronseek.py",
+  "start_line": 1,
+  "max_lines": 100,
+  "available": true,
+  "truncated": true,
+  "value": "1: \"\"\"Regression checks for NeuronSeek structure export and the base MLP API.\"\"\"\n2: \n3: import numpy as np\n4: import pytest\n5: import sympy as sp\n6: import torch\n7: from sklearn.datasets import make_regression\n8: \n9: import tnlearn\n10: from tnlearn import LLMSymRegressor, MLPRegressor, PolyTensorRegression, PolyTensorRegressor\n11: from tnlearn.mlpregressor import BaseCustomNeuronLayer\n12: from tnlearn.operator.inner_product import (\n13:     InnerProduct,\n14:     convert_pretty_to_innerproduct,\n15:     neuronseek_config_to_string,\n16: )\n17: from tnlearn.poly_regressor import SparseSearchAgent\n18: \n19: \n20: CONFIGS = [\n21:     dict(type='neuronseek', pure_indices=[1, 2], interact_indices=[2, 3],\n22:          interaction_form='cp_inner_product', rank=8),\n23:     dict(pure_indices=[1, 3, 5], interact_indices=[]),\n24:     dict(pure_indices=[], interact_indices=[2, 4]),\n25:     dict(pure_indices=[1, 2], interact_indices=[2], periodic=True),\n26: ]\n27: \n28: \n29: @pytest.fixture(autouse=True)\n30: def small_cpu_tests():\n31:     previous = torch.get_num_threads()\n32:     torch.set_num_threads(1)\n33:     yield\n34:     torch.set_num_threads(previous)\n35: \n36: \n37: def test_existing_package_exports_remain_available():\n38:     assert PolyTensorRegression is not PolyTensorRegressor\n39:     for name in ('GPSymRegressor', 'VecSymRegressor', 'LLMSymRegressor',\n40:                  'RLRegressor', 'RLSymRegressor', 'TNLinear', 'TNTransformer',\n41:                  'PolyTensorRegression', 'PolyTensorRegressor'):\n42:         assert name in tnlearn.__all__\n43:         assert hasattr(tnlearn, name)\n44: \n45: \n46: def test_llm_base_neuron_preserves_inner_product_multiplication():\n47:     reg = LLMSymRegressor(llm_config={'model': 'deepseek/deepseek-chat'}, mode='base')\n48:     reg.best_equation_ = 'return IP(params[0], x) + IP(params[1], x) * IP(params[2], x)'\n49:     reg.best_params_ = np.array([2.004454, 1.579429, 1.899564])\n50:     neuron = reg.get_neuron_formula()\n51:     assert neuron == '<2.004454, x> + <1.579429, x> * <1.899564, x>'\n52:     MLPRegressor(neuron, layers_list=[2], max_iter=1, mode='base')\n53: \n54: \n55: @pytest.mark.parametrize('config', CONFIGS)\n56: def test_colleague_configs_fit_and_predict(config):\n57:     X, y = make_regression(n_samples=100, n_features=10, noise=0.1, random_state=1)\n58:     neuron = neuronseek_config_to_string(config)\n59:     # Two optimizer steps validate the public fit path without a benchmark run.\n60:     model = MLPRegressor(neuron, layers_list=[4], max_iter=2)\n61:     model.fit(X, y)\n62:     assert model.predict(X).shape == (100,)\n63:     assert np.isfinite(model.predict(X)).all()\n64:     assert np.isfinite(model.losses).all()\n65: \n66: \n67: def test_pure_and_interaction_terms_are_mathematically_distinct():\n68:     pure = BaseCustomNeuronLayer(2, 1, neuronseek_config_to_string(\n69:         dict(pure_indices=[2])), bias=False)\n70:     interaction = BaseCustomNeuronLayer(2, 1, neuronseek_config_to_string(\n71:         dict(interact_indices=[2])), bias=False)\n72:     with torch.no_grad():\n73:         for layer in (pure, interaction):\n74:             for parameter in layer.parameters():\n75:                 parameter.fill_(1)\n76:     x = torch.tensor([[2., 3.]])\n77:     torch.testing.assert_close(pure(x), torch.tensor([[13.]]))\n78:     torch.testing.assert_close(interaction(x), torch.tensor([[25.]]))\n79: \n80: \n81: @pytest.mark.parametrize('device', ['cpu', 'cuda'])\n82: def test_cp_rank_preserves_independent_components_and_gradients(device):\n83:     if device == 'cuda' and not torch.cuda.is_available():\n84:         pytest.skip('CUDA is not available')\n85:     neuron = neuronseek_config_to_string(CONFIGS[0])\n86:     expr = sp.sympify(convert_pretty_to_innerproduct(neuron),\n87:                      locals={'InnerProduct': InnerProduct})\n88:     # Two pure terms plus 8 independent components for each interaction order.\n89:     assert len(sp.Add.make_args(expr)) == 2 + 8 + 8\n90:     assert len(expr.free_symbols - {sp.Symbol('x')}) == 2 + 8 * (2 + 3)\n91:     layer = BaseCustomNeuronLayer(2, 1, neuron, bias=False).to(device)\n92:     with torch.no_grad():\n93:         for parameter in layer.parameters():\n94:             parameter.fill_(1)\n95:     x = torch.tensor([[2., 3.], [1., 2.]], device=device)\n96:     # <1,x> + <1,x**2> + 8*<1,x>**2 + 8*<1,x>**3\n97:     expected = x.sum(1) + x.square().sum(1) + 8*x.sum(1)**2 + 8*x.sum(1)**3\n98:     torch.testing.assert_close(layer(x).flatten(), expected)\n99:     layer(x).sum().backward()\n100:     for parameter in layer.parameters():",
+  "status": "read",
+  "size_bytes": 9695,
+  "start_column": 1,
+  "total_lines": 220,
+  "next_start_line": 101,
+  "next_start_column": 1,
+  "end_of_file": false,
+  "returned_range_complete": true,
+  "source_has_more": true,
+  "page_instruction": "Use the returned lines as evidence. A source_has_more/truncated flag does not mean these lines are missing. Request the continuation cursor only for unread code; do not reread this range to obtain a supposedly complete version of the same evidence.",
+  "recorded_source_fully_read": false,
+  "next_unread_query": {
+    "kind": "file",
+    "name": "tests/test_neuronseek.py",
+    "start_line": 101,
+    "max_lines": 100,
+    "start_column": 1
+  }
+}
