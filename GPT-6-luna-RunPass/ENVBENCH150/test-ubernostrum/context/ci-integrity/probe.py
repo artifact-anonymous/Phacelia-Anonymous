@@ -1,0 +1,10348 @@
+"""Standard-library-only probes, executed by the target environment's Python.
+
+This file is also loaded as a pytest plugin in a child process. It never installs
+packages. stdout is one JSON document; child output is captured with bounded tails.
+Repository code executes only inside the caller's disposable container.
+PYTEST_DONT_REWRITE: controller instrumentation contains no test assertions.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import builtins
+import codecs
+import copy
+import csv
+import dis
+import doctest
+from email.parser import Parser
+import fnmatch
+import functools
+import gzip
+import hashlib
+import heapq
+import importlib.util
+import importlib.machinery
+import inspect
+import ipaddress
+import io
+import json
+import os
+import platform
+import posixpath
+import re
+import selectors
+import shlex
+import shutil
+import signal
+import socket
+import ssl
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import traceback
+import types
+import unittest
+import weakref
+from urllib.parse import urlsplit, urljoin, unquote
+from collections import deque
+from contextlib import contextmanager
+from itertools import islice
+from pathlib import Path, PurePosixPath
+
+
+def resolver_policy_observation():
+    """Observe this process's inherited policy and bounded local file hashes.
+
+    Availability is not resolver consumption or installed-version evidence.
+    This function stays stdlib-only and compatible with target Python 3.7.
+    """
+    import hashlib
+    import os
+    import re
+    import stat
+    import sys
+    keys = ('PIP_CONSTRAINT', 'PIP_BUILD_CONSTRAINT', 'PIP_REQUIREMENT',
+            'UV_CONSTRAINT', 'UV_BUILD_CONSTRAINT')
+    values, files, complete = {}, [], True
+    for key in keys + ('PIP_NO_BUILD_ISOLATION', 'UV_NO_BUILD_ISOLATION', 'UV_EXCLUDE_NEWER'):
+        if key not in os.environ:
+            continue
+        value = os.environ[key]
+        if len(value) > 4096 or '://' in value:
+            values[key], complete = '[uninspected policy value]', False
+            continue
+        values[key] = value
+        if key not in keys:
+            continue
+        for name in value.split():
+            if len(files) >= 8:
+                complete = False
+                break
+            item = {'option': key, 'path': os.path.abspath(name), 'status': 'unreadable'}
+            files.append(item)
+            descriptor = None
+            try:
+                descriptor = os.open(item['path'], os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0))
+                before = os.fstat(descriptor)
+                if not stat.S_ISREG(before.st_mode) or before.st_size > 1048576:
+                    item['status'], complete = 'nonregular_or_oversize', False
+                    continue
+                with os.fdopen(descriptor, 'rb') as stream:
+                    descriptor = None
+                    data = stream.read(1048577)
+                    after = os.fstat(stream.fileno())
+                if len(data) > 1048576 or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                    item['status'], complete = 'changed_or_oversize', False
+                    continue
+                item.update(status='read', sha256=hashlib.sha256(data).hexdigest(), bytes=len(data),
+                            resolved_path=os.path.realpath(item['path']))
+            except (OSError, ValueError):
+                complete = False
+            finally:
+                if descriptor is not None:
+                    os.close(descriptor)
+    overlays = list(dict.fromkeys(match[0] for path in sys.path[:256] if isinstance(path, str)
+        for match in [re.search(r'/[^\s]*?/pip-build-env-[^/\s]+|/pip-build-env-[^/\s]+', path)] if match))
+    return {'python': sys.executable, 'environment': sys.prefix,
+            'base_environment': getattr(sys, 'base_prefix', sys.prefix),
+            'build_overlay_paths': overlays[:8],
+            'scope': 'reporting_process_only', 'values': values, 'files': files, 'complete': complete,
+            'instruction': 'Policy inheritance/file identity only; not proof of resolver consumption or build compatibility.'}
+
+
+class _PathDistribution:
+    """Read installed wheel/egg metadata on pre-3.8 Python without importing it."""
+    def __init__(self, path):
+        self._path = Path(path)
+
+    @property
+    def metadata(self):
+        for name in ('METADATA', 'PKG-INFO'):
+            path = self._path / name if self._path.is_dir() else self._path
+            if path.is_file():
+                return Parser().parsestr(_bounded_text(path, 131072), headersonly=True)
+        return Parser().parsestr('')
+
+    @property
+    def version(self):
+        return self.metadata.get('Version', '')
+
+    def locate_file(self, name):
+        return self._path.parent / name
+
+
+class _FilesystemMetadata:
+    PathDistribution = _PathDistribution
+
+    class PackageNotFoundError(LookupError):
+        pass
+
+    @staticmethod
+    def distributions(path=None):
+        seen = set()
+        for entry in sys.path if path is None else path:
+            root = Path(entry or '.')
+            if not root.is_dir():
+                continue
+            for pattern in ('*.dist-info', '*.egg-info'):
+                for metadata in root.glob(pattern):
+                    if metadata not in seen:
+                        seen.add(metadata)
+                        yield _PathDistribution(metadata)
+
+    @classmethod
+    def version(cls, name):
+        normalize = lambda value: re.sub(r'[-_.]+', '-', value).lower()
+        for dist in cls.distributions():
+            if normalize(dist.metadata.get('Name', '')) == normalize(name):
+                return dist.version
+        raise cls.PackageNotFoundError(name)
+
+
+try:
+    from importlib import metadata as _metadata
+except ImportError:
+    try:
+        import importlib_metadata as _metadata
+    except ImportError:
+        _metadata = _FilesystemMetadata
+
+
+def _packages_distributions():
+    if hasattr(_metadata, 'packages_distributions'):
+        return _metadata.packages_distributions()
+    result = {}
+    for dist in _metadata.distributions():
+        location = getattr(dist, '_path', None)
+        if not isinstance(location, Path) or not location.is_dir():
+            continue
+        try:
+            for module in _bounded_text(location / 'top_level.txt', 4096).splitlines():
+                result.setdefault(module, []).append(dist.metadata.get('Name', ''))
+        except (OSError, ValueError):
+            continue
+    return result
+
+
+def _shell_join(args):
+    return ' '.join(shlex.quote(str(arg)) for arg in args)
+
+
+def test_process_environment(environment=None):
+    """Default hash ordering before Python starts, preserving explicit settings.
+
+    Independent collection/execution and replay must not randomize parameter
+    positions merely by starting another interpreter. Apply this to the parent
+    command as well, so native managers (including tox's own seed selection)
+    inherit it. This is not an identity normalization or a coverage waiver.
+    """
+    return {'PYTHONHASHSEED': '1', **(os.environ if environment is None else environment)}
+
+
+def _source_segment(source, node):
+    if hasattr(ast, 'get_source_segment'):
+        return ast.get_source_segment(source, node)
+    end = max(getattr(child, 'lineno', node.lineno) for child in ast.walk(node))
+    return '\n'.join(source.splitlines()[node.lineno - 1:end])
+
+
+def _is_relative_to(path, base):
+    try:
+        path.relative_to(base)
+        return True
+    except ValueError:
+        return False
+
+OUTPUT_LIMIT = 131072
+TEST_REPORT_LIMIT = 2_000_000
+MAX_FILES = 4000
+# Generated tables can be large Python modules in an otherwise small import
+# closure. Admit them within the unchanged aggregate 32 MiB scan budget.
+MAX_FILE_BYTES = 8 * 1_048_576
+MAX_SCAN_BYTES = 32 * 1_048_576
+MAX_ENTRIES = 30000
+MAX_IMPORT_RECORDS = 50000
+MAX_IMPORT_MODULES = 2048
+MAX_LOCAL_IMPORT_RESOLUTIONS = 2048
+PROGRESS_INTERVAL = 5.0
+DEFAULT_TEST_TIMEOUT = 300
+SLOW_TEST_TIMEOUT = 1000
+TEST_TRANSFER_GRACE = 120
+TEST_TRANSFER_MAX_TIMEOUT = 3600
+TEST_ACTIVITY_INTERVAL = 5.0
+TEST_ACTIVITY_WINDOW = 15.0
+TEST_ACTIVITY_MIN_BYTES = 65536
+TEST_COMPUTATION_WINDOW = 60.0
+TEST_COMPUTATION_MIN_CPU_RATIO = 0.1
+TEST_COMPUTATION_MIN_LOCATIONS = 3
+TEST_COMPUTATION_MAX_SAMPLES = 32
+SKIP_DIRS = {'.git', '.venv', 'venv', 'env', '__pycache__', 'node_modules',
+             '.tox', '.nox', '.pixi', 'build', 'dist', '.mypy_cache', '.pytest_cache'}
+
+
+def _json_text(value):
+    # POSIX filenames can contain surrogate-escaped bytes. Keep their JSON
+    # escapes while using UTF-8 directly for ordinary multilingual errors.
+    return json.dumps(value, ensure_ascii=False).encode('utf-8', 'backslashreplace').decode('utf-8')
+
+
+def _exception_message(exc):
+    try:
+        return str(exc)
+    except Exception as formatting_error:
+        return f'<{type(exc).__name__} message unavailable: {type(formatting_error).__name__}>'
+
+
+def _dns_name(packet, offset):
+    """Decode a bounded DNS name, including compression, without following cycles."""
+    labels, seen, end = [], set(), None
+    for _ in range(128):
+        if offset in seen or offset >= len(packet):
+            raise ValueError('Invalid DNS name')
+        seen.add(offset)
+        size = packet[offset]
+        if size & 0xc0 == 0xc0:
+            if offset + 1 >= len(packet):
+                raise ValueError('Truncated DNS pointer')
+            end = end or offset + 2
+            offset = ((size & 63) << 8) | packet[offset + 1]
+            continue
+        if size & 0xc0 or offset + 1 + size > len(packet):
+            raise ValueError('Invalid DNS label')
+        offset += 1
+        if not size:
+            return '.'.join(labels), end or offset
+        labels.append(packet[offset:offset + size].decode('ascii'))
+        offset += size
+    raise ValueError('DNS name limit exceeded')
+
+
+def _dns_query(server, hostname, kind, timeout, port=53):
+    """One bounded UDP query to the container's configured resolver; no fallback."""
+    qtype = {'A': 1, 'AAAA': 28, 'MX': 15}[kind]
+    identifier = int.from_bytes(os.urandom(2), 'big')
+    question = b''.join(bytes([len(label)]) + label.encode('ascii') for label in hostname.split('.'))
+    packet = struct.pack('!6H', identifier, 0x100, 1, 0, 0, 0) + question + b'\0' + struct.pack('!HH', qtype, 1)
+    family = socket.AF_INET6 if ipaddress.ip_address(server).version == 6 else socket.AF_INET
+    with socket.socket(family, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(timeout)
+        sock.connect((server, port))
+        sock.send(packet)
+        response = sock.recv(4096)
+    rid, flags, questions, answers, _, _ = struct.unpack('!6H', response[:12])
+    if rid != identifier or not flags & 0x8000 or questions != 1 or answers > 128:
+        raise ValueError('Unexpected DNS response')
+    name, offset = _dns_name(response, 12)
+    if name.lower() != hostname.lower() or response[offset:offset + 4] != struct.pack('!HH', qtype, 1):
+        raise ValueError('DNS question mismatch')
+    offset += 4
+    if flags & 0x200:
+        return {'status': 'truncated', 'answers': []}
+    rcode = flags & 15
+    if rcode:
+        return {'status': {3: 'nxdomain', 2: 'servfail', 5: 'refused'}.get(rcode, 'rcode_' + str(rcode)), 'answers': []}
+    values = []
+    for _ in range(answers):
+        _, offset = _dns_name(response, offset)
+        rtype, rclass, _, length = struct.unpack('!HHIH', response[offset:offset + 10])
+        offset += 10
+        if offset + length > len(response):
+            raise ValueError('Truncated DNS answer')
+        if rclass == 1 and rtype == qtype:
+            if kind in ('A', 'AAAA') and length == (4 if kind == 'A' else 16):
+                address = ipaddress.ip_address(response[offset:offset + length])
+                # Recognize translated as well as mapped IPv6 Fake-IP ranges.
+                embedded = (ipaddress.IPv4Address(int(address) & 0xffffffff)
+                            if address.version == 6 and address in ipaddress.ip_network('::ffff:0:0:0/96') else address)
+                if address.version == 6 and address.ipv4_mapped:
+                    embedded = address.ipv4_mapped
+                values.append({'address': str(address), 'is_global': address.is_global,
+                    'synthetic_range': embedded.version == 4 and embedded in ipaddress.ip_network('198.18.0.0/15')})
+            elif kind == 'MX' and length >= 3:
+                exchange, _ = _dns_name(response, offset + 2)
+                values.append({'preference': struct.unpack('!H', response[offset:offset + 2])[0], 'exchange': exchange})
+        offset += length
+    return {'status': 'answer' if values else 'no_answer', 'answers': values[:8]}
+
+
+def runtime_dns_diagnostics(result, *, budget=6.0, resolv_path='/etc/resolv.conf', hostnames=None,
+                            query_attempts=1):
+    """Diagnose failed network-dependent tests in their actual container.
+
+    Queries contain only observed hostname literals and a reserved .invalid
+    negative control. This observes DNS semantics, not application causality.
+    No imports, resolver overrides, or modifications to test outcomes. Preflight
+    may retry transient queries, retaining completed queries in the same probe.
+    """
+    traces = '\n'.join((str(f.get('traceback', '')) + '\n' +
+                        str(f.get('timeout_context', {}).get('stack_head', '')))[:16000] for f in
+                       (result.get('failures', []) + result.get('timeouts', []))[:8])
+    # Process output may hold an unstructured network exception, but arbitrary
+    # footer/documentation URLs must not displace the failing request host.
+    output = str(result.get('stderr', ''))[-4000:] + '\n' + str(result.get('stdout', ''))[-4000:]
+    traces += '\n' + '\n'.join(line for line in output.splitlines() if re.search(
+        r'\b(?:NameResolutionError|gaierror|ConnectionError|ConnectTimeout|ReadTimeout|ProxyError|unexpected EOF)\b', line))
+    endpoint_hosts = []
+    endpoint_sources = []
+    for index, failure in enumerate(result.get('failures', [])[:8]):
+        observed = failure.get('http_evidence', {})
+        if (observed.get('scope') != 'same_test_process_passive' or any(
+                observed.get(key) != failure.get(key) for key in ('nodeid', 'phase', 'python'))):
+            continue
+        responses = list(reversed(observed.get('responses', [])[-32:]))
+        responses.sort(key=lambda item: item.get('status', 0) < 400)
+        for response in (list(reversed(observed.get('pending_requests', [])[-16:])) +
+                         list(reversed(observed.get('incomplete_requests', [])[-16:])) + responses):
+            for url in response.get('request_urls', [])[:16]:
+                try:
+                    parsed = urlsplit(url)
+                    host = parsed.hostname
+                    if parsed.scheme not in {'http', 'https'} or not host:
+                        continue
+                except (ValueError, TypeError):
+                    continue
+                endpoint_hosts.append(host)
+                endpoint_sources.append({'hostname': host.lower().rstrip('.'), 'failure_index': index,
+                                         'nodeid': failure.get('nodeid'), 'response_id': response.get('id')})
+    names = re.findall(r'(?:https?://|[\w.+-]+@)([A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z][A-Za-z0-9-]*)', traces)
+    names += re.findall(r"\bhost(?:name)?=['\"]([A-Za-z0-9][A-Za-z0-9.-]+)['\"]", traces)
+    names = list(dict.fromkeys(endpoint_hosts[:1] + names + endpoint_hosts[1:]))
+    network_error = re.search(r'\b(?:DNS|NXDOMAIN|gaierror|NameResolutionError|check_deliverability|'
+                              r'ConnectionError|ConnectTimeout|ReadTimeout|No internet connection)\b', traces)
+    # Per-test timeout stacks need not contain an exception message or a URL.
+    network_error = network_error or re.search(r'(?:http/client|urllib3/connectionpool|requests/(?:sessions|adapters))\.py', traces)
+    if not names and not network_error and hostnames is None:
+        return None
+    target_source = 'same_test_process_http_then_failure_text' if endpoint_hosts else 'failure_text'
+    if hostnames is not None:
+        names, target_source = hostnames, 'controller_preflight'
+    elif not names:
+        try:
+            names = json.loads(os.environ.get('REPO_ENV_AGENT_NETWORK_HOSTS', '[]'))
+        except ValueError:
+            names = []
+        target_source = 'repository_url_literals'
+    if not isinstance(names, list):
+        names = []
+    names = [name.lower().rstrip('.') for name in names if isinstance(name, str)
+             and len(name) <= 253 and '.' in name and all(
+                 re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', label)
+                 for label in name.rstrip('.').split('.'))]
+    names = list(dict.fromkeys(names))[:3]
+    policy = os.environ.get('REPO_ENV_AGENT_NETWORK_POLICY', 'unknown')
+    data = {'scope': 'same_test_container_after_execution', 'network_policy': policy,
+            'causality': 'unconfirmed', 'target_source': target_source, 'hostnames': names,
+            'queries': [], 'findings': [], 'status': 'observed'}
+    data['endpoint_sources'] = [s for s in endpoint_sources if s['hostname'] in names]
+    if type(query_attempts) is not int or not 1 <= query_attempts <= 3:
+        raise ValueError('DNS query attempts must be between 1 and 3')
+    if policy == 'none':
+        return {**data, 'status': 'disabled_by_network_policy'}
+    started = time.monotonic()
+    servers = []
+    try:
+        text = _bounded_text(Path(resolv_path), 8192)
+        for server in re.findall(r'(?m)^\s*nameserver\s+(\S+)', text):
+            try:
+                servers.append(str(ipaddress.ip_address(server)))
+            except ValueError:
+                continue
+        data['nameservers'] = list(dict.fromkeys(servers))[:3]
+        control = 'rea-' + os.urandom(8).hex() + '.invalid'
+        # Retry only transient queries. Successful controls/answers retain the
+        # same resolver, nonce and probe identity across all retry waves.
+        kinds = ('A', 'AAAA') if hostnames is not None else ('A', 'AAAA', 'MX')
+        pending = [{'hostname': hostname, 'type': kind, 'server': server,
+                    'negative_control': hostname == control, 'status': 'not_attempted', 'answers': []}
+                   for kind in kinds for hostname in [control, *names] for server in data['nameservers']]
+        data['queries'] = pending[:]
+        for attempt in range(1, query_attempts + 1):
+            retry = []
+            for item in pending:
+                remaining = budget - (time.monotonic() - started)
+                if remaining <= 0:
+                    data['status'] = 'budget_exhausted'
+                    return data
+                timeout = min(0.75 * 2 ** (attempt - 1), remaining)
+                try:
+                    answer = _dns_query(item['server'], item['hostname'], item['type'], timeout)
+                except socket.timeout:
+                    answer = {'status': 'timeout', 'answers': []}
+                except Exception as exc:
+                    answer = {'status': 'unavailable', 'error': type(exc).__name__, 'answers': []}
+                item.pop('error', None)
+                item.update(answer)
+                item.setdefault('attempts', []).append({'attempt': attempt, 'timeout_seconds': timeout, **answer})
+                if answer['status'] in {'timeout', 'servfail'} or (
+                        answer['status'] == 'unavailable' and answer.get('error') in {'OSError', 'ConnectionRefusedError'}):
+                    retry.append(item)
+                if item['negative_control'] and item['status'] == 'answer':
+                    if 'reserved_domain_resolved' not in data['findings']:
+                        data['findings'].append('reserved_domain_resolved')
+                if any(a.get('synthetic_range') for a in item['answers']):
+                    if 'synthetic_address' not in data['findings']:
+                        data['findings'].append('synthetic_address')
+                if hostnames is not None and data['findings']:
+                    return data  # A semantic failure cannot be repaired by retrying DNS.
+            pending = retry
+            if not pending:
+                break
+        if not servers:
+            data['status'] = 'no_nameservers'
+    except Exception as exc:
+        data.update(status='unavailable', error=type(exc).__name__)
+    finally:
+        data['duration_seconds'] = round(time.monotonic() - started, 3)
+    return data
+
+
+def repair_dependency_evidence():
+    """Observe requested versions in this failing interpreter, never a parent inventory."""
+    try:
+        owners = json.loads(os.environ.get('REPO_ENV_REPAIR_PACKAGES', '{}'))
+        names = owners.get(sys.prefix, [])
+        if not isinstance(names, list):
+            return []
+        result = []
+        for name in names[:64]:
+            if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', name):
+                continue
+            try:
+                version = _metadata.version(name)
+            except Exception:
+                continue
+            result.append({'name': name, 'version': str(version), 'python': sys.executable,
+                'environment': sys.prefix, 'source': 'requested_repair_metadata_in_failing_interpreter',
+                'relation': 'requested_repair_constraint', 'causality': 'unconfirmed'})
+        return result
+    except (AttributeError, TypeError, ValueError):
+        return []
+
+
+def progress(stage, **details):
+    """stderr carries progress; stdout remains a single final JSON document."""
+    print('[auto-env-progress] ' + json.dumps({'stage': stage, **details}, ensure_ascii=False),
+          file=sys.stderr, flush=True)
+
+
+class _NativeOutputProgress:
+    """Forward bounded native output without changing the final stdout protocol."""
+
+    def __init__(self, mode):
+        self.mode = mode
+        self.started = time.monotonic()
+        self.last_output_at = None
+        self.output_bytes = 0
+        self.latest = {}
+        self.decoders = {name: codecs.getincrementaldecoder('utf-8')('replace')
+                         for name in ('stdout', 'stderr')}
+        self.pending = {name: '' for name in self.decoders}
+        self.excerpt_truncated = {name: False for name in self.decoders}
+        self.next_emit = {name: 0.0 for name in self.decoders}
+        self.remaining_bytes = OUTPUT_LIMIT
+        self.remaining_events = 128
+        self.forwarding_truncated = False
+
+    def __call__(self, name, data):
+        self.last_output_at = time.monotonic()
+        self.output_bytes += len(data)
+        self._append(name, self.decoders[name].decode(data))
+        if self.last_output_at >= self.next_emit[name]:
+            self.flush(name)
+            self.next_emit[name] = self.last_output_at + 0.5
+
+    def _append(self, name, text):
+        if not text:
+            return
+        self.latest = {'stream': name, 'text': (self.latest.get('text', '') + text)[-512:]
+                       if self.latest.get('stream') == name else text[-512:]}
+        combined = self.pending[name] + text
+        self.excerpt_truncated[name] |= len(combined) > 2048
+        self.pending[name] = combined[-2048:]
+
+    def flush(self, name=None):
+        for stream in (name,) if name else self.pending:
+            text = self.pending[stream]
+            if not text:
+                continue
+            details = {'requested_mode': self.mode, 'stream': stream, 'text': text,
+                       'output_excerpt_truncated': self.excerpt_truncated[stream]}
+            size = len(_json_text({'stage': 'native_output', **details}).encode('utf-8'))
+            if self.remaining_events and size <= self.remaining_bytes:
+                progress('native_output', **details)
+                self.remaining_bytes -= size
+                self.remaining_events -= 1
+            else:
+                self.forwarding_truncated = True
+            self.pending[stream] = ''
+            self.excerpt_truncated[stream] = False
+
+    def finish(self):
+        for name, decoder in self.decoders.items():
+            self._append(name, decoder.decode(b'', final=True))
+        self.flush()
+
+    def summary(self):
+        now = time.monotonic()
+        return {'native_output_bytes': self.output_bytes,
+                'output_idle_seconds': round(now - (self.last_output_at or self.started), 1),
+                'latest_output': self.latest or None,
+                'output_forwarding_truncated': self.forwarding_truncated}
+
+
+def _diagnostic_excerpt(text, limit):
+    """Retain causal lines before bounding captured output, including its middle."""
+    if len(text) <= limit:
+        return text
+    marker = '\n[diagnostic output truncated]\n'
+    budget = max(0, limit - len(marker) * 2)
+    context, remaining = [], budget // 2
+    pattern = r'(?im)^.*(?:Error|Exception|Warning:|Failed|Missing libraries|unexpected EOF|HTTP [45]\d\d|lib[\w.-]+\.so).*$'
+    for match in re.finditer(pattern, text):
+        line = text[max(0, match.start() - 160):match.end() + 320]
+        context.append(line[:remaining])
+        remaining -= min(len(line) + 1, remaining)
+        if remaining <= 0:
+            break
+    middle = '\n'.join(context)[:budget // 2]
+    edge = max(0, (budget - len(middle)) // 2)
+    return text[:edge] + marker + middle + marker + text[-edge:] if edge else middle[:limit]
+
+
+def command(argv: list[str], *, cwd: str | None = None,
+            timeout: float = 300, env: dict[str, str] | None = None,
+            on_progress=None, watchdog=None, output_limit: int = OUTPUT_LIMIT,
+            on_output=None, on_timeout=None) -> dict:
+    """Capture output without unbounded memory, killing the process group on timeout."""
+    start = time.monotonic()
+    buffers = {'stdout': bytearray(), 'stderr': bytearray()}
+    truncated = {'stdout': False, 'stderr': False}
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=True)
+    except OSError as exc:
+        return {'returncode': None, 'timed_out': False, 'stdout': '',
+                'stderr': str(exc), 'infrastructure_error': type(exc).__name__}
+
+    timed_out = False
+    deadline_failure = None
+    next_progress = PROGRESS_INTERVAL
+    next_watchdog = 0.2
+    exited_at = killed_at = None
+    drain_truncated = False
+    selector = selectors.DefaultSelector()
+    for key in buffers:
+        selector.register(getattr(proc, key), selectors.EVENT_READ, key)
+
+    def terminate():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, AttributeError):
+            if proc.poll() is None:
+                proc.kill()
+
+    try:
+        while selector.get_map() or proc.poll() is None:
+            for key, _ in selector.select(timeout=0.05):
+                # Read available bytes immediately: buffered read(8192) can
+                # withhold a short traceback until every inheriting writer exits.
+                data = os.read(key.fileobj.fileno(), 65536)
+                if not data:
+                    selector.unregister(key.fileobj)
+                    continue
+                if on_output is not None:
+                    on_output(key.data, data)
+                buffer = buffers[key.data]
+                buffer.extend(data)
+                if len(buffer) > output_limit:
+                    truncated[key.data] = True
+                    del buffer[:-output_limit]
+            now = time.monotonic()
+            elapsed = now - start
+            if proc.poll() is not None and exited_at is None:
+                exited_at = now
+            if exited_at is None and killed_at is None:
+                if watchdog and elapsed >= next_watchdog:
+                    deadline_failure = watchdog()
+                    next_watchdog = elapsed + 0.2
+                    if deadline_failure and hasattr(signal, 'SIGUSR1') and deadline_failure.get('stack_signal') == signal.SIGUSR1:
+                        try:
+                            os.kill(deadline_failure['test_pid'], signal.SIGUSR1)
+                            time.sleep(0.1)
+                        except (OSError, KeyError):
+                            pass
+                if elapsed >= timeout or deadline_failure:
+                    timed_out = True
+                    if on_timeout is not None:
+                        try:
+                            on_timeout()
+                        except Exception:
+                            pass  # Advisory evidence cannot prevent termination.
+                    terminate()
+                    killed_at = time.monotonic()
+                elif on_progress and elapsed >= next_progress:
+                    on_progress(round(elapsed, 1))
+                    next_progress = elapsed + PROGRESS_INTERVAL
+            drain_started = killed_at if killed_at is not None else exited_at
+            if drain_started is not None and time.monotonic() - drain_started >= 1:
+                drain_truncated = bool(selector.get_map())
+                if drain_truncated:
+                    terminate()
+                break
+    finally:
+        selector.close()
+        for key in buffers:
+            getattr(proc, key).close()
+        if proc.poll() is None:
+            terminate()
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            drain_truncated = True
+    if env and env.get('REPO_ENV_STARTUP_REPORTS'):
+        _record_process_exit(Path(env['REPO_ENV_STARTUP_REPORTS']), proc.pid, os.getpid(), proc.returncode,
+                             scope='invocation')
+    return {'returncode': proc.returncode, 'timed_out': timed_out,
+            **({'timeout_reason': 'per_test', 'per_test_timed_out': True,
+                'timeout_test': deadline_failure['active_test'],
+                'timeout_session_key': deadline_failure.get('resume_key'),
+                'timeout_python': deadline_failure.get('python_executable'),
+                'timeout_environment': deadline_failure.get('python_prefix'),
+                'timeout_session': copy.deepcopy(deadline_failure.get('native_session')),
+                'test_timeout_seconds': deadline_failure['test_timeout_seconds'],
+                'timeout_stack_path': deadline_failure.get('stack_path'),
+                'timeout_stack_offset': deadline_failure.get('stack_offset', 0),
+                'timeout_http_path': deadline_failure.get('http_snapshot_path'),
+                'timeout_decision': copy.deepcopy(deadline_failure.get('timeout_decision', {})),
+                'timeout_owner': {key: deadline_failure.get(key) for key in (
+                    'active_test', 'active_test_started_at', 'test_pid', 'resume_key')},
+                'timeout_snapshot': deadline_failure['_aggregate_snapshot']}
+               if deadline_failure else {'timeout_reason': 'total'} if timed_out else {}),
+            'stdout': bytes(buffers['stdout']).decode('utf-8', 'replace'),
+            'stderr': bytes(buffers['stderr']).decode('utf-8', 'replace'),
+            'output_truncated': any(truncated.values()) or drain_truncated,
+            'stdout_truncated': truncated['stdout'] or drain_truncated,
+            'stderr_truncated': truncated['stderr'] or drain_truncated,
+            'drain_truncated': drain_truncated,
+            'duration_seconds': round(time.monotonic() - start, 3)}
+
+
+def _bounded_text(path, limit):
+    """Read data only; oversized or non-file sources are explicitly unavailable."""
+    if not path.is_file() or path.is_symlink():
+        raise ValueError('not a regular observation file')
+    with path.open('rb') as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('observation file exceeds byte limit')
+    return data.decode('utf-8', 'replace')
+
+
+def _distribution_origin(dist, budget=None):
+    """Preserve PEP 610 source identity without importing or fetching anything."""
+    location = getattr(dist, '_path', None)
+    if not isinstance(location, Path) or not location.is_dir():
+        return {'direct_url_status': 'unavailable'}
+    path = location / 'direct_url.json'
+    if not path.exists() and not path.is_symlink():
+        return {'direct_url_status': 'absent'}
+    try:
+        if budget is not None and budget[0] <= 0:
+            return {'direct_url_status': 'observation_limit'}
+        text = _bounded_text(path, min(8192, budget[0]) if budget is not None else 8192)
+        if budget is not None:
+            budget[0] -= len(text.encode('utf-8'))
+        value = json.loads(text)
+        if not isinstance(value, dict) or not isinstance(value.get('url'), str):
+            raise ValueError('Invalid direct URL metadata')
+        return {'direct_url': value, 'direct_url_status': 'recorded'}
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        return {'direct_url_status': 'unavailable', 'direct_url_error': type(exc).__name__}
+
+
+def _source_project_root(metadata):
+    """Observe the nearest packaging boundary without executing project code."""
+    for directory in islice(metadata.absolute().parents, 32):
+        if directory.name in ('site-packages', 'dist-packages'):
+            return None  # An installed egg inside a repository venv is not source metadata.
+        if any((directory / name).is_file() and not (directory / name).is_symlink()
+               for name in ('pyproject.toml', 'setup.py', 'setup.cfg')):
+            return str(directory)
+    return None
+
+
+def _distribution_details(dist, budget=None, source_budget=None):
+    """Observe installed metadata without importing the package or following URLs."""
+    origin = _distribution_origin(dist, source_budget)
+    if budget is not None and budget[0] <= 0:
+        return {**origin, 'metadata_status': 'aggregate_observation_limit'}
+    try:
+        # PathDistribution exposes this concrete metadata directory; other
+        # providers (including zip distributions) remain explicitly unavailable.
+        location = getattr(dist, '_path', None)
+        if not isinstance(location, Path):
+            return {**origin, 'metadata_status': 'unsupported_distribution_provider'}
+        path = location / 'METADATA' if location.is_dir() else location
+        if not path.is_file() and location.is_dir():
+            path = location / 'PKG-INFO'
+        parsed = Parser().parsestr(_bounded_text(path, 131072), headersonly=True)
+        requires = parsed.get_all('Requires-Dist', [])
+        urls = parsed.get_all('Project-URL', [])
+        result = {**origin, 'name': str(parsed.get('Name', ''))[:256],
+                  'version': str(parsed.get('Version', ''))[:256],
+                  'metadata_path': str(path), 'install_location': str(dist.locate_file('')),
+                  'requires_dist': [str(value)[:500] for value in requires[:32]],
+                  'requires_python': str(parsed.get('Requires-Python', ''))[:256],
+                  'project_urls': [str(value)[:500] for value in urls[:8]],
+                  'homepage': str(parsed.get('Home-page', ''))[:500],
+                  'metadata_fields_truncated': (len(requires) > 32 or len(urls) > 8
+                      or any(len(str(value)) > 500 for value in requires[:32] + urls[:8]))}
+        if location.name.endswith('.egg-info'):
+            result['source_project_root'] = _source_project_root(location)
+        size = len(_json_text(result).encode('utf-8'))
+        if budget is not None:
+            if size > budget[0]:
+                budget[0] = 0
+                return {**origin, 'metadata_status': 'aggregate_observation_limit'}
+            budget[0] -= size
+        return result
+    except (OSError, ValueError, TypeError) as exc:
+        return {**origin, 'metadata_status': 'unavailable', 'metadata_error': type(exc).__name__}
+
+
+def declared_runtime_requirements(environment):
+    """Known library adapters activated only by an explicit runtime declaration."""
+    backend = environment.get('MPLBACKEND', '')
+    toolkits = {'tkagg': 'tk', 'tkcairo': 'tk', 'qtagg': 'qt', 'qt5agg': 'qt',
+                'qtcairo': 'qt', 'qt5cairo': 'qt', 'gtk3agg': 'gtk3',
+                'gtk3cairo': 'gtk3', 'gtk4agg': 'gtk4', 'gtk4cairo': 'gtk4',
+                'wxagg': 'wx', 'wxcairo': 'wx', 'wx': 'wx', 'macosx': 'macosx'}
+    toolkit = toolkits.get(backend.lower()) if isinstance(backend, str) else None
+    if not toolkit:
+        return []  # Agg, file renderers and custom backends imply no GUI provider.
+    return [{'capability': 'matplotlib_interactive_backend', 'requested': backend,
+             'toolkit': toolkit, 'source': 'MPLBACKEND=' + backend,
+             'requires': ['native toolkit libraries/bindings', 'working display or supported offscreen platform',
+                          'GUI event-loop timer'],
+             'lifecycle': 'Display plugins require real OS executables. Background processes from '
+                          'image installation do not survive into fresh validation containers.'}]
+
+
+def runtime_capability_inventory():
+    """Inspect native prerequisites without importing a renderer before fixtures.
+
+    Missing displays are advisory here: pytest plugins/runtime setup can supply
+    them later. A failed toolkit import is concrete native dependency evidence.
+    """
+    observations = []
+    for requirement in declared_runtime_requirements(os.environ):
+        item = {**requirement, 'phase': 'inventory', 'status': 'unverified',
+                'python': sys.executable, 'display_configured': bool(os.environ.get('DISPLAY')),
+                'wayland_configured': bool(os.environ.get('WAYLAND_DISPLAY')),
+                'executables': {name: shutil.which(name) for name in ('Xvfb', 'xauth')},
+                'instruction': 'Verify the actual backend and event loop inside the test session after '
+                               'its fixtures/plugins start. Installing a Python plugin is not proof '
+                               'that its native executable or shared libraries exist.'}
+        if requirement['toolkit'] == 'tk':
+            # Native stdlib capability, independent of a repository module with
+            # the same name or PYTHONPATH used for the authored tests.
+            checked = command([sys.executable, '-I', '-c', 'import tkinter; print(tkinter.TkVersion)'], timeout=15)
+            item['toolkit_import'] = checked
+            if checked.get('returncode') not in (None, 0) and not checked.get('timed_out'):
+                item['status'] = 'missing_native_prerequisite'
+        observations.append(item)
+    return observations
+
+
+def _observe_runtime_capabilities():
+    """Record already loaded GUI state; never import/switch a test's backend."""
+    requirements = declared_runtime_requirements(os.environ)
+    if not requirements:
+        return
+    mpl = sys.modules.get('matplotlib')
+    pyplot = sys.modules.get('matplotlib.pyplot')
+    backend_module = vars(pyplot).get('_backend_mod') if isinstance(pyplot, types.ModuleType) else None
+    if backend_module is None or not isinstance(mpl, types.ModuleType):
+        return
+    params = vars(mpl).get('rcParams')
+    actual = dict.get(params, 'backend') if isinstance(params, dict) else None
+    if not isinstance(actual, str):
+        return
+    canvas = getattr(backend_module, 'FigureCanvas', None)
+    timer = getattr(canvas, '_timer_cls', None)
+    bases = sys.modules.get('matplotlib.backend_bases')
+    base_timer = vars(bases).get('TimerBase') if isinstance(bases, types.ModuleType) else None
+    timer_start = getattr(timer, '_timer_start', None)
+    _REPORT['runtime_capabilities'] = [{**requirements[0], 'phase': 'test_session',
+        'status': 'matched' if actual.lower() == requirements[0]['requested'].lower() else 'backend_mismatch',
+        'effective_backend': actual, 'canvas': getattr(canvas, '__name__', None),
+        'timer_class': getattr(timer, '__name__', None),
+        'timer_start_implemented': (timer_start is not getattr(base_timer, '_timer_start', None)
+                                    if timer_start is not None and base_timer is not None else None),
+        'python': sys.executable, 'display_configured': bool(os.environ.get('DISPLAY')),
+        'wayland_configured': bool(os.environ.get('WAYLAND_DISPLAY')),
+        'nodeid': _REPORT.get('active_test'),
+        'instruction': 'Passive observation of the test process. A mismatch can explain an event-loop '
+                       'failure; check native libraries and display lifecycle before changing versions. '
+                       'Repository code may deliberately switch backends; original test results remain authoritative.'}]
+
+
+def project_distribution_observation(root=None, packages=None):
+    """Separate source metadata from installed metadata without importing a project.
+
+    An egg-info directory on sys.path can shadow an installed wheel's metadata
+    just as source imports can shadow its modules. Keep both identities. Scan
+    packaging boundaries, not arbitrary fixture/vendor trees; absence of source
+    metadata does not imply that an application needs to be installed.
+    """
+    root = Path(root or os.environ.get('REPO_ENV_SOURCE_ROOT') or
+                ('/workspace' if Path('/workspace').is_dir() else Path.cwd())).resolve()
+    result = {'python': sys.executable, 'python_prefix': sys.prefix,
+              'source_root': str(root), 'projects': [], 'truncated': False}
+    normalize = lambda name: re.sub(r'[-_.]+', '-', name).lower()
+    if packages is None:
+        packages = []
+        budget = [262144]
+        origin_budget = [131072]
+        for index, dist in enumerate(_FilesystemMetadata.distributions()):
+            if index >= 20000:
+                result['truncated'] = True
+                break
+            packages.append(_distribution_details(dist, budget, origin_budget))
+    roots = {root}
+    cwd = Path.cwd().resolve()
+    if _is_relative_to(cwd, root):
+        boundary = _source_project_root(cwd / '__metadata__')
+        if boundary and _is_relative_to(Path(boundary), root):
+            roots.add(Path(boundary))
+    for package in packages:
+        direct = package.get('direct_url') or {}
+        if isinstance(direct.get('dir_info'), dict):
+            try:
+                url = urlsplit(direct.get('url', ''))
+            except ValueError:
+                continue
+            if url.scheme == 'file' and url.netloc in ('', 'localhost'):
+                local = Path(unquote(url.path))
+                if not local.is_symlink() and _is_relative_to(local.resolve(), root):
+                    roots.add(local.resolve())
+    budget = [131072]
+    for project in sorted(roots)[:32]:
+        if not any((project / marker).is_file() and not (project / marker).is_symlink()
+                   for marker in ('pyproject.toml', 'setup.py', 'setup.cfg')):
+            continue
+        for folder in (project, project / 'src'):
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            entries = list(islice(folder.iterdir(), 4097))
+            result['truncated'] |= len(entries) > 4096
+            for path in sorted(entries[:4096]):
+                if not path.name.endswith('.egg-info') or path.is_symlink():
+                    continue
+                if len(result['projects']) >= 64:
+                    result['truncated'] = True
+                    break
+                source = _distribution_details(_PathDistribution(path), budget)
+                if not source.get('name') or not source.get('version'):
+                    result.setdefault('unavailable_metadata', []).append(str(path))
+                    continue
+                # Do not let nested packaging boundaries claim a parent's egg-info.
+                if source.get('source_project_root') != str(project):
+                    continue
+                installed = [p for p in packages if p.get('name') and
+                    normalize(p['name']) == normalize(source['name']) and
+                    p.get('metadata_path') != source.get('metadata_path') and
+                    not p.get('source_project_root')]
+                if any(p.get('metadata_status') or not p.get('version') for p in installed):
+                    result.setdefault('unavailable_metadata', []).append(source['name'] + ': installed metadata')
+                result['projects'].append({'source': source, 'installed': installed})
+    result['truncated'] |= len(roots) > 32
+    return result
+
+
+def inventory() -> dict:
+    packages = []
+    editable = []
+    truncated = False
+    metadata_budget = [262144]
+    source_budget = [262144]
+    for index, dist in enumerate(_metadata.distributions()):
+        if index >= 20000:
+            truncated = True
+            break
+        packages.append({'name': (dist.metadata.get('Name') or '')[:256],
+                         'version': str(dist.version)[:256], **_distribution_details(dist, metadata_budget, source_budget)})
+        direct = packages[-1].get('direct_url', {})
+        if isinstance(direct.get('dir_info'), dict) and direct['dir_info'].get('editable'):
+            editable.append(dist.metadata.get('Name') or '')
+    packages.sort(key=lambda item: item['name'].lower())
+    try:
+        has_pip = importlib.util.find_spec('pip') is not None
+    except (ValueError, ImportError):
+        has_pip = False
+    if has_pip:
+        pip_check = {'available': True, 'method': 'target_pip',
+                     'checked_python': sys.executable,
+                     **command([sys.executable, '-m', 'pip', 'check'], timeout=90)}
+    elif Path('/opt/tools/pip/bin/python').is_file():
+        # uv sync may correctly remove pip from a locked target environment.
+        # A separate pip checks that target without altering its package inventory.
+        pip_check = {'available': True, 'method': 'isolated_pip',
+                     'checked_python': sys.executable,
+                     **command(['/opt/tools/pip/bin/python', '-m', 'pip',
+                                '--python', sys.executable, 'check'], timeout=90)}
+    else:
+        pip_check = {'available': False, 'method': 'unavailable',
+                     'checked_python': sys.executable, 'returncode': None,
+                     'timed_out': False, 'stdout': '', 'stderr': ''}
+    assets = []
+    asset_paths = list(Path('/opt/env-agent-wheels').glob('*'))
+    asset_paths += [Path('/opt/env-agent-runtime.env')]
+    profiles = []
+    for receipt in sorted(Path('/opt/env-agent-profiles').glob('*/profile.json')):
+        profiles.append(json.loads(receipt.read_text()))
+        asset_paths += [p for p in receipt.parent.iterdir() if p.is_file()]
+    for path in sorted(asset_paths):
+        if path.is_file() and not path.is_symlink():
+            sha = hashlib.sha256()
+            with path.open('rb') as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                    sha.update(chunk)
+            asset = {'path': str(path), 'bytes': path.stat().st_size, 'sha256': sha.hexdigest()}
+            if path.suffix == '.whl':
+                asset['wheel_metadata'] = _wheel_asset_metadata(path)
+            assets.append(asset)
+    contexts = {}
+    context_roots = {Path('/opt/tools'), Path('/workspace/.tox'), Path('/workspace/.nox'),
+                     Path('/workspace/.pixi/envs')}
+    # Also cover environments beside a nested Pixi manifest. sys.prefix is the
+    # actual test interpreter, not a guessed project virtualenv location.
+    prefix = Path(sys.prefix)
+    if prefix.parent.name == 'envs' and prefix.parent.parent.name == '.pixi':
+        context_roots.add(prefix.parent)
+    for root in sorted(context_roots):
+        for site in sorted(root.glob('*/lib/python*/site-packages')):
+            contexts[str(site)] = sorted([{'name': d.metadata.get('Name', ''), 'version': d.version,
+                                          **_distribution_details(d, metadata_budget, source_budget)}
+                                         for d in _metadata.distributions(path=[str(site)])], key=lambda p: p['name'].lower())
+    system = command(['dpkg-query', '-W', '-f=${Package}=${Version}\\n'], timeout=30) if shutil.which('dpkg-query') else {}
+    try:
+        project_identity = {'project_distributions': [project_distribution_observation(packages=packages)]}
+    except (OSError, ValueError, TypeError) as exc:
+        project_identity = {'project_distribution_observation_error': type(exc).__name__}
+    return {'schema_version': 1, 'kind': 'inventory',
+            'python': {'version': platform.python_version(), 'executable': sys.executable,
+                       'prefix': sys.prefix,
+                       'implementation': platform.python_implementation()},
+            'packages': packages, 'editable_packages': editable,
+            **project_identity,
+            'packages_truncated': truncated, 'pip_check': pip_check, 'runtime_assets': assets,
+            'dependency_profiles': profiles,
+            'executable_search_path': os.environ.get('PATH', ''),
+            'environment_packages': contexts,
+            'runtime_capabilities': runtime_capability_inventory(),
+            'runtime_identity': {'uid': os.getuid(), 'gid': os.getgid(),
+                                 'euid': os.geteuid(), 'egid': os.getegid(),
+                                 'home': os.environ.get('HOME')},
+            'system_packages': sorted(system.get('stdout', '').splitlines()) if system.get('returncode') == 0 else []}
+
+
+def _wheel_asset_metadata(path):
+    """Read bounded wheel headers as data; never extract or import the archive."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as archive:
+            infos = archive.infolist()
+            if len(infos) > 20000:
+                raise ValueError('wheel entry observation limit')
+            metadata = [entry for entry in infos if re.fullmatch(r'[^/]+\.dist-info/METADATA', entry.filename)]
+            headers = [entry for entry in infos if re.fullmatch(r'[^/]+\.dist-info/WHEEL', entry.filename)]
+            if (len(metadata) != 1 or len(headers) != 1
+                    or metadata[0].filename.rsplit('/', 1)[0] != headers[0].filename.rsplit('/', 1)[0]):
+                raise ValueError('wheel requires one matching metadata/header pair')
+            parsed = []
+            for entry in (metadata[0], headers[0]):
+                if entry.file_size > 131072 or entry.flag_bits & 1:
+                    raise ValueError('wheel header exceeds observation limit or is encrypted')
+                with archive.open(entry) as stream:
+                    text = stream.read(131073)
+                if len(text) > 131072:
+                    raise ValueError('wheel header observation limit')
+                parsed.append(Parser().parsestr(text.decode('utf-8'), headersonly=True))
+            tags = parsed[1].get_all('Tag', [])
+            if len(tags) > 64 or any(len(str(tag)) > 256 for tag in tags):
+                raise ValueError('wheel tag observation limit')
+            name, version = str(parsed[0].get('Name', '')), str(parsed[0].get('Version', ''))
+            if len(name) > 256 or len(version) > 256 or len(metadata[0].filename) > 512:
+                raise ValueError('wheel identity observation limit')
+            return {'status': 'recorded', 'name': name, 'version': version,
+                    'tags': sorted(str(tag) for tag in tags),
+                    'dist_info': metadata[0].filename.rsplit('/', 1)[0]}
+    except (OSError, ValueError, KeyError, UnicodeError, zipfile.BadZipFile, RuntimeError) as exc:
+        return {'status': 'unavailable', 'error': type(exc).__name__}
+
+
+def _condition_guard_kind(node: ast.AST) -> str:
+    """Classify conditional imports without ast.unparse (Python 3.8 compatible)."""
+    dotted = set()
+    names = set()
+    for part in ast.walk(node):
+        if isinstance(part, ast.Name):
+            names.add(part.id)
+            dotted.add(part.id)
+        elif isinstance(part, ast.Attribute):
+            attrs: list[str] = []
+            current = part
+            while isinstance(current, ast.Attribute):
+                attrs.append(current.attr)
+                current = current.value
+            if isinstance(current, ast.Name):
+                value = current.id + '.' + '.'.join(reversed(attrs))
+                dotted.add(value)
+                names.add(current.id)
+    if 'TYPE_CHECKING' in names or any(value.endswith('.TYPE_CHECKING') for value in dotted):
+        return 'type_checking'
+    if any(
+        value == 'sys.platform' or value == 'os.name' or value == 'sys.version_info'
+        or value.startswith('platform.')
+        for value in dotted
+    ):
+        return 'platform_or_python_version'
+    return 'conditional'
+
+
+class ImportVisitor(ast.NodeVisitor):
+    def __init__(self, filename: str):
+        self.filename = filename
+        self.guards: list[str] = []
+        self.imports: list[dict] = []
+        self.truncated = False
+        self.import_skip_roots: set[str] = set()
+
+    def visit_Module(self, node):
+        # Recognize only unconditional literal calls through an imported pytest
+        # binding. A call in a function/branch or through a shadowed name does
+        # not establish a module-level gate. Runtime skips still require repair.
+        aliases = {}
+        for child in node.body:
+            value = (child.value if isinstance(child, (ast.Expr, ast.Assign, ast.AnnAssign)) else None)
+            gate = None
+            if isinstance(value, ast.Call) and value.args:
+                function = value.func
+                known = (isinstance(function, ast.Name) and aliases.get(function.id) == 'importorskip'
+                    or isinstance(function, ast.Attribute) and function.attr == 'importorskip'
+                    and isinstance(function.value, ast.Name) and aliases.get(function.value.id) == 'pytest')
+                argument = value.args[0]
+                if known and isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                    if re.fullmatch(r'[A-Za-z_]\w*(?:\.\w+)*', argument.value):
+                        gate = argument.value.split('.')[0]
+            self.visit(child)
+            # Conservatively discard bindings touched by compound statements.
+            for part in ast.walk(child):
+                if isinstance(part, ast.Name) and isinstance(part.ctx, (ast.Store, ast.Del)):
+                    aliases.pop(part.id, None)
+                elif isinstance(part, ast.Attribute) and isinstance(part.ctx, (ast.Store, ast.Del)):
+                    root = part.value
+                    while isinstance(root, ast.Attribute):
+                        root = root.value
+                    if isinstance(root, ast.Name):
+                        aliases.pop(root.id, None)
+                elif isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    aliases.pop(part.name, None)
+                elif isinstance(part, ast.ExceptHandler) and part.name:
+                    aliases.pop(part.name, None)
+                elif isinstance(part, (ast.Import, ast.ImportFrom)):
+                    for alias in part.names:
+                        if alias.name == '*':
+                            aliases.clear()
+                        else:
+                            aliases.pop(alias.asname or alias.name.split('.')[0], None)
+            if isinstance(child, ast.Import):
+                for alias in child.names:
+                    name = alias.asname or alias.name.split('.')[0]
+                    aliases.pop(name, None)
+                    if alias.name == 'pytest':
+                        aliases[name] = 'pytest'
+            elif isinstance(child, ast.ImportFrom):
+                if any(alias.name == '*' for alias in child.names):
+                    aliases.clear()
+                for alias in child.names:
+                    name = alias.asname or alias.name
+                    aliases.pop(name, None)
+                    if child.level == 0 and child.module == 'pytest' and alias.name == 'importorskip':
+                        aliases[name] = 'importorskip'
+            if gate:
+                self.import_skip_roots.add(gate)
+
+    def record(self, module: str, node: ast.AST):
+        if len(self.imports) >= 5000:
+            self.truncated = True
+            return
+        guards = list(self.guards)
+        if module.split('.')[0] in self.import_skip_roots:
+            guards.append('pytest_importorskip')
+        self.imports.append({'module': module.split('.')[0], 'full_module': module,
+                             'file': self.filename, 'line': node.lineno,
+                             'optional': bool(guards), 'guards': guards})
+
+    def visit_Import(self, node):
+        for alias in node.names:
+            self.record(alias.name, node)
+
+    def visit_ImportFrom(self, node):
+        if node.level == 0 and node.module:
+            self.record(node.module, node)
+
+    def visit_FunctionDef(self, node):
+        # Function bodies may never run. Runtime collection/execution, not a
+        # whole-file AST walk, establishes whether their dependencies are needed.
+        for decorator in node.decorator_list:
+            self.visit(decorator)
+        for default in [*node.args.defaults, *node.args.kw_defaults]:
+            if default is not None:
+                self.visit(default)
+        self.visit_guarded(node.body, 'deferred_function')
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_guarded(self, nodes, guard):
+        self.guards.append(guard)
+        for node in nodes:
+            self.visit(node)
+        self.guards.pop()
+
+    def visit_If(self, node):
+        guard = _condition_guard_kind(node.test)
+        self.visit(node.test)
+        self.visit_guarded(node.body, guard)
+        # Both branches are conditional; an unknown/negated guard is never assumed active.
+        self.visit_guarded(node.orelse, guard)
+
+    def visit_Try(self, node):
+        catches = any(handler.type is None or any(
+            isinstance(part, ast.Name) and part.id in
+            {'ImportError', 'ModuleNotFoundError', 'Exception', 'BaseException'}
+            for part in ast.walk(handler.type)) for handler in node.handlers)
+        if catches:
+            self.visit_guarded(node.body, 'caught_import_error')
+        else:
+            for child in node.body:
+                self.visit(child)
+        for handler in node.handlers:
+            self.visit_guarded(handler.body, 'exception_fallback')
+        self.visit_guarded(node.orelse, 'try_success')
+        for child in node.finalbody:
+            self.visit(child)
+
+    # Python 3.11 exception groups, while preserving compatibility with Python 3.10.
+    visit_TryStar = visit_Try
+
+
+def _python_files(repo: Path):
+    """Bound directory entries as well as source count; never traverse symlinks."""
+    stack = [(repo, 0)]
+    visited = 0
+    while stack:
+        directory, depth = stack.pop()
+        if depth > 30:
+            yield None
+            continue
+        try:
+            with os.scandir(directory) as entries:
+                for entry in sorted(islice(entries, MAX_ENTRIES + 1), key=lambda item: item.name):
+                    visited += 1
+                    if visited > MAX_ENTRIES:
+                        yield None
+                        return
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False) and entry.name not in SKIP_DIRS:
+                        stack.append((Path(entry.path), depth + 1))
+                    elif entry.name.endswith('.py') and entry.is_file(follow_symlinks=False):
+                        yield Path(entry.path)
+        except OSError:
+            yield None
+
+
+def import_context(repo: Path, source: str = '', cwd: str = '.') -> dict:
+    """Infer local search paths from a literal entry, without executing its code.
+
+    Keep the existing repo/src layout fallbacks; never add arbitrary sibling
+    directories just because they contain a package with a matching name.
+    """
+    repo = repo.absolute()
+    relative = Path(cwd)
+    if relative.is_absolute() or '..' in relative.parts:
+        raise ValueError('Import working directory must stay inside repository')
+
+    def safe(path):
+        if not _is_relative_to(path, repo):
+            return False
+        return not any((repo / Path(*path.relative_to(repo).parts[:i])).is_symlink()
+                       for i in range(1, len(path.relative_to(repo).parts) + 1))
+
+    workdir = repo / relative
+    if not safe(workdir) or not workdir.is_dir():
+        raise ValueError('Import working directory must be an existing non-symlink directory')
+    search = []
+    provenance = []
+
+    def add(path, reason):
+        if safe(path) and path.is_dir() and path not in search:
+            search.append(path)
+            provenance.append({'path': str(path.relative_to(repo)), 'source': reason})
+
+    entry = None
+    mode = 'cwd_only' if not source else 'unresolved_command'
+    literal = _literal_test_command(source)
+    if literal is None and source:
+        recipe = _django_recipe(source)
+        if recipe:
+            literal = _literal_test_command(_shell_join(recipe['commands'][recipe['test_index']]))
+    assignments = {}
+    if literal:
+        tokens, assignments, start = literal
+        covered = _coverage_target(tokens, start)
+        tail = tokens[start:]
+        if covered is not None:
+            tail, _ = covered
+        elif Path(tail[0]).name == 'coverage' or tail[1:3] == ['-m', 'coverage']:
+            tail = []
+        if tail and re.fullmatch(r'python(?:3(?:\.\d+)?)?', Path(tail[0]).name):
+            args = tail[1:]
+            # Only flags whose effects on sys.path we understand are skipped.
+            while args and args[0] in {'-u', '-B', '-O', '-OO', '-W', '-X'}:
+                args = args[2:] if args[0] in {'-W', '-X'} else args[1:]
+            if args[:1] in (['-m'], ['-c']):
+                mode = 'module' if args[0] == '-m' else 'inline'
+            elif args and args[0] != '-' and not args[0].startswith('-'):
+                candidate = Path(args[0])
+                candidate = candidate if candidate.is_absolute() else workdir / candidate
+                if '..' not in candidate.parts and safe(candidate) and candidate.is_file():
+                    entry = str(candidate.relative_to(repo))
+                    mode = 'script'
+                    add(candidate.parent, 'python_script_directory')
+    # Literal command-level PYTHONPATH is not present in the probe process.
+    # Only existing in-repository paths are used for static source discovery.
+    pythonpath = assignments.get('PYTHONPATH', os.environ.get('PYTHONPATH', ''))
+    for value in pythonpath.split(os.pathsep) if pythonpath else []:
+        path = Path(value)
+        path = path if path.is_absolute() else workdir / path
+        if '..' not in path.parts:
+            add(path, 'pythonpath')
+    add(workdir, 'test_working_directory')
+    # Controller-materialized CI workspaces intentionally separate an installed
+    # distribution from its checkout. Never add the archival source as a fallback.
+    if not relative.parts or relative.parts[0] != '.repo-env-ci':
+        add(repo, 'repository_layout_fallback')
+        add(repo / 'src', 'src_layout_fallback')
+    return {'cwd': str(relative), 'mode': mode, 'entry_script': entry,
+            'search_paths': provenance}
+
+
+def test_source_kind(path):
+    """Static formats supported by L1, independent of the collecting plugin."""
+    suffix = Path(path).suffix.lower()
+    if suffix == '.py':
+        return 'python'
+    if suffix == '.ipynb':
+        return 'notebook'
+    if suffix in {'.txt', '.rst', '.rest', '.md', '.markdown'}:
+        return 'document'
+    return 'unsupported'
+
+
+def test_source_counts(paths):
+    counts = dict.fromkeys(('python', 'document', 'unsupported'), 0)
+    for path in paths:
+        kind = test_source_kind(path)
+        counts[kind] = counts.get(kind, 0) + 1
+    return counts
+
+
+class _DocumentParser(doctest.DocTestParser):
+    """Parse observed option names without importing plugins or changing globals.
+
+    Option bits are used only to validate syntax here, never to execute or skip
+    examples. Unknown names still fail. The extra names come from L2's actual
+    interpreter, not from a document, model proposal or package-name mapping.
+    """
+    def __init__(self, optionflags=()):
+        if (not isinstance(optionflags, (list, tuple)) or len(optionflags) > 128
+                or any(not isinstance(n, str) or not re.fullmatch(r'[A-Za-z_]\w{0,63}', n)
+                       for n in optionflags) or len(set(optionflags)) != len(optionflags)):
+            raise ValueError('Invalid observed doctest option names')
+        self.flags = dict(doctest.OPTIONFLAGS_BY_NAME)
+        for name in optionflags:
+            if name not in self.flags:
+                self.flags[name] = 1 << (max(self.flags.values(), default=0).bit_length())
+
+    def _find_options(self, source, name, lineno):
+        options = {}
+        for match in self._OPTION_DIRECTIVE_RE.finditer(source):
+            for option in match.group(1).replace(',', ' ').split():
+                if option[:1] not in ('+', '-') or option[1:] not in self.flags:
+                    raise ValueError('line %r of the doctest for %s has an invalid option: %r' %
+                                     (lineno + 1, name, option))
+                options[self.flags[option[1:]]] = option[0] == '+'
+        if options and self._IS_BLANK_OR_COMMENT(source):
+            raise ValueError('Doctest option directive has no example at line %s' % lineno)
+        return options
+
+
+def _document_code(text, markdown=False, optionflags=()):
+    """Extract Python examples without executing directives or following includes.
+
+    Offsets are zero-based original document lines. Mask literal/code blocks
+    before parsing prose doctests so output and quoted prompts are not imports.
+    External-source directives are handled by the bounded local-file closure.
+    Unknown executable directives stay explicit coverage gaps.
+    """
+    lines = text.expandtabs().splitlines(keepends=True)
+    prose = list(lines)
+    blocks = []
+    python = {'python', 'python3', 'py'}
+    console = {'pycon', 'python-console', 'doctest'}
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        fence = re.match(r'^(\s*)(`{3,}|~{3,})([^\n]*)$', line.rstrip('\r\n'))
+        if fence and not markdown and not fence.group(3).strip():
+            fence = None  # RST section underlines are not Markdown fences.
+        directive = re.match(r'^(\s*)\.\.\s+(code-block|sourcecode|code|invisible-code-block|doctest|testcode|testsetup|testcleanup|testoutput)::?\s*([^\n]*)', line)
+        if fence:
+            marker, info = fence.group(2), fence.group(3).strip()
+            language = info.lower()
+            # Extended fence attributes affect selection/execution; do not guess.
+            if (language not in python | console and
+                    re.search(r'\b(?:python\d*|pycon|doctest)\b', language)):
+                raise ValueError('Unsupported Python fence attributes at line %d' % (index + 1))
+            end = index + 1
+            closing = re.compile(r'^\s*' + re.escape(marker[0]) + '{' + str(len(marker)) + r',}\s*$')
+            while end < len(lines) and not closing.match(lines[end]):
+                end += 1
+            if end == len(lines):
+                raise ValueError('Unclosed document code fence at line %d' % (index + 1))
+            start, stop = index + 1, end + 1
+        elif directive:
+            name, language = directive.group(2), directive.group(3).strip().lower()
+            if name in {'testcode', 'testsetup', 'testcleanup'}:
+                language = 'python'
+            elif name == 'doctest':
+                language = 'doctest'
+            elif name == 'testoutput':
+                language = 'text'
+            indent = len(directive.group(1))
+            end = index + 1
+            while end < len(lines) and (not lines[end].strip() or len(lines[end]) - len(lines[end].lstrip()) > indent):
+                end += 1
+            start = index + 1
+            # Directive options precede the code and are not Python statements.
+            while start < end and (not lines[start].strip() or lines[start].lstrip().startswith(':')):
+                if re.match(r'\s*:(?:file|include):', lines[start]):
+                    raise ValueError('Unsupported external code option at line %d' % (start + 1))
+                start += 1
+            stop = end
+        else:
+            if re.match(r'^\s*\.\.\s+(?:jupyter-execute|ipython)::', line):
+                raise ValueError('Unsupported document source directive at line %d' % (index + 1))
+            if re.match(r'^\s*\.\.\s+[\w-]+::?\s*(?:python\d*|pycon)\b', line):
+                raise ValueError('Unsupported Python document directive at line %d' % (index + 1))
+            index += 1
+            continue
+        code = textwrap.dedent(''.join(lines[start:end]))
+        first_code = next((line.lstrip() for line in code.splitlines()
+                           if line.strip() and not line.lstrip().startswith('#')), '')
+        transcript = first_code.startswith('>>>')
+        if language in python and not transcript:
+            blocks.append((start, code))
+        elif language in console or (language in python and transcript) or (
+                not language and re.search(r'(?m)^\s*>>>', code)):
+            blocks.extend((start + example.lineno, example.source)
+                          for example in _DocumentParser(optionflags).get_examples(code))
+        for offset in range(index, stop):
+            prose[offset] = '\n'
+        index = stop
+    blocks.extend((example.lineno, example.source)
+                  for example in _DocumentParser(optionflags).get_examples(''.join(prose)))
+    if len(blocks) > MAX_IMPORT_RECORDS:
+        raise ValueError('Document Python example limit exceeded')
+    return sorted(blocks)
+
+
+def _notebook_cell_tree(source, filename, cell):
+    """Parse Python/IPython source without loading a kernel or running magics.
+
+    Transform only an actual syntax-error line. Python strings/comments and
+    valid multiline expressions containing ! or % are never rewritten.
+    Code-bearing magics retain Python bodies; external/unknown cell languages
+    remain explicit coverage gaps instead of being silently discarded.
+    """
+    lines = source.splitlines(keepends=True)
+    magics = []
+    for _ in range(min(len(lines) + 1, MAX_IMPORT_RECORDS + 1)):
+        try:
+            tree = ast.parse(''.join(lines), filename=filename)
+            tree.notebook_cell = cell
+            tree.notebook_magics = magics
+            return tree
+        except SyntaxError as exc:
+            index = (exc.lineno or 0) - 1
+            if not 0 <= index < len(lines):
+                raise
+            line = lines[index]
+            indent = line[:len(line) - len(line.lstrip())]
+            value = line.strip()
+            match = re.fullmatch(r'(%%?)([A-Za-z_]\w*)(?:\s+(.*))?', value)
+            if match:
+                marker, name, args = match.groups()
+                args = args or ''
+                if marker == '%%':
+                    if any(part.strip() for part in lines[:index]) or name not in {'time', 'timeit', 'capture', 'prun'}:
+                        raise ValueError('Unsupported notebook cell magic: ' + name)
+                    # A timeit header can itself contain setup Python. Only
+                    # discard known non-code options; never hide that source.
+                    if args and not (name == 'timeit' and re.fullmatch(
+                            r'(?:(?:-[nrp]\s*\d+|-[qotc])(?:\s+|$))+', args + ' ')
+                            or name == 'capture' and re.fullmatch(
+                                r'(?:(?:--no-stdout|--no-stderr|--no-display|[A-Za-z_]\w*)(?:\s+|$))+', args + ' ')):
+                        raise ValueError('Unsupported notebook cell magic options: ' + name)
+                    replacement = ''  # The remaining body is still Python.
+                elif name in {'run', 'load', 'loadpy', 'save', 'macro'}:
+                    raise ValueError('Notebook magic requires external/dynamic Python source: ' + name)
+                elif name in {'time', 'timeit', 'prun', 'debug'}:
+                    # Options can carry setup code or change execution semantics.
+                    # Preserve uncertainty until an adapter models those options.
+                    if not args or args.startswith('-'):
+                        raise ValueError('Unsupported notebook Python magic options: ' + name)
+                    replacement = args
+                elif name in {'load_ext', 'reload_ext'}:
+                    if not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', args):
+                        raise ValueError('Notebook extension is not a literal module')
+                    replacement = 'import ' + args
+                else:
+                    # As with a normal run_line_magic call, dynamic behavior is
+                    # checked by L3. Neither arguments nor generated code execute.
+                    replacement = 'get_ipython().run_line_magic(%r, %r)' % (name, args)
+                magics.append({'line': index + 1, 'name': marker + name})
+            elif value.startswith('!') and not value.startswith('!='):
+                replacement = 'get_ipython().system(%r)' % value.lstrip('!')
+                magics.append({'line': index + 1, 'name': '!'})
+            else:
+                raise
+            if value.endswith('\\'):
+                raise ValueError('Unsupported continued notebook magic')
+            lines[index] = indent + replacement + '\n'
+    raise ValueError('Notebook magic limit exceeded')
+
+
+def _notebook_trees(data, filename):
+    notebook = json.loads(data.decode('utf-8-sig'))
+    if not isinstance(notebook, dict) or notebook.get('nbformat') != 4:
+        raise ValueError('Unsupported notebook schema; nbformat 4 is required')
+    metadata = notebook.get('metadata', {})
+    if not isinstance(metadata, dict):
+        raise ValueError('Invalid notebook metadata')
+    kernel, language_info = metadata.get('kernelspec', {}), metadata.get('language_info', {})
+    if not isinstance(kernel, dict) or not isinstance(language_info, dict):
+        raise ValueError('Invalid notebook language metadata')
+    languages = [str(value).lower() for value in (kernel.get('language'), language_info.get('name')) if value]
+    if not languages and re.fullmatch(r'python\d*', str(kernel.get('name', '')).lower()):
+        languages = ['python']
+    if not languages or any(value not in {'python', 'python3'} for value in languages):
+        raise ValueError('Notebook Python language is not established')
+    cells = notebook.get('cells')
+    if not isinstance(cells, list) or len(cells) > MAX_IMPORT_RECORDS:
+        raise ValueError('Invalid notebook cells or cell limit exceeded')
+    trees = []
+    for number, cell in enumerate(cells, 1):
+        if not isinstance(cell, dict) or cell.get('cell_type') not in {'code', 'markdown', 'raw'}:
+            raise ValueError('Invalid notebook cell %d' % number)
+        if cell['cell_type'] != 'code':
+            continue
+        source = cell.get('source')
+        if isinstance(source, list) and all(isinstance(line, str) for line in source):
+            source = ''.join(source)
+        if not isinstance(source, str):
+            raise ValueError('Invalid notebook source in cell %d' % number)
+        try:
+            trees.append(_notebook_cell_tree(source, filename, number))
+        except (SyntaxError, ValueError) as exc:
+            raise ValueError('Notebook cell %d: %s' % (number, exc)) from exc
+    return trees
+
+
+def _source_trees(data, filename, document_parsers=None, optionflags=()):
+    kind = test_source_kind(filename)
+    if kind == 'python':
+        return [ast.parse(data, filename=filename)]
+    if kind == 'notebook':
+        return _notebook_trees(data, filename)
+    if kind != 'document':
+        raise ValueError('Unsupported static test source format: ' + filename)
+    parsers = document_parsers if document_parsers is not None else ['examples']
+    if (not isinstance(parsers, list) or not parsers or
+            any(parser not in ('doctest', 'examples') for parser in parsers)):
+        raise ValueError('Unsupported document parser observation')
+    text = data.decode('utf-8-sig')
+    blocks = []
+    if 'examples' in parsers:
+        blocks.extend(_document_code(text, markdown=Path(filename).suffix.lower() in {'.md', '.markdown'},
+                                     optionflags=optionflags))
+    if 'doctest' in parsers:
+        # Pytest's built-in text collector reads the whole file with DocTestParser.
+        # Markdown attributes, includes and non-prompt code are prose to this
+        # collector. Do not execute them or impose a different document grammar.
+        blocks.extend((example.lineno, example.source)
+                      for example in _DocumentParser(optionflags).get_examples(text))
+    if len(blocks) > MAX_IMPORT_RECORDS:
+        raise ValueError('Document Python example limit exceeded')
+    trees = []
+    for offset, code in sorted(set(blocks)):
+        try:
+            tree = ast.parse(code, filename=filename)
+        except SyntaxError as exc:
+            if exc.lineno is not None:
+                exc.lineno += offset
+            if getattr(exc, 'end_lineno', None) is not None:
+                exc.end_lineno += offset
+            raise
+        ast.increment_lineno(tree, offset)
+        trees.append(tree)
+    return trees
+
+
+def scoped_sources(repo: Path, modules: list[str], roots: list[str] | None = None,
+                   search_paths: list[Path] | None = None, python_files: list[str] | None = None,
+                   phases: dict | None = None, document_parsers: dict | None = None,
+                   document_optionflags: dict | None = None):
+    """Yield only test entries, conftests and their eager local import closure.
+
+    Directory discovery lists names; unrelated Python files are never parsed.
+    No imports or repository code execute while constructing this graph.
+    """
+    repo = repo.absolute()
+    search = search_paths if search_paths is not None else [repo, repo / 'src']
+    pending = deque()
+    seen = {}
+    phases = phases if phases is not None else {}
+    parsed_bytes = 0
+
+    def test_file(path):
+        if python_files is None:
+            return path.name.startswith('test') or path.name.endswith('_test.py')
+        # Pytest matches basenames for simple globs and the whole path for
+        # globs containing a separator, including patterns like tests/*test*.py.
+        return any(fnmatch.fnmatchcase(
+            path.as_posix() if '/' in pattern else path.name,
+            ('*/' + pattern if '/' in pattern and not pattern.startswith('/') else pattern))
+            for pattern in python_files)
+
+    def safe_file(path):
+        try:
+            relative = path.relative_to(repo)
+            return (path.is_file() and not any((repo / Path(*relative.parts[:i])).is_symlink()
+                    for i in range(1, len(relative.parts) + 1)))
+        except (OSError, ValueError):
+            return False
+
+    def enqueue(path, deferred=False):
+        (pending.append if deferred else pending.appendleft)((path, deferred))
+
+    def resolve(module, deferred=False, local=None):
+        parts = module.split('.')
+        if not all(part.isidentifier() for part in parts):
+            return
+        for base in ([local] if local is not None else []) + search:
+            stem = base.joinpath(*parts)
+            target = stem / '__init__.py' if safe_file(stem / '__init__.py') else stem.with_suffix('.py')
+            if not safe_file(target):
+                continue
+            for i in range(1, len(parts)):
+                init = base.joinpath(*parts[:i], '__init__.py')
+                if safe_file(init):
+                    enqueue(init, deferred)
+            enqueue(target, deferred)
+            return
+
+    for module in modules:
+        resolve(module)
+    for root in (['.'] if roots is None else roots):
+        relative = Path(root.split('::', 1)[0])
+        if relative.is_absolute() or '..' in relative.parts:
+            raise ValueError('Import scan root must stay inside repository')
+        target = repo / relative
+        if not target.exists() or target.is_symlink():
+            continue
+        candidates = [target] if safe_file(target) else _python_files(target)
+        for path in candidates:
+            if path is None:
+                yield None
+            elif safe_file(path) and (target.is_file() or path.name == 'conftest.py'
+                                      or test_file(path)):
+                enqueue(path, test_source_kind(path) in {'document', 'notebook'})
+                for parent in [path.parent, *path.parents]:
+                    if not _is_relative_to(parent, repo):
+                        break
+                    for filename in ('__init__.py', 'conftest.py'):
+                        ancestor = parent / filename
+                        if safe_file(ancestor):
+                            enqueue(ancestor)
+    while pending:
+        path, deferred = pending.popleft()
+        if path in seen and (seen[path] is False or deferred):
+            continue
+        seen[path] = deferred
+        phases[path] = ('notebook_cell' if test_source_kind(path) == 'notebook' else
+                        'document_example' if deferred else 'collection')
+        yield path
+        if len(seen) >= MAX_FILES:
+            if pending:
+                yield None
+            return
+        try:
+            size = path.stat().st_size
+            if size > MAX_FILE_BYTES:
+                continue
+            parsed_bytes += size
+            if parsed_bytes > MAX_SCAN_BYTES:
+                yield None
+                return
+            data = path.read_bytes()
+            parsers = (document_parsers or {}).get(path.relative_to(repo).as_posix())
+            flags = (document_optionflags or {}).get(path.relative_to(repo).as_posix(), [])
+            trees = _source_trees(data, str(path), parsers, flags)
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            continue
+        if test_source_kind(path) == 'document' and (parsers is None or 'examples' in parsers):
+            for match in re.finditer(r'(?m)^\s*\.\.\s+(?:include|literalinclude)::\s*([^\r\n]+)',
+                                     data.decode('utf-8-sig')):
+                name = Path(match.group(1).strip())
+                # Resolve parent segments lexically, preserving symlink checks.
+                included = Path(os.path.abspath(str(path.parent / name)))
+                lexical = path.parent / name
+                if (name.is_absolute() or not safe_file(included) or
+                        any(parent.is_symlink() for parent in (lexical, *lexical.parents))):
+                    yield None
+                else:
+                    enqueue(included, deferred)
+        # Independent examples share import resolution, but not Python syntax.
+        tree = ast.Module(body=[node for part in trees for node in part.body])
+        visitor = ImportVisitor(str(path))
+        visitor.visit(tree)
+        eager_lines = {item['line'] for item in visitor.imports if not item['optional']}
+        # Relative imports have no top-level package finding, but must be followed.
+        relative_nodes = []
+        def eager(nodes):
+            for node in nodes:
+                if isinstance(node, ast.ImportFrom) and node.level:
+                    relative_nodes.append(node)
+                elif isinstance(node, ast.ClassDef):
+                    eager(node.body)
+                elif isinstance(node, (ast.With, ast.AsyncWith)):
+                    eager(node.body)
+        eager(tree.body)
+        for item in visitor.imports:
+            if not item['optional']:
+                resolve(item['full_module'], deferred, path.parent if deferred else None)
+        # from package import module also imports that submodule when present.
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or (node.lineno not in eager_lines and node not in relative_nodes):
+                continue
+            prefix = node.module or ''
+            if node.level:
+                base = max((base for base in search if _is_relative_to(path, base)),
+                           key=lambda base: len(base.parts), default=repo)
+                package = list(path.relative_to(base).parts[:-1])
+                if node.level > len(package):
+                    continue
+                prefix = '.'.join(package[:len(package) - node.level + 1] + ([prefix] if prefix else []))
+                resolve(prefix, deferred)
+            for alias in node.names:
+                if alias.name != '*':
+                    resolve(prefix + '.' + alias.name, deferred, path.parent if deferred and not node.level else None)
+
+
+def _static_import_spec(name):
+    """Resolve dotted module paths without executing a package initializer.
+
+    Missing paths remain hypotheses: __path__ mutations, custom finders and a
+    native runner's other interpreter can supply them during real collection.
+    Already initialized aliases (for example os.path) retain their real spec.
+    """
+    parts = name.split('.')
+    if len(parts) > 32:
+        return None
+    spec = None
+    for index in range(len(parts)):
+        fullname = '.'.join(parts[:index + 1])
+        loaded = sys.modules.get(fullname)
+        loaded_spec = vars(loaded).get('__spec__') if isinstance(loaded, types.ModuleType) else None
+        if loaded_spec is not None and not getattr(loaded_spec, '_initializing', False):
+            spec = loaded_spec
+        elif isinstance(loaded, types.ModuleType) and loaded_spec is None:
+            # Executed scripts and dynamically supplied modules can be
+            # importable from sys.modules without an importlib spec.
+            spec = importlib.machinery.ModuleSpec(fullname, loader=None)
+            if '__path__' in vars(loaded):
+                spec.submodule_search_locations = vars(loaded)['__path__']
+        elif index == 0:
+            spec = importlib.util.find_spec(fullname)
+        else:
+            paths = spec.submodule_search_locations if spec is not None else None
+            if paths is None:
+                return None
+            # Use the child basename with explicit paths. A dotted namespace
+            # spec otherwise asks sys.modules for an unexecuted parent. We
+            # only inspect its locations; this spec is never loaded/executed.
+            spec = importlib.machinery.PathFinder.find_spec(parts[index], list(paths))
+        if spec is None:
+            return None
+    return spec
+
+
+def imports(repo: Path, modules: list[str], timeout: float = 20, roots: list[str] | None = None,
+            source: str = '', cwd: str = '.', discovery: dict | None = None) -> dict:
+    if repo.is_symlink() or not repo.is_dir():
+        raise ValueError('repo must be an existing non-symlink directory')
+    repo = repo.absolute()
+    context = import_context(repo, source, cwd)
+    discovery = discovery or {'strategy': 'legacy_name_patterns'}
+    patterns = discovery.get('python_files') if discovery.get('strategy') == 'pytest_python_files' else None
+    search = [repo / item['path'] for item in context['search_paths']]
+    scan_roots = []
+    for root in roots or ['.']:
+        path = Path(root.split('::', 1)[0])
+        if path.is_absolute() or '..' in path.parts:
+            raise ValueError('Import scan root must stay inside repository')
+        scan_roots.append(str(Path(cwd) / path))
+    if discovery.get('strategy') == 'collected_test_sources' or (
+            discovery.get('strategy') == 'pytest_python_files' and 'roots' in discovery):
+        scan_roots = discovery['roots']
+    document_parsers = discovery.get('document_parsers', {})
+    document_optionflags = discovery.get('document_optionflags', {})
+    if context['entry_script'] and context['entry_script'] not in scan_roots:
+        scan_roots.append(context['entry_script'])
+    findings = []
+    syntax_errors = []
+    skipped_files = []
+    files = 0
+    scanned_sources = []
+    scanned_documents = []
+    scanned_notebooks = []
+    total_bytes = 0
+    truncated = bool(discovery.get('diagnostics'))
+    progress('imports', scanned_files=0, explicit_total=len(modules))
+    last_progress = time.monotonic()
+    phases = {}
+    for path in scoped_sources(repo, modules, scan_roots, search, patterns, phases, document_parsers,
+                               document_optionflags):
+        if time.monotonic() - last_progress >= PROGRESS_INTERVAL:
+            progress('imports', scanned_files=files, scanned_bytes=total_bytes)
+            last_progress = time.monotonic()
+        if path is None:
+            truncated = True
+            continue
+        if files >= MAX_FILES:
+            truncated = True
+            break
+        relative = str(path.relative_to(repo))
+        try:
+            size = path.lstat().st_size
+            if size > MAX_FILE_BYTES or total_bytes + size > MAX_SCAN_BYTES:
+                truncated = True
+                if len(skipped_files) < 100:
+                    skipped_files.append(relative)
+                continue
+            # O_NOFOLLOW closes the final-component symlink race in the scanner.
+            fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+            with os.fdopen(fd, 'rb') as source:
+                data = source.read(MAX_FILE_BYTES + 1)
+            if len(data) > MAX_FILE_BYTES:
+                truncated = True
+                continue
+            total_bytes += len(data)
+            files += 1
+            parsers = document_parsers.get(relative)
+            flags = document_optionflags.get(relative, [])
+            trees = _source_trees(data, relative, parsers, flags)
+            for tree in trees:
+                visitor = ImportVisitor(relative)
+                if phases.get(path) in {'document_example', 'notebook_cell'}:
+                    # Like test-function bodies, examples and their imports run
+                    # during L3, where failures and dependency skips stay fatal.
+                    visitor.visit_guarded(tree.body, 'deferred_' + phases[path])
+                else:
+                    visitor.visit(tree)
+                if hasattr(tree, 'notebook_cell'):
+                    for finding in visitor.imports:
+                        finding['cell'] = tree.notebook_cell
+                remaining = MAX_IMPORT_RECORDS - len(findings)
+                findings.extend(visitor.imports[:remaining])
+                if visitor.truncated or len(visitor.imports) > remaining:
+                    truncated = True
+            scanned_sources.append(relative)
+            if test_source_kind(relative) == 'document':
+                scanned_documents.append({'file': relative, 'python_blocks': len(trees),
+                                          'parsers': parsers if parsers is not None else ['examples'],
+                                          'optionflags': flags,
+                                          'sha256': hashlib.sha256(data).hexdigest()})
+            elif test_source_kind(relative) == 'notebook':
+                scanned_notebooks.append({'file': relative, 'code_cells': len(trees),
+                    'cells': [{'cell': tree.notebook_cell, 'magics': tree.notebook_magics} for tree in trees],
+                    'sha256': hashlib.sha256(data).hexdigest()})
+        except (SyntaxError, UnicodeError, RecursionError, ValueError) as exc:
+            if len(syntax_errors) < 100:
+                syntax_errors.append({'file': relative, 'error': str(exc)[:1000],
+                    **({'controller_support': 'document_parser'}
+                       if test_source_kind(relative) == 'document' and isinstance(exc, ValueError) else {})})
+        except OSError:
+            truncated = True
+    grouped: dict[str, list[dict]] = {}
+    for finding in findings:
+        name = finding['full_module']
+        if name not in grouped and len(grouped) >= MAX_IMPORT_MODULES:
+            truncated = True
+            continue
+        grouped.setdefault(name, []).append(finding)
+    required_missing = []
+    optional_missing = []
+    spec_errors = []
+    old_path = sys.path[:]
+    location_budget = MAX_LOCAL_IMPORT_RESOLUTIONS
+    sys.path[:0] = [str(path) for path in search]
+    try:
+        for name, locations in sorted(grouped.items()):
+            try:
+                found = _static_import_spec(name) is not None
+            except (ImportError, ValueError, AttributeError) as exc:
+                spec_errors.append({'module': name, 'error': str(exc)[:1000]})
+                continue
+            if not found:
+                optional = all(location['optional'] for location in locations)
+                target = optional_missing if optional else required_missing
+                # Pytest may prepend a test module's directory. Record sibling
+                # helpers as candidates, without adding paths globally or
+                # pretending that static existence proves runtime importability.
+                local_candidates = []
+                for location in locations:
+                    parent = Path(location['file']).parent
+                    for relative in (parent / (name + '.py'), parent / name / '__init__.py'):
+                        path = repo / relative
+                        if (path.is_file() and not any((repo / Path(*relative.parts[:i])).is_symlink()
+                                for i in range(1, len(relative.parts) + 1))):
+                            local_candidates.append(str(relative))
+                # Reconciliation needs every required site, not an eight-site
+                # preview. Bound the aggregate evidence and disclose any loss.
+                limit = 8 if optional else location_budget
+                retained = locations[:limit]
+                if not optional:
+                    location_budget -= len(retained)
+                target.append({'module': name.split('.')[0], 'full_module': name,
+                               'resolution_scope': 'static_module_path_not_executed', 'locations': retained,
+                               'locations_truncated': len(locations) > len(retained),
+                               'local_candidates': list(dict.fromkeys(local_candidates))[:8],
+                               'runtime_confirmation_required': True})
+    finally:
+        sys.path[:] = old_path
+    explicit = []
+    if len(modules) > 32:
+        raise ValueError('at most 32 explicit import modules are supported')
+    for module in dict.fromkeys(modules):
+        if not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', module):
+            raise ValueError(f'invalid module name: {module!r}')
+        # Explicit imports use the same local entry paths as static resolution.
+        # Very small caller timeouts can otherwise expire during interpreter
+        # startup before the import itself begins. Keep a small bounded startup
+        # allowance; long-running imports still time out deterministically.
+        import_timeout = max(float(timeout), 2.5)
+        progress('imports', module=module, completed=len(explicit), total=len(modules))
+        result = command([sys.executable, '-c',
+                          'import importlib,json,sys; sys.path[:0] = json.loads(sys.argv[2]); '
+                          'importlib.import_module(sys.argv[1])', module,
+                          json.dumps([str(path) for path in search])],
+                         cwd=str(repo / cwd), timeout=import_timeout,
+                         on_progress=lambda elapsed: progress('imports', module=module, elapsed_seconds=elapsed))
+        explicit.append({'module': module, **result})
+    return {'schema_version': 1, 'kind': 'imports', 'scanned_files': files,
+            'scanned_sources': scanned_sources,
+            'scanned_documents': scanned_documents,
+            'scanned_notebooks': scanned_notebooks,
+            'source_phases': {str(path.relative_to(repo)): phase for path, phase in phases.items()},
+            'scan_scope': 'selected_test_and_explicit_import_closure', 'roots': roots or [],
+            'import_context': context,
+            'source_discovery': discovery,
+            'scanned_bytes': total_bytes, 'scan_truncated': truncated,
+            'scan_limits': {'max_files': MAX_FILES, 'max_file_bytes': MAX_FILE_BYTES,
+                            'max_scan_bytes': MAX_SCAN_BYTES},
+            'unique_top_level_imports': len({name.split('.')[0] for name in grouped}),
+            'unique_full_module_imports': len(grouped), 'syntax_errors': syntax_errors,
+            'skipped_files': skipped_files, 'spec_errors': spec_errors,
+            'required_missing': required_missing, 'optional_missing': optional_missing,
+            'explicit': explicit,
+            'limitations': ['Static checks resolve full module paths without executing package initializers.',
+                            'Unresolved submodules may be supplied by runtime path changes or another interpreter; matching collection receipts are required.',
+                            'Dynamic/relative imports, symbols and unexecuted branches are not fully checked.',
+                            'Optional/conditional imports are diagnostic, not mandatory dependencies.',
+                            'An import name is not necessarily its package distribution name.',
+                            'Only explicitly requested modules are imported in isolated child processes.',
+                            'Local paths follow literal Python/coverage entries, cwd and repo/src layout fallbacks.',
+                            'Shell programs, runner path mutations and nested environments may add unresolved paths.',
+                            'Passing these checks is evidence for the tested scope, not complete coverage.']}
+
+
+# Pytest hook implementation: loaded from a private copy of this file by the child.
+def _new_test_report():
+    return {'collected': 0, 'passed': 0, 'failed': 0, 'errors': 0, 'skipped': 0,
+            'xfailed': 0, 'xpassed': 0, 'deselected': 0, 'failures': [],
+            'failures_truncated': False, 'completed': 0, 'report_complete': False,
+            'active_test': None, 'skip_reasons': [], 'skip_reasons_truncated': False,
+            'timed_out_tests': 0, 'timeouts': [], 'collection_errors': 0, 'collection_skipped': 0,
+            'python_hash_seed': os.environ.get('PYTHONHASHSEED')}
+
+
+_REPORT = _new_test_report()
+_PYTEST_CONFIG = None
+_PYTEST_PREVIOUS_OWNER = None
+_IMPORT_OBSERVER = None
+_HTTP_OBSERVER = None
+
+
+def _http_redact(text):
+    # No request headers/cookies are recorded. Redact common credentials in
+    # response text and URLs too, before persistence or model-visible excerpts.
+    text = re.sub(r'(?i)(https?://)[^/\s@]+@', r'\1[redacted]@', text)
+    text = re.sub(r'(?i)(\b(?:authorization|cookie|set-cookie)\s*:\s*)[^\r\n]+',
+                  r'\1[redacted]', text)
+    text = re.sub(r'(?i)(\b(?:[\w-]*(?:token|password|secret|signature)|api[_-]?key|key|credential|auth)'
+                  r'[\"\x27]?\s*[=:]\s*[\"\x27]?)[^\s&\"\x27<>,}]+', r'\1[redacted]', text)
+    return text
+
+
+def _http_fields(value):
+    # Never evaluate response properties (requests.content/urllib3.data can
+    # consume a stream). Only inspect a normal instance dictionary.
+    descriptor = inspect.getattr_static(type(value), '__dict__', None)
+    if isinstance(descriptor, types.GetSetDescriptorType):
+        try:
+            fields = object.__getattribute__(value, '__dict__')
+        except AttributeError:
+            return {}  # A type's metadata descriptor is not an instance dictionary.
+        return fields if type(fields) is dict else {}
+    return {}
+
+
+def _http_transport(response, connection):
+    """Read an existing response socket; never connect, read or retain it."""
+    values = _http_fields(response)
+    candidates = [_http_fields(connection).get('sock'),
+                  _http_fields(values.get('_connection')).get('sock')]
+    stream = values.get('fp')
+    # http.client may have detached a closing connection before getresponse
+    # returns. Its already-open response stream still owns that same socket.
+    if type(stream) is io.BufferedReader:
+        stream = stream.raw
+    if type(stream) is socket.SocketIO:
+        candidates.append(_http_fields(stream).get('_sock'))
+    for sock in candidates:
+        if type(sock) not in (socket.socket, ssl.SSLSocket):
+            continue
+        try:
+            peer = socket.socket.getpeername(sock)
+            if not isinstance(peer, tuple) or len(peer) < 2:
+                continue
+            address = str(ipaddress.ip_address(peer[0]))
+            result = {'status': 'observed', 'source': 'same_response_socket',
+                      'peer_address': address, 'peer_port': int(peer[1])}
+            if isinstance(sock, ssl.SSLSocket):
+                context = sock.context
+                result['tls'] = {'certificate_verification': {
+                    ssl.CERT_NONE: 'disabled', ssl.CERT_OPTIONAL: 'optional',
+                    ssl.CERT_REQUIRED: 'required'}.get(context.verify_mode, 'unknown'),
+                    'check_hostname': bool(context.check_hostname),
+                    'server_hostname': _http_redact(str(sock.server_hostname or '')[:253])}
+            return result
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return {'status': 'unavailable', 'reason': 'No observable connected socket at the client return'}
+
+
+def _http_proxy_environment():
+    return {'scope': 'same_test_process_at_client_return',
+            'configured_keys': [key for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+                'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy') if os.environ.get(key)],
+            'values_recorded': False, 'layer': 'application_environment',
+            'routing_verified': False,
+            'limitations': ['Empty variables do not exclude Docker Desktop, system or transparent proxies.',
+                            'NO_PROXY and trust_env only affect clients that honor them.']}
+
+
+def _http_proxy_messages(text):
+    # Attribute only explicit diagnostic language. A 5xx or a peer IP alone
+    # does not identify a proxy, nor prove which component produced a reply.
+    records = []
+    for match in re.finditer(r'(?i)(?:static system HTTP proxy|(?:HTTP|HTTPS|SOCKS) proxy)\s+https?://[^\s,;]+', text):
+        quote = _http_redact(match.group(0))[:1000]
+        records.append({'layer': 'host_system' if 'system' in quote.lower() else 'unspecified_proxy',
+                        'source': 'explicit_runtime_message', 'quote': quote,
+                        'routing_verified': False})
+        if len(records) == 8:
+            break
+    return records
+
+
+def _http_snapshot_path():
+    destination = os.environ.get('REPO_ENV_PROBE_REPORT')
+    return Path(destination).with_name(f'http-{os.getpid()}.json') if destination else None
+
+
+class _HTTPObserver:
+    """Passive, bounded evidence from real client returns in one test item.
+
+    No client monkeypatch, extra HTTP request, stream read, or changed return
+    value. Never install a profile hook: on CPython it changes C-call argument
+    reference counts even when the callback ignores that call. Python-only
+    monitoring events (3.12+) or a cooperative trace hook avoid that effect.
+    Existing debuggers/coverage take priority over the legacy trace fallback.
+    """
+    CLIENTS = ('urllib3.', 'requests.', 'http.client', 'urllib.request', 'httpx.')
+    RETURNS = {'urlopen', 'request', '_request', 'send', '_send_single_request',
+               '_make_request', 'getresponse', 'putrequest', 'open', 'read', 'read1'}
+    BODY_LIMIT = 4096
+    RESPONSE_LIMIT = 24
+
+    def __init__(self, item):
+        self.nodeid = item if isinstance(item, str) else item.nodeid
+        config = getattr(item, 'config', None)
+        self.root = Path(os.environ.get('REPO_ENV_SOURCE_ROOT') or
+                         os.environ.get('REPO_ENV_NATIVE_REPO') or
+                         getattr(config, 'rootpath', getattr(config, 'rootdir', Path.cwd()))).resolve()
+        self.records = []
+        self.objects = {}
+        self.connections = {}
+        self.truncated = False
+        self.dropped_responses = 0
+        self.sequence = 0
+        self.pending = {}
+        self.incomplete = []
+        self.published_pending = None
+        self.last_persist = 0.0
+        self.error = None
+        self.active = False
+        self.backend = None
+        self.monitoring_id = None
+        self.thread = threading.get_ident()
+        self.hook = self.trace
+        self.previous_trace = None
+        if sys.getprofile() is not None:
+            self.error = 'HTTP observation unavailable: existing profiler'
+            return
+        monitoring = getattr(sys, 'monitoring', None)
+        if monitoring is not None:
+            # Leave the conventional debugger/coverage/profiler/optimizer IDs
+            # alone. A missing free slot is a capability gap, not permission
+            # to take another tool's callbacks.
+            for tool_id in (3, 4):
+                try:
+                    monitoring.use_tool_id(tool_id, 'repo-env-http-observer')
+                except ValueError:
+                    continue
+                self.monitoring_id = tool_id
+                try:
+                    events = monitoring.events
+                    monitoring.register_callback(tool_id, events.PY_START, self.monitor_call)
+                    monitoring.register_callback(tool_id, events.PY_RETURN, self.monitor_return)
+                    monitoring.register_callback(tool_id, events.PY_UNWIND, self.monitor_unwind)
+                    self.active = True
+                    self.backend = 'python_monitoring'
+                    monitoring.set_events(tool_id, events.PY_START | events.PY_RETURN | events.PY_UNWIND)
+                    return
+                except Exception:
+                    self.stop()
+                    self.error = 'HTTP observation unavailable: Python monitoring setup failed'
+                    return
+        previous = sys.gettrace()
+        if previous is not None and not (
+                _IMPORT_OBSERVER is not None and _IMPORT_OBSERVER.active
+                and previous is _IMPORT_OBSERVER.hook):
+            self.error = 'HTTP observation unavailable: existing tracer; no independent Python monitoring slot'
+            return
+        self.previous_trace = previous
+        self.active = True
+        self.backend = 'python_trace'
+        sys.settrace(self.hook)
+
+    def matches(self, frame):
+        module = frame.f_globals.get('__name__', '')
+        return (frame.f_code.co_name in self.RETURNS and isinstance(module, str)
+                and module.startswith(self.CLIENTS))
+
+    def monitor_call(self, code, offset):
+        if self.active and threading.get_ident() == self.thread and code.co_name in self.RETURNS:
+            self.observe(sys._getframe(1), 'call', None)
+
+    def monitor_return(self, code, offset, value):
+        if self.active and threading.get_ident() == self.thread and code.co_name in self.RETURNS:
+            self.observe(sys._getframe(1), 'return', value)
+
+    def monitor_unwind(self, code, offset, exception):
+        if self.active and threading.get_ident() == self.thread and code.co_name in self.RETURNS:
+            self.observe(sys._getframe(1), 'return', None)
+
+    def trace(self, frame, event, arg):
+        if not self.active or event != 'call':
+            return None
+        previous = self.previous_trace(frame, event, arg) if self.previous_trace is not None else None
+        if not self.matches(frame):
+            return previous
+        self.observe(frame, event, arg)
+        if previous is None:
+            frame.f_trace_lines = False
+
+        def observe(frame, event, arg):
+            nonlocal previous
+            if previous is not None:
+                previous = previous(frame, event, arg)
+            if self.active:
+                self.observe(frame, event, arg)
+            return observe if self.active else previous
+        return observe
+
+    def sites(self, frame):
+        sites = []
+        while frame is not None and len(sites) < 6:
+            filename = frame.f_code.co_filename
+            if filename.startswith(str(self.root) + os.sep):
+                relative = Path(filename).relative_to(self.root)
+                if not set(relative.parts) & {'.tox', '.nox', '.pixi', '.venv', 'venv', 'env', 'site-packages', 'dist-packages'}:
+                    sites.append({'path': relative.as_posix(), 'line': frame.f_lineno,
+                                  'function': frame.f_code.co_name})
+            frame = frame.f_back
+        return sites
+
+    def record_for(self, value):
+        entry = self.objects.get(id(value))
+        return entry[1] if entry is not None and entry[0]() is value else None
+
+    def persist(self, force=False):
+        """Publish before blocking; the parent can read this after SIGKILL."""
+        if _REPORT.get('active_test') != self.nodeid:
+            return
+        now = time.monotonic()
+        signature = [(key, value['operation']) for key, value in self.pending.items()]
+        if not force and now - self.last_persist < 0.25 and signature == self.published_pending:
+            return
+        target = _http_snapshot_path()
+        if target is None:
+            return
+        payload = {'observed_at': now, 'owner': {key: _REPORT.get(key) for key in (
+            'active_test', 'active_test_started_at', 'test_pid', 'resume_key')},
+            'evidence': self.snapshot('timeout', source_context=False)}
+        temporary = target.with_suffix('.tmp')
+        temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+        temporary.replace(target)
+        self.last_persist = now
+        self.published_pending = signature
+
+    def observe(self, frame, event, arg):
+        if event not in {'call', 'return'} or frame.f_code.co_name not in self.RETURNS:
+            return
+        module = frame.f_globals.get('__name__', '')
+        if not isinstance(module, str) or not module.startswith(self.CLIENTS):
+            return
+        try:
+            local = frame.f_locals
+            owner = local.get('self')
+            fields = _http_fields(owner)
+            url = local.get('url')
+            method = local.get('method')
+            request = _http_fields(local.get('request', local.get('req')))
+            if type(url) is not str:
+                url = request.get('url', request.get('full_url'))
+            if type(method) is not str:
+                method = request.get('method')
+            if type(url) is str and type(fields.get('host')) is str:
+                scheme = fields.get('scheme') or ('https' if 'HTTPS' in type(owner).__name__ else 'http')
+                host = fields['host']
+                if ':' in host and not host.startswith('['):
+                    host = '[' + host + ']'
+                if type(fields.get('port')) is int:
+                    host += ':' + str(fields['port'])
+                url = urljoin(scheme + '://' + host, url)
+            if module == 'http.client' and frame.f_code.co_name in {'request', 'putrequest'}:
+                if event == 'call':
+                    self.connections[id(owner)] = (weakref.ref(owner), url, method)
+                    if len(self.connections) > self.RESPONSE_LIMIT:
+                        self.connections.pop(next(iter(self.connections)))
+            if module == 'http.client' and frame.f_code.co_name == 'getresponse':
+                connection = self.connections.get(id(owner))
+                if connection and connection[0]() is owner:
+                    _, url, method = connection
+            if event == 'call':
+                saved = self.record_for(owner)
+                if type(url) is not str and saved and saved['request_urls']:
+                    url = saved['request_urls'][-1]
+                if type(url) is str and urlsplit(url).scheme in {'http', 'https'}:
+                    self.pending[id(frame)] = {
+                        'request_urls': [_http_redact(url[:4000])],
+                        'method': method[:16] if type(method) is str else None,
+                        'client': module, 'operation': frame.f_code.co_name,
+                        'call_sites': self.sites(frame), 'started_at': time.monotonic(),
+                        'proxy_environment': _http_proxy_environment()}
+                    if len(self.pending) > 16:
+                        self.pending.pop(next(iter(self.pending)))
+                    self.persist()
+                return
+            pending = self.pending.pop(id(frame), None)
+            if pending is not None and arg is None and frame.f_code.co_name in {
+                    'urlopen', 'send', '_send_single_request', '_make_request', 'getresponse', 'open'}:
+                self.incomplete.append({**pending, 'observation': 'client_returned_without_response'})
+                self.incomplete = self.incomplete[-16:]
+            if frame.f_code.co_name in {'read', 'read1'}:
+                saved = self.record_for(owner)
+                if (saved is not None and type(arg) is bytes and
+                        saved.setdefault('read_owner', id(owner)) == id(owner)):
+                    saved['read_bytes'] += len(arg)
+                    saved['read_prefix'] += arg[:max(0, self.BODY_LIMIT - len(saved['read_prefix']))]
+                self.persist()
+                return
+            response_type = type(arg)
+            if (response_type.__name__ not in {'HTTPResponse', 'Response', 'HTTPError'} or
+                    not response_type.__module__.startswith(self.CLIENTS + ('urllib.error',))):
+                self.persist()
+                return
+            values = _http_fields(arg)
+            status = values.get('status', values.get('status_code', values.get('code')))
+            if type(status) is not int:
+                return
+            stored_url = values.get('url', values.get('_request_url'))
+            if type(url) is not str:
+                url = stored_url if type(stored_url) is str else None
+            saved = self.record_for(arg)
+            # The wrappers expose the same response via plain stored fields.
+            # Share its record instead of spending the entire budget on layers.
+            if saved is None:
+                for key in ('_original_response', 'raw', 'fp'):
+                    original = self.record_for(values.get(key))
+                    if original is not None and original['status'] == status:
+                        saved = original
+                        break
+            if saved is None:
+                if len(self.records) >= self.RESPONSE_LIMIT:
+                    victim = next((record for record in self.records if record['status'] < 400), self.records[0])
+                    self.records.remove(victim)
+                    self.objects = {key: entry for key, entry in self.objects.items() if entry[1] is not victim}
+                    self.truncated = True
+                    self.dropped_responses += 1
+                self.sequence += 1
+                saved = {'id': 'http-' + str(self.sequence),
+                         'status': status, 'client': response_type.__module__, 'clients': [],
+                         'request_urls': [], 'method': None, 'call_sites': self.sites(frame),
+                         'read_prefix': b'', 'read_bytes': 0}
+                self.records.append(saved)
+            self.objects[id(arg)] = (weakref.ref(arg), saved)
+            self.objects = {key: entry for key, entry in self.objects.items() if entry[0]() is not None}
+            if response_type.__module__ not in saved['clients'] and len(saved['clients']) < 8:
+                saved['clients'].append(response_type.__module__)
+            reason = values.get('reason')
+            if type(reason) is str:
+                saved['reason'] = _http_redact(reason[:2000])
+            if saved.get('transport', {}).get('status') != 'observed':
+                connection = local.get('conn')
+                saved['transport'] = _http_transport(arg, owner if connection is None else connection)
+            saved['proxy_environment'] = _http_proxy_environment()
+            # Retain only bounded copies, never the response or its socket/body.
+            headers = values.get('headers', values.get('msg'))
+            selected = {}
+            if type(headers).__module__ in {'urllib3._collections', 'requests.structures', 'http.client', 'email.message', 'httpx._models'}:
+                for key in ('Content-Type', 'Location', 'Retry-After', 'Server'):
+                    value = headers.get(key)
+                    if type(value) is str:
+                        selected[key.lower()] = _http_redact(value[:2000])
+            saved.setdefault('headers', {}).update(selected)
+            body = next((values[key] for key in ('_body', '_content')
+                         if type(values.get(key)) in (bytes, str)), None)
+            if body is not None:
+                saved['buffer_prefix'] = body[:self.BODY_LIMIT]
+                saved['buffer_length'] = len(body)
+            if type(url) is str and urlsplit(url).scheme in {'http', 'https'}:
+                url = _http_redact(url[:4000])
+                if url not in saved['request_urls'] and len(saved['request_urls']) < 8:
+                    saved['request_urls'].append(url)
+            if type(method) is str:
+                saved['method'] = method[:16]
+            self.persist(force=status >= 400)
+        except Exception as exc:
+            # Never replace or suppress a repository exception/return value.
+            self.error = type(exc).__name__
+
+    def snapshot(self, phase, source_context=True):
+        if self.active and self.backend == 'python_trace' and sys.gettrace() is not self.hook:
+            self.error = 'HTTP observation interrupted by another tracer'
+        if (self.active and self.monitoring_id is not None and
+                sys.monitoring.get_tool(self.monitoring_id) != 'repo-env-http-observer'):
+            self.error = 'HTTP observation interrupted by another monitoring tool'
+        responses = []
+        sources = {}
+        for saved in self.records:
+            record = {key: copy.deepcopy(saved[key]) for key in
+                      ('id', 'status', 'client', 'clients', 'reason', 'request_urls', 'method', 'call_sites', 'headers',
+                       'transport', 'proxy_environment') if key in saved}
+            body = saved.get('buffer_prefix')
+            if body is None and saved['read_bytes']:
+                body = saved['read_prefix']
+                record['body_bytes_observed'] = saved['read_bytes']
+                record['body_source'] = 'client_read_return'
+            elif body is not None:
+                record['body_source'] = 'already_buffered_response'
+                record['body_bytes_observed'] = saved['buffer_length']
+            if body is None:
+                record.update(body_excerpt='', body_unavailable='Response body not buffered/read by the test')
+            else:
+                prefix = body[:self.BODY_LIMIT]
+                text = prefix.decode('utf-8', errors='replace') if type(prefix) is bytes else prefix
+                record['body_excerpt'] = _http_redact(text) if '\x00' not in text else '[binary body omitted]'
+                record['body_truncated'] = record['body_bytes_observed'] > self.BODY_LIMIT
+            responses.append(record)
+            record['proxy_observations'] = _http_proxy_messages(
+                record.get('reason', '') + '\n' + record.get('body_excerpt', ''))
+            for site in record['call_sites'] if source_context else []:
+                key = (site['path'], site['line'])
+                if key not in sources and len(sources) < 8:
+                    path = (self.root / site['path']).resolve()
+                    if _is_relative_to(path, self.root) and path.is_file():
+                        lines = _bounded_text(path, 512000).splitlines()
+                        start = max(0, site['line'] - 12)
+                        sources[key] = {'path': site['path'], 'start_line': start + 1,
+                            'text': _http_redact('\n'.join(lines[start:site['line'] + 15]))[:3000]}
+        return {'scope': 'same_test_process_passive', 'nodeid': self.nodeid, 'phase': phase,
+                'python': sys.executable, 'responses': responses, 'truncated': self.truncated,
+                'retention': 'bounded_recent_responses_errors_preferred',
+                'dropped_responses': self.dropped_responses,
+                'pending_requests': list(copy.deepcopy(self.pending).values()),
+                'incomplete_requests': copy.deepcopy(self.incomplete),
+                'source_context': list(sources.values()),
+                'observation_backend': self.backend,
+                'observation_error': self.error,
+                'limitations': ['Supported Python clients on the test thread only; absence is not proof of no HTTP.',
+                    'Only already buffered/consumed bodies are observed; no additional request or stream read.',
+                    'Known wrappers share a response record; older successes are evicted before errors. Gaps remain explicit.',
+                    'Pending requests have entered a client call; they do not imply an HTTP response or server acceptance.',
+                    'Responses may include expected negative cases. Causality requires the failing assertion and call chain.',
+                    'Socket peers identify the connected address, not endpoint ownership or official policy.',
+                    'Proxy variable names describe process configuration, not whether a client used a proxy; values are omitted.']}
+
+    def stop(self):
+        self.active = False
+        if self.monitoring_id is not None:
+            monitoring, tool_id = sys.monitoring, self.monitoring_id
+            self.monitoring_id = None
+            if monitoring.get_tool(tool_id) == 'repo-env-http-observer':
+                monitoring.set_events(tool_id, 0)
+                for event in (monitoring.events.PY_START, monitoring.events.PY_RETURN, monitoring.events.PY_UNWIND):
+                    monitoring.register_callback(tool_id, event, None)
+                monitoring.free_tool_id(tool_id)
+        if sys.gettrace() is self.hook:
+            previous = self.previous_trace
+            if _IMPORT_OBSERVER is None or not _IMPORT_OBSERVER.active:
+                previous = None
+            sys.settrace(previous)
+
+
+def pytest_runtest_protocol(item, nextitem):
+    global _HTTP_OBSERVER
+    if _PYTEST_CONFIG is not item.config:
+        yield
+        return
+    observer = None
+    try:
+        observer = _HTTP_OBSERVER = _HTTPObserver(item)
+    except Exception:
+        _HTTP_OBSERVER = None  # Advisory instrumentation cannot fail a test.
+    try:
+        yield
+    finally:
+        if observer is not None:
+            observer.stop()
+        _HTTP_OBSERVER = None
+
+
+pytest_runtest_protocol.pytest_impl = {'hookwrapper': True, 'tryfirst': True}
+
+
+def pytest_timeout_set_timer(item, settings):
+    """Observe pytest-timeout's resolved policy without replacing its timer.
+
+    The plugin still owns CLI/ini/marker precedence, func_only and termination.
+    A parent can bind an abrupt timeout exit to this exact item/session rather
+    than guessing from a word in arbitrary test output.
+    """
+    if (_PYTEST_CONFIG is item.config and item.config.pluginmanager.getplugin('timeout') is not None):
+        seconds = getattr(settings, 'timeout', None)
+        method = getattr(settings, 'method', None)
+        if type(seconds) in (int, float) and 0 < seconds <= 7200 and method == 'thread':
+            _REPORT['repository_timeout'] = {
+                'source': 'pytest-timeout', 'method': method, 'seconds': seconds,
+                'func_only': bool(getattr(settings, 'func_only', False)),
+                'nodeid': item.nodeid, 'started_at': time.monotonic(),
+                'test_pid': os.getpid(), 'session_key': _REPORT.get('resume_key')}
+            _observe_runtime_capabilities()
+            _flush_report(force=True)
+    yield
+
+
+pytest_timeout_set_timer.pytest_impl = {'hookwrapper': True, 'tryfirst': True, 'optionalhook': True}
+
+
+def pytest_timeout_cancel_timer(item):
+    yield
+    if _PYTEST_CONFIG is item.config:
+        _REPORT.pop('repository_timeout', None)
+        _flush_report(force=True)
+
+
+pytest_timeout_cancel_timer.pytest_impl = {'hookwrapper': True, 'optionalhook': True}
+
+
+class _ImportObserver:
+    """Observe source import sites without wrapping imports or replacing a tracer.
+
+    An import wrapper changes warnings.warn(stacklevel=...) attribution and can
+    break the repository's warning filters. Opcode callbacks finish before the
+    actual import runs, preserving its call stack. Existing debuggers/coverage
+    tracers take priority. Completed modules can also prove direct top-level
+    imports through their actual namespace bindings. This narrower fallback
+    leaves guarded, deferred, star and rebound imports unresolved.
+    """
+    def __init__(self, root, report, trace=True):
+        self.root = Path(root).resolve()
+        self.source_prefix = str(self.root) + os.sep
+        self.report = report
+        self.records = report.setdefault('local_import_resolutions', [])
+        self.external_records = report.setdefault('external_import_resolutions', [])
+        self.runtime = {'python': sys.executable, 'prefix': str(Path(sys.prefix).resolve()),
+                        'base_prefix': str(Path(sys.base_prefix).resolve())}
+        report['import_runtime'] = self.runtime
+        self.seen = set()
+        self.previous = builtins.__import__
+        self.active = True
+        self.code_sites = {}
+        self.file_scope = {}
+        self.initial_modules = {name: id(module) for name, module in list(sys.modules.items())}
+        self.binding_modules = set()
+        self.binding_bytes = 0
+        self.hook = self.trace
+        self.tracing = False
+        self.owns_trace = False
+        if trace:
+            self.start_tracing()
+
+    def start_tracing(self):
+        if not self.active or self.tracing:
+            return
+        self.tracing = True
+        import_unchanged = builtins.__import__ is self.previous and inspect.isbuiltin(self.previous)
+        self.owns_trace = sys.gettrace() is None and import_unchanged
+        if self.owns_trace:
+            # CPython 3.12 enables opcode events at settrace time only when
+            # an existing frame requests them. Restore the flag immediately.
+            frame = sys._getframe()
+            previous_opcodes = frame.f_trace_opcodes
+            try:
+                frame.f_trace_opcodes = True
+                sys.settrace(self.hook)
+            finally:
+                frame.f_trace_opcodes = previous_opcodes
+                del frame
+        elif not import_unchanged:
+            self.report['local_import_observation_error'] = 'Import observation unavailable: existing tracer or import hook'
+        else:
+            limitations = self.report.setdefault('local_import_observation_limitations', [])
+            message = 'Existing tracer retained; only completed module top-level bindings can supplement import evidence.'
+            if message not in limitations:
+                limitations.append(message)
+
+    def capture_bindings(self):
+        """Read already completed modules; never import/evaluate repository code.
+
+        A newly loaded, fully initialized source module has executed its direct
+        top-level imports. Require the resulting bindings to still identify the
+        loaded modules/attributes; mere presence of a sibling file is not proof.
+        This works with coverage, debuggers and native runners on pre-3.12 Python.
+        """
+        if not self.active or not inspect.isbuiltin(self.previous) or builtins.__import__ is not self.previous:
+            return
+        if self.owns_trace and sys.gettrace() is not self.hook:
+            self.trace_interrupted()
+        try:
+            for name, module in list(sys.modules.items()):
+                if not isinstance(module, types.ModuleType) or self.initial_modules.get(name) == id(module):
+                    continue
+                values = vars(module)
+                filename = values.get('__file__')
+                relative = self.relative(filename)
+                if (relative is None or not relative.endswith('.py') or set(relative.split('/')) &
+                        {'.tox', '.nox', '.pixi', '.venv', 'venv', 'env', 'site-packages', 'dist-packages'}):
+                    continue
+                spec = values.get('__spec__')
+                if (spec is None or spec.name != name or getattr(spec, '_initializing', False)
+                        or self.relative(spec.origin) != relative):
+                    continue
+                owner_builtins = values.get('__builtins__')
+                if isinstance(owner_builtins, types.ModuleType):
+                    owner_builtins = vars(owner_builtins)
+                if not isinstance(owner_builtins, dict) or owner_builtins.get('__import__') is not self.previous:
+                    continue
+                key = (name, id(module))
+                if key in self.binding_modules:
+                    continue
+                if len(self.binding_modules) >= MAX_LOCAL_IMPORT_RESOLUTIONS:
+                    self.report['local_import_resolutions_truncated'] = True
+                    break
+                self.binding_modules.add(key)
+                path = Path(filename)
+                # Match the bounded static scanner's source size, without
+                # treating an unreadable/changed file as successful evidence.
+                try:
+                    info = path.stat()
+                    if not stat.S_ISREG(info.st_mode):
+                        continue
+                    size = info.st_size
+                    if size > MAX_FILE_BYTES or self.binding_bytes + size > MAX_SCAN_BYTES:
+                        self.report['local_import_resolutions_truncated'] = True
+                        continue
+                    with path.open('rb') as source:
+                        data = source.read(MAX_FILE_BYTES + 1)
+                    self.binding_bytes += len(data)
+                    if len(data) > MAX_FILE_BYTES or self.binding_bytes > MAX_SCAN_BYTES:
+                        self.report['local_import_resolutions_truncated'] = True
+                        continue
+                    tree = ast.parse(data, filename=filename)
+                except (OSError, SyntaxError, ValueError):
+                    continue
+                for node in tree.body:
+                    names = []
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            bound = alias.asname or alias.name.split('.')[0]
+                            imported = sys.modules.get(alias.name if alias.asname else bound)
+                            if isinstance(imported, types.ModuleType) and values.get(bound) is imported:
+                                names.append(alias.name)
+                    elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                        imported = sys.modules.get(node.module)
+                        if (isinstance(imported, types.ModuleType) and all(
+                                alias.name != '*' and alias.name in vars(imported)
+                                and (alias.asname or alias.name) in values
+                                and values[alias.asname or alias.name] is vars(imported)[alias.name]
+                                for alias in node.names)):
+                            names.append(node.module)
+                    for imported_name in names:
+                        self.record(imported_name,
+                            types.SimpleNamespace(f_code=types.SimpleNamespace(co_filename=filename), f_lineno=node.lineno),
+                            evidence_kind='loaded_module_binding', importer_module=name)
+        except Exception as exc:
+            self.report['local_import_observation_error'] = type(exc).__name__ + ': ' + str(exc)[:500]
+
+    def trace(self, frame, event, arg):
+        if not self.active or not self.tracing or event != 'call':
+            return None
+        code = frame.f_code
+        try:
+            filename = code.co_filename
+            eligible = self.file_scope.get(filename)
+            if eligible is None:
+                prefix = self.source_prefix
+                eligible = (filename.startswith(prefix) and not
+                    set(filename[len(prefix):].split(os.sep)) &
+                    {'.tox', '.nox', '.pixi', '.venv', 'venv', 'env', 'site-packages', 'dist-packages'})
+                # Cache exclusions separately, so third-party call volume does
+                # not consume the source import-site observation budget.
+                if len(self.file_scope) < MAX_LOCAL_IMPORT_RESOLUTIONS:
+                    self.file_scope[filename] = eligible
+            if not eligible or dis.opmap['IMPORT_NAME'] not in code.co_code:
+                return None
+            if code not in self.code_sites:
+                if len(self.code_sites) >= MAX_LOCAL_IMPORT_RESOLUTIONS:
+                    self.report['local_import_resolutions_truncated'] = True
+                    return None
+                sites = {}
+                if self.relative(code.co_filename) is not None:
+                    instructions = list(dis.get_instructions(code))
+                    for index, instruction in enumerate(instructions):
+                        if (instruction.opname == 'IMPORT_NAME' and index >= 2
+                                and instructions[index - 2].opname == 'LOAD_CONST'
+                                and instructions[index - 2].argval == 0):
+                            sites[instruction.offset] = instruction.argval
+                self.code_sites[code] = sites
+            sites = self.code_sites[code]
+            if not sites:
+                return None
+            frame.f_trace_opcodes = True
+            frame.f_trace_lines = False
+            pending = None
+
+            def observe(frame, event, arg):
+                nonlocal pending
+                if not self.active or not self.tracing:
+                    return None
+                try:
+                    if event == 'opcode':
+                        if pending is not None:
+                            name, line = pending
+                            self.record(name, types.SimpleNamespace(f_code=code, f_lineno=line))
+                        pending = ((sites[frame.f_lasti], frame.f_lineno)
+                                   if frame.f_lasti in sites and
+                                   frame.f_builtins.get('__import__') is self.previous else None)
+                    elif event in ('exception', 'return'):
+                        pending = None
+                except Exception as exc:
+                    self.report['local_import_observation_error'] = type(exc).__name__ + ': ' + str(exc)[:500]
+                    pending = None
+                return observe
+            return observe
+        except Exception as exc:
+            self.report['local_import_observation_error'] = type(exc).__name__ + ': ' + str(exc)[:500]
+            return None
+
+    def relative(self, filename):
+        if not isinstance(filename, str) or not filename or filename.startswith('<'):
+            return None
+        # Avoid filesystem work for the many imports outside the checkout.
+        if not os.path.abspath(filename).startswith(str(self.root) + os.sep):
+            return None
+        path = Path(filename).resolve()
+        return path.relative_to(self.root).as_posix() if _is_relative_to(path, self.root) else None
+
+    def record(self, name, frame, evidence_kind='successful_import', importer_module=None):
+        importer = self.relative(frame.f_code.co_filename)
+        if importer is None or not isinstance(name, str):
+            return
+        module = sys.modules.get(name)
+        if not isinstance(module, types.ModuleType):
+            return
+        values = vars(module)
+        spec = values.get('__spec__')
+        if spec is None or getattr(spec, '_initializing', False):
+            return
+        resolved = self.relative(values.get('__file__'))
+        paths = []
+        virtual = None
+        if resolved is None and spec.origin is None:
+            # Namespace packages have no __file__; their actual search
+            # locations are the resolution evidence. Never add them to sys.path.
+            locations = list(islice(values.get('__path__', ()), 33))
+            if len(locations) > 32:
+                return
+            paths = [self.relative(path) for path in locations]
+            if not paths or any(path is None for path in paths):
+                paths = []
+        external = resolved is None and not paths
+        if external:
+            # Only the owning interpreter's actual, initialized modules qualify.
+            # Do not import anything or add search paths to manufacture receipts.
+            if spec.name != name:
+                return
+            def runtime_path(value):
+                if not isinstance(value, str) or not os.path.isabs(value):
+                    return None
+                path = Path(value).resolve()
+                return str(path) if any(root != '/' and _is_relative_to(path, Path(root))
+                    for root in (self.runtime['prefix'], self.runtime['base_prefix'])) else None
+            if spec.origin is None:
+                locations = list(islice(values.get('__path__', ()), 33))
+                paths = [runtime_path(path) for path in locations]
+                if not locations and values.get('__file__') is None and spec.loader is not None:
+                    # Bind virtual submodules to their real loaded loader's
+                    # source. This confirms an import site, not installation.
+                    loader_name = type(spec.loader).__module__
+                    loader_module = sys.modules.get(loader_name)
+                    loader_file = vars(loader_module).get('__file__') if isinstance(loader_module, types.ModuleType) else None
+                    local_loader, external_loader = self.relative(loader_file), runtime_path(loader_file)
+                    if local_loader or external_loader:
+                        virtual = {'name': name, 'loader_module': loader_name,
+                                   'loader_origin': local_loader or external_loader,
+                                   'loader_scope': 'repository' if local_loader else 'interpreter'}
+                if not virtual and (not 1 <= len(paths) <= 32 or any(path is None for path in paths)):
+                    return
+            else:
+                resolved = runtime_path(values.get('__file__'))
+                if resolved is None or runtime_path(spec.origin) != resolved:
+                    return
+        records = self.external_records if external else self.records
+        key = (importer, frame.f_lineno, name, resolved, tuple(paths))
+        if key in self.seen:
+            return
+        if len(records) >= MAX_LOCAL_IMPORT_RESOLUTIONS:
+            self.report[('external' if external else 'local') + '_import_resolutions_truncated'] = True
+            return
+        self.seen.add(key)
+        record = {'module': name.split('.')[0], 'full_module': name,
+                  'importer': importer, 'line': frame.f_lineno,
+                  'evidence_kind': evidence_kind,
+                  'python': sys.executable, 'session': self.report.get('native_session', {})}
+        if evidence_kind == 'loaded_module_binding':
+            record.update(binding_scope='module_top_level', binding_verified=True,
+                          importer_module=importer_module)
+        if external:
+            record.update(resolution_scope='interpreter', initialization_complete=True,
+                          import_runtime=dict(self.runtime))
+        if resolved is not None:
+            record['resolved_path'] = resolved
+        elif virtual:
+            record['resolved_virtual_module'] = virtual
+        else:
+            record['resolved_namespace_paths'] = paths
+        records.append(record)
+
+    def pause_tracing(self):
+        if self.owns_trace and sys.gettrace() is self.hook:
+            sys.settrace(None)
+        elif self.owns_trace:
+            self.trace_interrupted()
+        self.owns_trace = False
+        self.tracing = False
+
+    def stop(self):
+        self.active = False
+        self.pause_tracing()
+
+    def trace_interrupted(self):
+        # Losing an observation channel does not invalidate completed receipts.
+        # Unobserved sites stay pending; preserve the new tracer's ownership.
+        limitations = self.report.setdefault('local_import_observation_limitations', [])
+        message = 'Opcode import observation interrupted by another tracer; only completed module bindings supplement later sites.'
+        if message not in limitations:
+            limitations.append(message)
+
+
+def _stop_import_observation():
+    global _IMPORT_OBSERVER
+    if _IMPORT_OBSERVER is not None:
+        _IMPORT_OBSERVER.stop()
+        _IMPORT_OBSERVER = None
+
+
+def _start_import_observation(root, trace=True):
+    global _IMPORT_OBSERVER
+    _stop_import_observation()
+    _IMPORT_OBSERVER = _ImportObserver(root, _REPORT, trace=trace)
+
+
+def _observe_test_imports(function):
+    """Trace actual discovery/execution, never all native Python setup work.
+
+    Native startup retains passive module bindings. Public runner entry points
+    activate opcode observation before discovery imports, including custom
+    unittest/nose2 programs, and release it when they return. A nested runner
+    must not stop an outer pytest observer or replace an application's tracer.
+    """
+    @functools.wraps(function)
+    def observed(*args, **kwargs):
+        observer = _IMPORT_OBSERVER
+        started = observer is not None and observer.active and not observer.tracing
+        if started:
+            observer.start_tracing()
+        try:
+            return function(*args, **kwargs)
+        finally:
+            if started:
+                observer.capture_bindings()
+                observer.pause_tracing()
+    return observed
+
+
+_LAST_FLUSH = 0.0
+_WORKER = False
+_XDIST_CONTROLLER = False
+_FAILURE_KEYS = {}
+_FAILURE_DIAGNOSTIC_GROUPS = {}
+_SKIP_KEYS = {}
+_TRACE_STREAM = None
+_CASE_REPORTS = {}
+_RESUMED_NODEIDS = set()
+_OUTCOME_KEYS = ('passed', 'skipped', 'xfailed', 'xpassed', 'failed', 'errors')
+_COLLECTION_REPORTS = set()
+_UNITTEST_SELECTION = []
+_NOSE2_RUNNING = False
+_SPHINX_RUNNING = False
+
+
+def _close_trace_stream():
+    global _TRACE_STREAM
+    if _TRACE_STREAM is not None:
+        try:
+            import faulthandler
+            faulthandler.unregister(signal.SIGUSR1)
+        except (AttributeError, RuntimeError, ValueError):
+            pass
+        _TRACE_STREAM.close()
+        _TRACE_STREAM = None
+
+
+import atexit
+atexit.register(_close_trace_stream)
+_REPORT_LOCK = threading.RLock()
+
+
+def _report_limit_error(size):
+    return {**_new_test_report(), 'controller_failure': True,
+            'infrastructure_error': 'probe_report_size_limit',
+            'error': f'Test report exceeds {TEST_REPORT_LIMIT} bytes (observed at least {size}); diagnostics are incomplete.',
+            'report_truncated': True, 'failures_truncated': True, 'skip_reasons_truncated': True}
+
+
+def _serialize_test_report(report):
+    """Keep report counts and failure identities within the reader's byte budget."""
+    serialized = _json_text(report)
+    original_bytes = len(serialized.encode('utf-8'))
+    if original_bytes <= TEST_REPORT_LIMIT:
+        return serialized
+
+    def shorten(value, limit, key=''):
+        # These fields bind errors to a test/interpreter and must remain exact.
+        if key in {'nodeid', 'python', 'python_executable', 'environment', 'session', 'traceback_sha256',
+                   'reason'}:
+            return value
+        if isinstance(value, str) and len(value) > limit:
+            half = max(1, (limit - 40) // 2)
+            return value[:half] + '\n[report diagnostic text truncated]\n' + value[-half:]
+        if isinstance(value, list):
+            return [shorten(item, limit) for item in value]
+        if isinstance(value, dict):
+            result = {name: shorten(item, limit, name) for name, item in value.items()}
+            if result.get('traceback') != value.get('traceback'):
+                result['traceback_truncated'] = True
+            return result
+        return value
+
+    for limit in (4096, 2048, 1024, 512, 256, 128):
+        bounded = dict(report)
+        for key in ('failures', 'skip_reasons', 'collection_adjustments'):
+            if key in report:
+                bounded[key] = shorten(report[key], limit)
+        bounded.update(report_truncated=True, report_truncation={
+            'reason': 'diagnostic_text_byte_budget', 'original_bytes': original_bytes,
+            'byte_limit': TEST_REPORT_LIMIT, 'diagnostic_string_limit': limit})
+        serialized = _json_text(bounded)
+        if len(serialized.encode('utf-8')) <= TEST_REPORT_LIMIT:
+            return serialized
+
+    # Unexpected oversized identity/metadata must be an explicit controller
+    # failure, never an apparently missing report or a successful empty suite.
+    fallback = _report_limit_error(original_bytes)
+    for key, default in _new_test_report().items():
+        if type(default) is int and type(report.get(key)) is int:
+            fallback[key] = report[key]
+    for key in ('adapter', 'mode', 'selection_sha256'):
+        if isinstance(report.get(key), str) and len(report[key]) <= 128:
+            fallback[key] = report[key]
+    for key in ('parallel', 'native_process_complete', 'report_available'):
+        if type(report.get(key)) is bool:
+            fallback[key] = report[key]
+    if isinstance(report.get('native_sessions'), list):
+        fallback.update(native_sessions=[], native_sessions_truncated=True,
+                        native_session_count=len(report['native_sessions']))
+    return _json_text(fallback)
+
+
+def _flush_report(force=False):
+    global _LAST_FLUSH
+    destination = os.environ.get('REPO_ENV_PROBE_REPORT')
+    if not destination:
+        return
+    if _REPORT.get('report_complete') is True and _IMPORT_OBSERVER is not None:
+        _IMPORT_OBSERVER.capture_bindings()
+        if 'project_distributions' not in _REPORT:
+            try:
+                _REPORT['project_distributions'] = [project_distribution_observation(_IMPORT_OBSERVER.root)]
+            except (OSError, ValueError, TypeError) as exc:
+                _REPORT['project_distribution_observation_error'] = type(exc).__name__
+    with _REPORT_LOCK:
+        now = time.monotonic()
+        if not force and now - _LAST_FLUSH < 0.25:
+            return
+        target = Path(destination)
+        if _WORKER:
+            # Each xdist worker publishes its own active test/deadline. Only
+            # the controller writes aggregate counts into report.json.
+            target = target.with_name(f'worker-{os.getpid()}.json')
+        temporary = target.with_suffix('.tmp')
+        temporary.write_text(_serialize_test_report(_REPORT), encoding='utf-8')
+        temporary.replace(target)
+        _LAST_FLUSH = now
+
+
+def _selection(ids):
+    ids = sorted(ids)
+    digest = hashlib.sha256()
+    for nodeid in ids:
+        digest.update(nodeid.encode('utf-8') + b'\0')
+    _REPORT['selection_sha256'] = digest.hexdigest()
+    destination = os.environ.get('REPO_ENV_PROBE_COLLECTION')
+    if destination:
+        target = Path(destination)
+        temporary = target.with_suffix(f'.{os.getpid()}.tmp')
+        temporary.write_text(json.dumps(ids, ensure_ascii=False), encoding='utf-8')
+        temporary.replace(target)
+
+
+def _parameter_value(value, root, files, depth=0, budget=None):
+    """Encode observed values without repr, pickle, or executing user methods.
+
+    Unknown objects remain unproved. Indices alone cannot distinguish a changed
+    parameter value at the same position. Only digests leave this process.
+    """
+    if budget is None:
+        budget = [10000, MAX_FILE_BYTES]
+    budget[0] -= 1
+    cls = type(value)
+    budget[1] -= (len(value) * 4 if cls in (str, bytes) else
+                  value.bit_length() if cls is int else 32)
+    if depth > 16 or min(budget) < 0:
+        raise ValueError('Parameter nesting exceeds evidence limit')
+    if cls in (str, bytes, list, tuple, dict, set, frozenset) and len(value) > 10000:
+        raise ValueError('Parameter value exceeds observation limit')
+    if value is None or cls in (bool, int, str):
+        return [cls.__name__, value]
+    if cls is float:
+        return ['float', value.hex()]
+    if cls is bytes:
+        return ['bytes', value.hex()]
+    if cls in (list, tuple, set, frozenset):
+        values = [_parameter_value(v, root, files, depth + 1, budget) for v in value]
+        if cls in (set, frozenset):
+            values.sort(key=lambda v: json.dumps(v, sort_keys=True))
+        return [cls.__name__, values]
+    if cls is dict:
+        # Dict insertion order can affect the test; do not normalize it away.
+        return ['dict', [[_parameter_value(k, root, files, depth + 1, budget),
+                          _parameter_value(v, root, files, depth + 1, budget)] for k, v in value.items()]]
+    if cls.__module__ == 'builtins' and issubclass(cls, BaseException):
+        state = {'args': value.args, **vars(value)}
+        if isinstance(value, OSError):
+            state.update({k: getattr(value, k, None) for k in
+                          ('errno', 'strerror', 'filename', 'filename2', 'winerror')})
+        return ['exception', cls.__name__, _parameter_value(state, root, files, depth + 1, budget)]
+    # Repository dataclasses are common parameter records. Require ordinary
+    # stored fields and bind their type to immutable source, never just a name.
+    import dataclasses
+    if dataclasses.is_dataclass(cls) and cls.__getattribute__ is object.__getattribute__:
+        path = inspect.getsourcefile(cls)
+        source = _parameter_source(path, root, files)
+        fields = vars(value)
+        names = [field.name for field in dataclasses.fields(cls)]
+        if set(fields) != set(names):
+            raise ValueError('Unobserved dataclass state')
+        return ['dataclass', cls.__module__, cls.__qualname__, source,
+                [[name, _parameter_value(fields[name], root, files, depth + 1, budget)] for name in names]]
+    raise ValueError('Unsupported parameter type')
+
+
+def _parameter_source(filename, root, files):
+    path = Path(filename).absolute()
+    relative = path.relative_to(root)
+    if '..' in relative.parts or any((root / Path(*relative.parts[:i])).is_symlink()
+                                     for i in range(len(relative.parts) + 1)):
+        raise ValueError('Unverified parameter source')
+    if path not in files:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise ValueError('Parameter source exceeds limit')
+        files[path] = [relative.as_posix(), hashlib.sha256(path.read_bytes()).hexdigest()]
+    return files[path]
+
+
+def _write_parameter_identities(items, root):
+    """Keep display IDs intact and separately attest parameter assignments."""
+    destination = os.environ.get('REPO_ENV_PROBE_COLLECTION')
+    if not destination:
+        return
+    from _pytest.python import Function
+    records, files = [], {}
+    for item in items:
+        try:
+            if type(item) is not Function or not getattr(item, 'callspec', None):
+                continue
+            if not item.originalname or not item.originalname.isidentifier():
+                continue
+            params = item.callspec.params
+            if not params or not all(type(k) is str for k in params):
+                continue
+            budget = [10000, MAX_FILE_BYTES]
+            payload = [_parameter_source(str(item.path), root, files),
+                       item.parent.nodeid, item.originalname,
+                       [[name, _parameter_value(params[name], root, files, budget=budget)] for name in sorted(params)]]
+            # Pytest also changed callspec.indices across versions. They are
+            # collection bookkeeping, not parameter values. Repeated equal
+            # assignments are preserved by the controller's multiset counts.
+            encoded = json.dumps(payload, ensure_ascii=True, separators=(',', ':')).encode()
+            if len(encoded) > MAX_FILE_BYTES:
+                continue
+            records.append([hashlib.sha256(item.nodeid.encode()).hexdigest(),
+                            hashlib.sha256(encoded).hexdigest()])
+        except (ValueError, TypeError, AttributeError, KeyError, OSError, RecursionError):
+            continue
+    receipt = {'schema_version': 1, 'selection_sha256': _REPORT.get('selection_sha256'),
+               'records': records}
+    target = Path(destination).with_name('parameter-identities.json')
+    temporary = target.with_suffix(f'.{os.getpid()}.tmp')
+    temporary.write_text(json.dumps(receipt), encoding='utf-8')
+    temporary.replace(target)
+
+
+def _read_parameter_identities(collection_path, ids):
+    """An absent/partial receipt never weakens the ordinary exact-ID check."""
+    try:
+        path = collection_path.with_name('parameter-identities.json')
+        if path.stat().st_size > 16_000_000:
+            return {}
+        receipt = json.loads(path.read_text())
+        digest = hashlib.sha256(b''.join(n.encode() + b'\0' for n in sorted(ids))).hexdigest()
+        keys = {hashlib.sha256(n.encode()).hexdigest() for n in ids}
+        records = receipt['records']
+        if (receipt.get('schema_version') != 1 or receipt.get('selection_sha256') != digest
+                or not isinstance(records, list) or len(records) > len(keys)
+                or any(not isinstance(r, list) or len(r) != 2 or r[0] not in keys
+                       or not isinstance(r[1], str) or not re.fullmatch('[a-f0-9]{64}', r[1])
+                       for r in records) or len(dict(records)) != len(records)):
+            return {}
+        return dict(records)
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+
+
+def _native_parameter_identities(folder, sessions, ids):
+    """Retain session identity when joining child collection receipts."""
+    wanted = {(json.dumps(s.get('native_session', {}), sort_keys=True), s.get('selection_sha256'))
+              for s in sessions}
+    records, conflicts = {}, set()
+    for report_path in islice(folder.glob('process-*/report.json'), 512):
+        report = _read_test_report(report_path) or {}
+        identity = json.dumps(report.get('native_session', {}), sort_keys=True)
+        if (identity, report.get('selection_sha256')) not in wanted:
+            continue
+        path = report_path.with_name('collection.json')
+        try:
+            if path.stat().st_size > 16_000_000:
+                continue
+            local_ids = json.loads(path.read_text())
+            receipts = _read_parameter_identities(path, local_ids)
+            for node in local_ids:
+                key = hashlib.sha256(node.encode()).hexdigest()
+                if key not in receipts:
+                    continue
+                global_key = hashlib.sha256((identity + '::' + node).encode()).hexdigest()
+                value = hashlib.sha256((identity + '\0' + receipts[key]).encode()).hexdigest()
+                if global_key in records and records[global_key] != value:
+                    conflicts.add(global_key)
+                records[global_key] = value
+        except (OSError, ValueError, TypeError):
+            continue
+    keys = {hashlib.sha256(n.encode()).hexdigest() for n in ids}
+    return {k: v for k, v in records.items() if k in keys and k not in conflicts}
+
+
+_TEST_BUDGETS = {}
+
+
+def _start_test(nodeid):
+    global _TRACE_STREAM
+    if _REPORT.get('test_pid') != os.getpid():
+        _REPORT['test_pid'] = os.getpid()
+        _REPORT.pop('test_process_birth', None)
+        if sys.platform.startswith('linux'):
+            try:
+                _REPORT['test_process_birth'] = _linux_process_identity(os.getpid())[1]
+            except (OSError, ValueError, IndexError):
+                pass  # An unavailable identity must not be invented.
+        try:
+            import faulthandler
+            # Pytest redirects fd 2 while a test runs. Use a dedicated file so
+            # killing a stalled test does not discard its captured traceback.
+            trace = Path(os.environ['REPO_ENV_PROBE_REPORT']).with_name(f'traceback-{os.getpid()}.log')
+            _TRACE_STREAM = trace.open('w', encoding='utf-8')
+            faulthandler.register(signal.SIGUSR1, file=_TRACE_STREAM, all_threads=True)
+            _REPORT['stack_signal'] = int(signal.SIGUSR1)
+            _REPORT['stack_path'] = str(trace)
+            _REPORT['probe_path'] = __file__
+        except (AttributeError, OSError, RuntimeError, ValueError, KeyError):
+            if _TRACE_STREAM:
+                _TRACE_STREAM.close()
+                _TRACE_STREAM = None
+    # The signal handler appends to a process-wide file. Bind its next range
+    # to this invocation without truncating evidence or racing pending dumps.
+    _REPORT.pop('stack_offset', None)
+    if _TRACE_STREAM is not None:
+        _REPORT['stack_offset'] = os.fstat(_TRACE_STREAM.fileno()).st_size
+    _REPORT['active_test'] = str(nodeid)
+    _REPORT['active_test_started_at'] = time.monotonic()
+    path = _http_snapshot_path()
+    if path is not None:
+        _REPORT['http_snapshot_path'] = str(path)
+    if _HTTP_OBSERVER is not None:
+        try:
+            _HTTP_OBSERVER.persist(force=True)
+        except (OSError, ValueError):
+            pass
+    _REPORT['test_timeout_seconds'] = float(os.environ.get('REPO_ENV_PER_TEST_TIMEOUT', '0'))
+    policy = _TEST_BUDGETS.get(str(nodeid))
+    if policy and _REPORT['test_timeout_seconds'] and os.environ.get('REPO_ENV_TEST_TIMEOUT_FIXED') != '1':
+        _REPORT['test_timeout_seconds'] = policy['seconds']
+        _REPORT['active_test_budget'] = policy
+    else:
+        _REPORT['active_test_budget'] = {'source': 'controller_default_or_explicit',
+                                         'seconds': _REPORT['test_timeout_seconds'],
+                                         'explicit': os.environ.get('REPO_ENV_TEST_TIMEOUT_FIXED') == '1'}
+    _record_test_thread()
+    # A fast collection/skip followed by a native-code stall must not leave
+    # the parent reading the old empty snapshot for the entire suite timeout.
+    _flush_report(force=True)
+
+
+def _stop_test():
+    _REPORT['active_test'] = None
+    _REPORT.pop('repository_timeout', None)
+    _REPORT.pop('active_test_started_at', None)
+    _REPORT['completed'] += 1
+    _flush_report(force=True)
+
+
+def pytest_runtest_logstart(nodeid, location):
+    _start_test(nodeid)
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    record = _CASE_REPORTS.get(nodeid)
+    if record is None:
+        record = _CASE_REPORTS[nodeid] = _new_test_report()
+    if record.get('_rerun_pending'):
+        _REPORT['active_test'] = None
+        _REPORT.pop('active_test_started_at', None)
+        return
+    if record.get('_finished'):
+        return  # Replayed transport events are not another selected item.
+    record['_finished'] = True
+    record['completed'] = 1
+    if not any(record.get(key) for key in _OUTCOME_KEYS):
+        _observation_error(_REPORT, 'A finished pytest item has no terminal outcome: ' + str(nodeid))
+    if not _WORKER and os.environ.get('REPO_ENV_PYTEST_LEDGER'):
+        record.update(nodeid=nodeid)
+        _append_case(Path(os.environ['REPO_ENV_PYTEST_LEDGER']), _REPORT['resume_key'], record)
+    _stop_test()
+
+
+def _observation_error(report, reason):
+    report.update(controller_failure=True, infrastructure_error='test_observation_error',
+                  observation_error=reason)
+
+
+def _check_test_counts(report):
+    if (report.get('mode') == 'run' and report.get('report_available')
+            and report.get('returncode') == 0 and not report.get('timed_out')):
+        outcomes = sum(report.get(key, 0) for key in _OUTCOME_KEYS)
+        outcomes -= report.get('collection_errors', 0) + report.get('collection_skipped', 0)
+        outcomes += report.get('timed_out_tests', 0)
+        if report.get('completed') != report.get('collected') or outcomes != report.get('collected'):
+            _observation_error(report, 'Successful runner exit disagrees with observed selected-item outcomes: '
+                               + str({'collected': report.get('collected'), 'completed': report.get('completed'),
+                                      'outcomes': outcomes}))
+            report['report_complete'] = False
+    return report
+
+
+def _pytest_case_outcome(record):
+    signals = record.get('_signals', set())
+    # One outcome per selected node, even when plugins emit extra call reports.
+    # A passing parent must never erase a failing subtest or teardown.
+    for key in ('errors', 'failed', 'xpassed'):
+        if key in signals:
+            return key
+    primary = record.get('_primary_outcome')
+    if primary:
+        return primary
+    return next((key for key in ('xfailed', 'skipped', 'passed') if key in signals), None)
+
+
+def _update_pytest_case(record):
+    outcome = _pytest_case_outcome(record)
+    for key in _OUTCOME_KEYS:
+        value = int(key == outcome)
+        _REPORT[key] += value - record.get(key, 0)
+        record[key] = value
+
+
+def _reset_pytest_case(record):
+    # pytest-rerunfailures marks unsuccessful attempts as ``rerun``. Only its
+    # eventual terminal attempt belongs to the selected-item result/ledger.
+    for key in (*_OUTCOME_KEYS, 'completed'):
+        _REPORT[key] -= record.get(key, 0)
+    record.clear()
+    record.update(_new_test_report())
+
+
+def _finalize_pytest_diagnostics():
+    # Retry diagnostics remain archived, but are not current terminal failures.
+    for field in ('failures', 'skip_reasons'):
+        items = [item for item in _REPORT[field] if item.get('phase') == 'collect']
+        items.extend(item for record in _CASE_REPORTS.values() if record.get('_finished')
+                     for item in record[field])
+        _REPORT[field] = _merge_skip_reasons(items) if field == 'skip_reasons' else _sample_failures(items)
+        _REPORT[field + '_truncated'] = (field != 'skip_reasons' and len(items) > 100) or any(
+            record.get(field + '_truncated') for record in _CASE_REPORTS.values() if record.get('_finished'))
+    _record_test_outcomes(_REPORT, [{**record, 'nodeid': node}
+                                   for node, record in _CASE_REPORTS.items() if record.get('_finished')])
+
+
+def _record_test_outcomes(report, records):
+    """Bounded final per-item evidence, never inferred from aggregate counts."""
+    outcomes = {}
+    complete = len(records) <= 20000
+    size = 0
+    for record in records[:20000]:
+        node = record.get('nodeid')
+        keys = [key for key in _OUTCOME_KEYS if record.get(key) == 1]
+        if (not isinstance(node, str) or node in outcomes or len(keys) != 1
+                or record.get('completed') != 1 or record.get('timed_out_tests')):
+            complete = False
+            continue
+        size += len(node.encode()) + 32
+        if size > 2000000:
+            complete = False
+            break
+        outcomes[node] = keys[0]
+    report['test_outcomes'] = {'complete': complete and len(outcomes) == report.get('collected'),
+                               'selection_sha256': report.get('selection_sha256'), 'items': outcomes}
+
+
+def dependency_api_evidence(nodeid: str, traceback: str) -> list[dict]:
+    """Inspect already-loaded callables implicated by an unexpected keyword.
+
+    Never import a guessed module or invoke the failing callable. Run inside the
+    actual test interpreter, including Tox/Nox workers, so versions and signatures
+    describe the failed environment rather than the controller or project venv.
+    """
+    mismatch = re.search(r"TypeError: ([\w.]+)\(\) got an unexpected keyword argument ['\"](\w+)['\"]", traceback)
+    if not mismatch:
+        return []
+    callable_name, parameter = mismatch.groups()
+    parts = callable_name.split('.')
+    filenames = [str(nodeid).split('::')[0]]
+    filenames += re.findall(r"(?:File ['\"]([^'\"]+\.py)['\"], line|(?m:^)([^\n:]+\.py):\d+:)", traceback)
+    paths = set()
+    for item in filenames:
+        for name in (item if isinstance(item, tuple) else (item,)):
+            if name:
+                paths.add(os.path.abspath(name))
+    candidates = []
+    for module in list(sys.modules.values()):
+        if not isinstance(module, types.ModuleType):
+            continue
+        filename = vars(module).get('__file__')
+        if not isinstance(filename, str) or os.path.abspath(filename) not in paths:
+            continue
+        for value in list(vars(module).values())[:1000]:
+            if isinstance(value, types.ModuleType):
+                value = vars(value).get(parts[0])
+            if (inspect.isclass(value) or inspect.isfunction(value)) and value.__name__ == parts[0]:
+                if not any(value is prior for prior in candidates):
+                    candidates.append(value)
+    records = []
+    for owner in candidates[:3]:
+        target = owner
+        try:
+            for attribute in parts[1:]:
+                target = inspect.getattr_static(target, attribute)
+            signature = str(inspect.signature(target))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        documentation = inspect.getdoc(owner) or ''
+        if target is not owner:
+            documentation += '\n' + (inspect.getdoc(target) or '')
+        lines = documentation.splitlines()
+        relevant = set()
+        for index, line in enumerate(lines):
+            if parameter in line:
+                relevant.update(range(max(0, index - 3), min(len(lines), index + 4)))
+        module_name = owner.__module__
+        distributions = []
+        for name in _packages_distributions().get(module_name.split('.')[0], [])[:5]:
+            try:
+                distributions.append({'name': name, 'version': _metadata.version(name)})
+            except _metadata.PackageNotFoundError:
+                pass
+        records.append({'callable': callable_name, 'unexpected_keyword': parameter,
+                        'module': module_name, 'signature': signature[:1500],
+                        'documentation': '\n'.join(lines[i] for i in sorted(relevant))[:4000],
+                        'distributions': distributions, 'python': sys.executable,
+                        'source': 'loaded_callable_in_failing_test_interpreter'})
+    return records
+
+
+def _installed_source_excerpts(dist, terms, locations, budget):
+    """Search only wheel-recorded Python source; never load executable objects."""
+    metadata = getattr(dist, '_path', None)
+    if not isinstance(metadata, Path) or not metadata.is_dir() or budget['excerpts'] <= 0:
+        return []
+    root = Path(dist.locate_file('')).resolve()
+    try:
+        record = _bounded_text(metadata / 'RECORD', 262144)
+    except (OSError, ValueError):
+        return []
+    paths = []
+    for row in islice(csv.reader(record.splitlines()), 4096):
+        if not row or not row[0].endswith('.py'):
+            continue
+        relative = Path(row[0])
+        if relative.is_absolute() or '..' in relative.parts:
+            continue
+        path = root / relative
+        resolved = path.resolve()
+        if _is_relative_to(resolved, root) and not path.is_symlink():
+            paths.append(resolved)
+        if len(paths) >= 256:
+            break
+    paths.sort(key=lambda path: (str(path) not in locations, str(path)))
+    candidates = []
+    for path in paths[:128]:
+        if budget['bytes'] <= 0 or budget['files'] <= 0:
+            break
+        budget['files'] -= 1
+        try:
+            size = min(path.stat().st_size, 65537)
+            if size > budget['bytes']:
+                continue
+            budget['bytes'] -= size
+            source = _bounded_text(path, 65536)
+        except (OSError, ValueError):
+            continue
+        lines = source.splitlines()
+        hits = [(locations[str(path)], [], True)] if str(path) in locations else []
+        for index, text in enumerate(lines, 1):
+            matches = [term for term in terms if re.search(r'(?<!\w)' + re.escape(term) + r'(?!\w)', text)]
+            if matches:
+                hits.append((index, matches, False))
+            if len(hits) >= 32:
+                break
+        for line, matches, exact in hits:
+            if line < 1 or line > len(lines):
+                continue
+            start, end = max(1, line - 6), min(len(lines), line + 12)
+            text = '\n'.join(lines[start - 1:end])
+            # Prefer defaults and behavioral branches over an earlier type
+            # declaration. Otherwise alphabetical traversal can hide the actual
+            # configuration definition behind several uses of its name.
+            score = (100 if exact else 0) + (20 if re.search(r'\bdefault\s*=', text) else 0)
+            score += 3 if re.search(r'\b(?:if|return|raise)\b', text) else 0
+            candidates.append((score, {'path': str(path), 'start_line': start, 'end_line': end,
+                               'text': text[:2000], 'truncated': len(text) > 2000,
+                               'matched_terms': matches, 'source': 'installed_distribution_record'}))
+        # Retain a bounded candidate pool while finishing the source scan.
+        candidates.sort(key=lambda item: -item[0])
+        candidates = candidates[:24]
+    result = []
+    for _, candidate in candidates:
+        if budget['excerpts'] <= 0 or len(result) >= 3:
+            break
+        if any(item['path'] == candidate['path'] and
+               item['start_line'] <= candidate['end_line'] and candidate['start_line'] <= item['end_line']
+               for item in result):
+            continue
+        result.append(candidate)
+        budget['excerpts'] -= 1
+    return result
+
+
+def logged_environment_metadata(captured_sections, *, root='/workspace'):
+    """Read metadata of existing venvs named in captured child command lines.
+
+    Never launch the child or import its packages. Filesystem observations are
+    explicitly weaker than an interpreter inventory and retain their own owner.
+    """
+    allowed = (Path(root).resolve(), Path(tempfile.gettempdir()).resolve())
+    candidates, metadata_seen, records, budget = set(), set(), [], [65536]
+    for _, content in list(captured_sections or [])[:4]:
+        for line in str(content)[:OUTPUT_LIMIT].splitlines():
+            line = line[:8192]
+            tokens = []
+            if re.search(r'\b(?:cmd|command):', line) or re.search(r'(?:^|\s)[\w.:-]{1,120}>\s+/', line):
+                try:
+                    tokens = shlex.split(line)
+                except ValueError:
+                    pass
+            # Other runners print absolute child interpreter/site paths in
+            # tracebacks rather than tox-style command headers. A path alone
+            # remains unverified ownership, never an executed interpreter.
+            tokens += re.findall(r'(/[^\s\"\'<>:,]+/(?:bin/python[\d.]*|lib(?:64)?/python[\d.]+/site-packages))', line)
+            for token in tokens[:64]:
+                token = re.sub(r'/(?:bin/python[\d.]*|lib(?:64)?/python[\d.]+/site-packages)$', '', token)
+                if not token.startswith('/') or len(token) > 2000 or token in candidates:
+                    continue
+                if len(candidates) >= 24 or len(records) >= 64:
+                    return records
+                candidates.add(token)
+                folder = Path(token)
+                resolved = folder.resolve()
+                if (resolved == Path(sys.prefix).resolve() or not any(_is_relative_to(resolved, p) for p in allowed)
+                        or not (folder / 'pyvenv.cfg').is_file()):
+                    continue
+                sites = [(site, 'environment_site') for site in islice(folder.glob('lib*/python*/site-packages'), 4)]
+                # Fixtures can unpack artifacts elsewhere and add literal .pth
+                # paths. Inspect their metadata without executing .pth code or
+                # pretending an install in the reporter changes those artifacts.
+                for site, _ in list(sites):
+                    for pth in islice(site.glob('*.pth'), 16):
+                        if pth.is_symlink():
+                            continue
+                        try:
+                            lines = _bounded_text(pth, 4096).splitlines()
+                        except (OSError, ValueError):
+                            continue
+                        for value in lines[:16]:
+                            value = value.strip()
+                            if not value or value.startswith(('#', 'import ', 'import\t')):
+                                continue
+                            linked = (site / value).resolve()
+                            if linked.is_dir() and any(_is_relative_to(linked, p) for p in allowed):
+                                sites.append((linked, 'linked_artifact'))
+                            if len(sites) >= 32:
+                                break
+                        if len(sites) >= 32:
+                            break
+                for site, scope in sites[:32]:
+                    for metadata in islice(site.glob('*.dist-info'), 64):
+                        physical = metadata.resolve()
+                        identity = (str(folder), physical)
+                        if not any(_is_relative_to(physical, p) for p in allowed) or identity in metadata_seen:
+                            continue
+                        metadata_seen.add(identity)
+                        details = _distribution_details(_metadata.PathDistribution(metadata), budget)
+                        if not details.get('name') or not details.get('version'):
+                            continue
+                        records.append({**details, 'python': str(folder / 'bin/python'), 'environment': str(folder),
+                            'source': 'logged_child_environment_metadata', 'relation': 'environment_named_in_process_output',
+                            'metadata_scope': scope, 'provider_path': str(site),
+                            'observed_after_failure': True, 'execution_identity_verified': False,
+                            'environment_inventory_complete': False,
+                            'creator_log_line': line[:2000], 'causality': 'unconfirmed'})
+                        if len(records) >= 64:
+                            return records
+    return records
+
+
+def dependency_distribution_evidence(nodeid: str, traceback: str, captured_sections=None,
+                                     *, root: str = '/workspace') -> list[dict]:
+    """Record relevant installed dependencies in the interpreter that failed.
+
+    Static test imports and names appearing in the observed output select roots;
+    one Requires-Dist edge adds transitive context. These are relevance hints,
+    never proof of causality or of versions in a child virtual environment.
+    """
+    project = Path(root).resolve()
+    trace = (traceback[:24000] + '\n' + '\n'.join(str(text)[:4000]
+             for _, text in list(captured_sections or [])[:4]))
+    locations = re.findall(r"File ['\"]([^'\"]+\.py)['\"], line (\d+)", trace)
+    locations += re.findall(r'(?m)^\s*([^\s:]+\.py):(\d+):', trace)
+    locations = {str((project / path).resolve()): int(line) for path, line in locations[:32]}
+    imports, terms = set(), []
+    test_path = (project / str(nodeid).split('::')[0]).resolve()
+    if _is_relative_to(test_path, project):
+        try:
+            test_source = _bounded_text(test_path, 65536)
+            tree = ast.parse(test_source)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    imports.update(alias.name.split('.')[0] for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                    imports.add(node.module.split('.')[0])
+            function_name = str(nodeid).split('::')[-1].split('[')[0]
+            function = next((node for node in ast.walk(tree)
+                             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                             and node.name == function_name), None)
+            if function:
+                trace += '\n' + (_source_segment(test_source, function) or '')[:16000]
+        except (OSError, ValueError, SyntaxError):
+            pass
+    for term in re.findall(r'\b[A-Za-z]\w*_[A-Za-z]\w*\b', trace):
+        if not term.startswith(('test_', 'assert_', '__')) and term not in terms:
+            terms.append(term)
+        if len(terms) >= 12:
+            break
+    imports.update(re.findall(r'/(?:site-packages|dist-packages)/([A-Za-z_]\w*)', trace))
+    normalize = lambda value: re.sub(r'[-_.]+', '-', value).lower()
+    distributions, relevant = {}, []
+    metadata_budget = [65536]
+    # Forensics must still work when the test has removed/reloaded metadata
+    # finders. Read on-disk wheel/egg metadata without calling those finders.
+    # This is a bounded filesystem observation, not proof of importability.
+    for dist in islice(_FilesystemMetadata.distributions(), 512):
+        metadata = getattr(dist, '_path', None)
+        if not isinstance(metadata, Path):
+            continue
+        # Wheel directory names encode the normalized distribution name. Do
+        # not call dist.metadata here: that reads arbitrary-sized metadata for
+        # every installed package before we know whether it is relevant.
+        suffix = '.dist-info' if metadata.name.endswith('.dist-info') else '.egg-info'
+        stem = metadata.name[:-len(suffix)] if metadata.name.endswith(suffix) else metadata.name
+        name = stem.rsplit('-', 1)[0][:256]
+        if not name:
+            continue
+        key = normalize(name)
+        distributions.setdefault(key, []).append(dist)
+        aliases = {name.replace('-', '_')}
+        if isinstance(metadata, Path) and metadata.is_dir():
+            try:
+                aliases.update(_bounded_text(metadata / 'top_level.txt', 4096).splitlines()[:32])
+            except (OSError, ValueError):
+                pass
+        if aliases & imports or re.search(r'(?<![\w.-])' + re.escape(name) + r'(?![\w.-])', trace, re.I):
+            if key not in relevant and len(relevant) < 12:
+                relevant.append(key)
+    records = []
+    # Give packages identified by an installed traceback path priority over
+    # generic test framework imports before spending the shared source budget.
+    path_modules = {normalize(name) for name in
+                    re.findall(r'/(?:site-packages|dist-packages)/([A-Za-z_]\w*)', trace)}
+    relevant.sort(key=lambda key: key not in path_modules)
+    source_budget = {'bytes': 2 * 1048576, 'files': 512, 'excerpts': 6}
+    pending = [(key, None) for key in relevant]
+    seen = set()
+    for key, parent in pending:
+        if key in seen or key not in distributions or len(records) >= 24:
+            continue
+        seen.add(key)
+        for dist in distributions[key]:
+            if len(records) >= 24:
+                break
+            details = _distribution_details(dist, metadata_budget)
+            item = {'name': key, 'version': None,
+                    'python': sys.executable, 'environment': sys.prefix,
+                    'source': 'installed_metadata_in_failing_interpreter',
+                    'discovery_method': 'filesystem_metadata', 'environment_inventory_complete': False,
+                    'relation': 'requires_dist' if parent else 'mentioned_in_failure_or_test_imports',
+                    'causality': 'unconfirmed', **details}
+            if details.get('source_project_root'):
+                item['source'] = 'source_project_metadata_in_failing_interpreter'
+            if parent:
+                item['required_by'] = parent
+            else:
+                excerpts = _installed_source_excerpts(dist, terms, locations, source_budget)
+                if excerpts:
+                    item['source_excerpts'] = excerpts
+                for requirement in details.get('requires_dist', []):
+                    dependency = re.match(r'\s*([A-Za-z0-9][A-Za-z0-9._-]*)', requirement)
+                    if dependency:
+                        # Markers/extras are deliberately not evaluated: the raw
+                        # requirement remains visible, not claimed to be active.
+                        pending.append((normalize(dependency[1]), item['name']))
+            records.append(item)
+    return records + logged_environment_metadata(
+        [('traceback', traceback), *list(captured_sections or [])[:3]], root=root)
+
+
+def stdlib_dependency_evidence(traceback: str, *, root: str = '/workspace') -> list[dict]:
+    """Observe stdlib bases through loaded project bindings, without imports.
+
+    An assertion stack normally ends in a test helper, after the implementation
+    returned. Follow its already-loaded module/class/function references to find
+    implementation dependencies that disappeared from that stack. This is a
+    bounded advisory graph, not proof that a base class caused the failure.
+    """
+    import sysconfig
+    from types import ModuleType, FunctionType
+    project = Path(root).resolve()
+    stdlib = Path(sysconfig.get_path('stdlib')).resolve()
+    modules = {name: module for name, module in list(sys.modules.items())
+               if isinstance(module, ModuleType)}
+    paths = set(re.findall(r"File ['\"]([^'\"]+\.py)['\"], line", traceback))
+    paths.update(re.findall(r'(?m)^\s*([^\s:]+\.py):\d+:', traceback))
+    paths = {str((project / name).resolve()) for name in paths}
+
+    def local_path(module):
+        name = vars(module).get('__file__')
+        if not isinstance(name, str):
+            return None
+        path = Path(name).resolve()
+        return path if (_is_relative_to(path, project) and
+                        not {'site-packages', 'dist-packages'} & set(path.parts)) else None
+
+    pending = deque((name, 0) for name, module in modules.items()
+                    if local_path(module) is not None and str(local_path(module)) in paths)
+    seen, records, keys = set(), [], set()
+    while pending and len(seen) < 64 and len(records) < 8:
+        name, depth = pending.popleft()
+        if name in seen or depth > 6:
+            continue
+        seen.add(name)
+        module = modules.get(name)
+        path = local_path(module) if module is not None else None
+        if path is None:
+            continue
+        for value in list(vars(module).values())[:1000]:
+            reference = None
+            if isinstance(value, ModuleType):
+                reference = vars(value).get('__name__')
+            elif isinstance(value, (type, FunctionType)):
+                reference = value.__module__
+            if reference in modules and reference not in seen:
+                if local_path(modules[reference]):
+                    pending.append((reference, depth + 1))
+            if not isinstance(value, type) or value.__module__ != name:
+                continue
+            for base in value.__bases__:
+                base_module = base.__module__
+                if (hasattr(sys, 'stdlib_module_names') and
+                        base_module.split('.')[0] not in sys.stdlib_module_names):
+                    continue
+                # Test harness inheritance does not identify code under test.
+                if base_module.startswith(('unittest', 'builtins')):
+                    continue
+                try:
+                    origin = Path(inspect.getfile(base)).resolve()
+                except (TypeError, OSError):
+                    # A project may load a stdlib module under an alias via
+                    # module_from_spec. Its classes keep the original module
+                    # name, which need not be registered in sys.modules.
+                    owner = next((m for m in modules.values()
+                                  if vars(m).get('__name__') == base_module and
+                                  vars(m).get(base.__name__) is base), None)
+                    filename = vars(owner).get('__file__') if owner else None
+                    if not isinstance(filename, str):
+                        continue
+                    origin = Path(filename).resolve()
+                if (not _is_relative_to(origin, stdlib) or
+                        {'site-packages', 'dist-packages'} & set(origin.parts)):
+                    continue
+                key = (str(path), value.__name__, base_module, base.__name__)
+                if key in keys or len(records) >= 8:
+                    continue
+                keys.add(key)
+                records.append({'source_file': path.relative_to(project).as_posix(),
+                    'class': value.__name__, 'stdlib_module': base_module,
+                    'stdlib_class': base.__name__, 'stdlib_file': str(origin),
+                    'python_version': platform.python_version(),
+                    'implementation': platform.python_implementation(),
+                    'source': 'loaded_project_class_base_in_failing_interpreter',
+                    'relation': 'reachable_from_failure_module; causality_unconfirmed'})
+    return records
+
+
+def _publish_diagnostic(folder, name, data):
+    """Publish complete objects atomically, including with concurrent workers."""
+    target = folder / name
+    if target.exists():
+        return
+    # Capacity exhaustion is evidence loss, not permission to keep a prefix.
+    if shutil.disk_usage(str(folder)).free < len(data) + 8_000_000:
+        raise OSError('Insufficient free space for complete failure evidence')
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=str(folder), prefix='.writing-', delete=False) as handle:
+            temporary = handle.name
+            handle.write(data)
+        os.replace(temporary, str(target))
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _diagnostic_chunks(pieces):
+    """Bound transport objects, never the total original diagnostic text."""
+    pending, size = [], 0
+    for piece in pieces:
+        for start in range(0, len(piece), 1_000_000):
+            text = piece[start:start + 1_000_000]
+            available = 1_000_000 - size
+            pending.append(text[:available])
+            size += min(len(text), available)
+            if size == 1_000_000:
+                yield ''.join(pending)
+                pending, size = [text[available:]], len(text[available:])
+    if size:
+        yield ''.join(pending)
+
+
+def _archive_failure(nodeid, phase, outcome, traceback, captured_sections, *, source_complete=True,
+                     destination=None, owner=None, original_parts=None):
+    """Keep original test evidence separately from the bounded JSON report."""
+    destination = destination or os.environ.get('REPO_ENV_DIAGNOSTIC_DIR')
+    if not destination:
+        return None
+    folder = Path(destination)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        context = dict(nodeid=str(nodeid), phase=phase, outcome=outcome,
+                       python=sys.executable, environment=sys.prefix, command=list(sys.argv),
+                       session=os.environ.get('NOX_CURRENT_SESSION') or os.environ.get('TOX_ENV_NAME')
+                               or _REPORT.get('native_session'))
+        if original_parts is None:
+            original_parts = [str(traceback)]
+            for name, content in captured_sections or []:
+                original_parts.extend(['\n\n--- ' + str(name) + ' ---\n', str(content)])
+        if captured_sections or re.search(r'(?m)^\s*(?:E\s+)?(?:cmd|command|cwd):\s*\S', str(traceback)):
+            context['error_ownership'] = 'unverified'
+            context['reporter_python'] = sys.executable
+        if owner is not None:
+            # Parent-generated timeouts can belong to another tox/nox interpreter.
+            # Never label them with the watchdog's interpreter or command.
+            context.update(owner)
+        identity_hash = hashlib.sha256((_json_text(context) + str(bool(source_complete))).encode('utf-8', errors='replace'))
+        parts, digest, total = [], hashlib.sha256(), 0
+        # Stream complete source ranges into content-addressed chunks before
+        # publishing their descriptor. Read/write failures still mark the
+        # archive incomplete; a bounded report is never used as a substitute.
+        for text in _diagnostic_chunks(original_parts):
+            data = text.encode('utf-8', errors='replace')
+            sha = hashlib.sha256(data).hexdigest()
+            _publish_diagnostic(folder, 'blob-' + sha + '.gz', gzip.compress(data))
+            parts.append({'sha256': sha, 'bytes': len(data)})
+            digest.update(data)
+            identity_hash.update(data)
+            total += len(data)
+        if not parts:
+            sha = hashlib.sha256(b'').hexdigest()
+            _publish_diagnostic(folder, 'blob-' + sha + '.gz', gzip.compress(b''))
+            parts.append({'sha256': sha, 'bytes': 0})
+        identity = identity_hash.hexdigest()
+        # Record expected identities before publication: a lost descriptor is
+        # detectable even when it was outside the 100-detail preview.
+        descriptor = os.open(str(folder / ('records-' + str(os.getpid()) + '.jsonl')),
+                             os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            if os.write(descriptor, (identity + '\n').encode('ascii')) != 65:
+                raise OSError('Incomplete diagnostic identity ledger write')
+        finally:
+            os.close(descriptor)
+        target = folder / ('failure-' + identity + '.json')
+        payload = dict(schema_version=2, diagnostic_id=identity, context=context,
+                       source_complete=bool(source_complete), parts=parts,
+                       text_sha256=digest.hexdigest(), text_bytes=total)
+        _publish_diagnostic(folder, target.name, _json_text(payload).encode('utf-8'))
+        if not source_complete:
+            raise ValueError('Runner supplied incomplete original failure evidence')
+        return identity
+    except Exception as exc:
+        _REPORT['diagnostic_archive_complete'] = False
+        _REPORT['diagnostic_archive_error'] = type(exc).__name__ + ': ' + str(exc)[:500]
+        try:
+            (folder / 'incomplete.json').write_text(_json_text({'error': _REPORT['diagnostic_archive_error']}))
+        except OSError:
+            pass
+        return None
+
+
+def import_state_evidence():
+    """Read finder identities without importing modules or invoking finder hooks."""
+    finders, identities = [], {}
+    for position, finder in enumerate(list(sys.meta_path)[:32]):
+        cls = finder if isinstance(finder, type) else type(finder)
+        module_name = type.__getattribute__(cls, '__module__')
+        qualname = type.__getattribute__(cls, '__qualname__')
+        namespace = vars(sys.modules[module_name]) if module_name in sys.modules else {}
+        bound = namespace.get(qualname) if '.' not in qualname else None
+        key = (module_name, qualname)
+        identity = identities.setdefault(key, [])
+        if not any(cls is other for other in identity):
+            identity.append(cls)
+        generation = next(i for i, other in enumerate(identity) if cls is other)
+        finders.append({'position': position, 'module': module_name, 'class': qualname,
+            'class_generation': generation, 'module_loaded': bool(namespace),
+            'module_file': namespace.get('__file__'),
+            'matches_loaded_class': bound is cls if bound is not None else None})
+    return {'python': sys.executable, 'python_version': platform.python_version(),
+            'scope': 'reporting_process_at_failure', 'meta_path': finders,
+            'distinct_class_generations': [{'module': key[0], 'class': key[1], 'count': len(classes)}
+                                           for key, classes in identities.items() if len(classes) > 1],
+            'truncated': len(sys.meta_path) > 32}
+
+
+def _failure_diagnostic_group(nodeid, phase, trace):
+    # Parametrized siblings must not consume all source-observation slots before
+    # another file or exception type is seen. This only budgets advisory detail;
+    # the independent original archive reports its own completeness/resource limit.
+    exceptions = re.findall(r'(?m)^(?:E\s+)?(?:[\w.]+\.)?(\w*(?:Error|Exception|Exit|Interrupt))(?::|\s*$)', trace)
+    # Pytest may render only "E assert ..."; its location footer still names
+    # AssertionError. Do not spend the generic/unknown quota on these failures.
+    footers = re.findall(r'(?m)^\S+\.py:\d+: (?:[\w.]+\.)?(\w*(?:Error|Exception|Exit|Interrupt))\s*$', trace)
+    exceptions += footers
+    kind = exceptions[-1] if exceptions else 'unknown'
+    return (str(nodeid).split('::')[0], phase, kind)
+
+
+def _failure_sample_group(item):
+    """Budget detail across test functions and owners, never merge outcomes."""
+    node = str(item.get('nodeid', ''))
+    function = node.split('[', 1)[0]
+    kind = _failure_diagnostic_group(node, item.get('phase'), str(item.get('traceback', '')))[-1]
+    owner = item.get('python') or item.get('python_executable') or item.get('environment')
+    # Unknown ownership must not combine observations from separate tests.
+    # Same function/exception does not establish the same diagnostic content.
+    # Hash the FULL trace and captured output before their preview is shortened.
+    variant = item.get('diagnostic_variant') or hashlib.sha256(
+        _json_text([item.get('traceback', ''), item.get('captured_sections', [])]).encode('utf-8')).hexdigest()
+    return (function, item.get('phase'), kind, owner or node,
+            _json_text(item.get('session')), variant)
+
+
+def _failure_sample_slot(records, item, limit=100):
+    if len(records) < limit:
+        return len(records)
+    groups = {}
+    for index, record in enumerate(records):
+        groups.setdefault(_failure_sample_group(record), []).append(index)
+    incoming = _failure_sample_group(item)
+    largest = max(groups.values(), key=len)
+    # Keep at least one example of every represented group. Later independent
+    # failures replace redundant parameter cases, not another group's only fact.
+    if len(largest) <= max(1, len(groups.get(incoming, []))):
+        return None
+    return largest[-1]
+
+
+def _sample_failures(records, limit=100):
+    """Use the same bounded sampling when combining workers/native sessions."""
+    selected = []
+    for item in records:
+        slot = _failure_sample_slot(selected, item, limit)
+        if slot == len(selected):
+            selected.append(item)
+        elif slot is not None:
+            selected[slot] = item
+    return selected
+
+
+def _record_failure(nodeid, phase, outcome, traceback, captured_sections=None, *, source_complete=True,
+                    in_process_sections=()):
+    # A common assertion footer is not a failure identity. Preserve the actual
+    # test and interpreter, and include the complete cause chain in the key.
+    diagnostic_id = _archive_failure(nodeid, phase, outcome, traceback, captured_sections,
+                                     source_complete=source_complete)
+    traceback = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', traceback)
+    sections, remaining = [], 24000
+    ordered_sections = sorted(captured_sections or [], key=lambda section: section[0] not in in_process_sections)
+    for name, content in ordered_sections[:12]:
+        content = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', str(content))
+        limit = min(12000, remaining)
+        sections.append({'name': str(name), 'content': _diagnostic_excerpt(content, limit) if limit else '',
+                         'chars': len(content), 'truncated': len(content) > limit})
+        if name in in_process_sections:
+            sections[-1].update(origin='in_process_exception', python=sys.executable)
+        remaining -= min(limit, len(content))
+    session = os.environ.get('NOX_CURRENT_SESSION') or os.environ.get('TOX_ENV_NAME')
+    trace_digest = hashlib.sha256(traceback.encode('utf-8', errors='replace')).hexdigest()
+    key = (phase, str(nodeid), sys.executable, session, trace_digest,
+           hashlib.sha256(_json_text(sections).encode()).hexdigest())
+    if key in _FAILURE_KEYS:
+        _FAILURE_KEYS[key]['occurrences'] += 1
+        return _FAILURE_KEYS[key]
+    excerpt = _diagnostic_excerpt(traceback, 12000)
+    item = dict(nodeid=str(nodeid)[:1000], phase=phase, outcome=outcome,
+                diagnostic_variant=hashlib.sha256(_json_text([traceback, captured_sections or []]).encode('utf-8')).hexdigest(),
+                traceback=excerpt, traceback_sha256=trace_digest,
+                traceback_truncated=len(traceback) > 12000, traceback_chars=len(traceback),
+                python=sys.executable, python_executable=sys.executable, python_version=platform.python_version(),
+                environment=sys.prefix, command=[str(arg)[:1000] for arg in sys.argv[:32]],
+                session=session or _REPORT.get('native_session'), occurrences=1)
+    slot = _failure_sample_slot(_REPORT['failures'], item)
+    if len(_REPORT['failures']) >= 100:
+        _REPORT['failures_truncated'] = True
+        _REPORT['failure_sampling'] = {'strategy': 'test_function_owner_diagnostic_content_diversity',
+            'limit': 100, 'complete': False,
+            'instruction': 'Bounded preview only, not complete cause coverage. All originals are in the '
+                           'independent diagnostic archive/catalog. Original outcome counts are unchanged.'}
+    if slot is None:
+        return
+    if diagnostic_id:
+        item['diagnostic_id'] = diagnostic_id
+    if not source_complete:
+        item['diagnostic_archive_complete'] = False
+    if sections:
+        item['captured_sections'] = sections
+        item['captured_sections_truncated'] = len(captured_sections) > len(sections) or any(s['truncated'] for s in sections)
+    item['resolver_policy_environment'] = resolver_policy_observation()
+    item['dependency_distribution_evidence'] = repair_dependency_evidence()
+    group = _failure_diagnostic_group(nodeid, phase, traceback)
+    representative = _FAILURE_DIAGNOSTIC_GROUPS.get(group)
+    same_kind = [key for key in _FAILURE_DIAGNOSTIC_GROUPS if key[1:] == group[1:]]
+    # Repeated lint/import failures across different files must leave room for
+    # later assertions and subprocess failures. Both limits bound source reads.
+    if representative is None and len(_FAILURE_DIAGNOSTIC_GROUPS) < 12 and len(same_kind) < 3:
+        _FAILURE_DIAGNOSTIC_GROUPS[group] = str(nodeid)
+        item['diagnostic_sampling'] = {'status': 'collected', 'group': list(group)}
+        try:
+            item['import_state_evidence'] = import_state_evidence()
+        except Exception as exc:
+            item['import_state_observation_error'] = type(exc).__name__
+        try:
+            distributions = dependency_distribution_evidence(str(nodeid), traceback, captured_sections)
+            if distributions:
+                item['dependency_distribution_evidence'].extend(distributions)
+        except Exception as exc:
+            item['dependency_distribution_observation_error'] = type(exc).__name__
+        try:
+            api = dependency_api_evidence(str(nodeid), traceback)
+            if api:
+                item['dependency_api_evidence'] = api
+            if 'AssertionError' in traceback:
+                dependencies = stdlib_dependency_evidence(traceback)
+                if dependencies:
+                    item['stdlib_dependency_evidence'] = dependencies
+        except Exception as exc:
+            # Advisory observation must never replace the original test result.
+            item['dependency_api_observation_error'] = type(exc).__name__
+    else:
+        status = ('shared_group' if representative else 'exception_budget_exhausted'
+                  if len(same_kind) >= 3 else 'group_budget_exhausted')
+        item['diagnostic_sampling'] = {'status': status,
+                                       'group': list(group), 'representative_nodeid': representative}
+    if slot == len(_REPORT['failures']):
+        _REPORT['failures'].append(item)
+    else:
+        evicted = _REPORT['failures'][slot]
+        for old_key in [k for k, value in _FAILURE_KEYS.items() if value is evicted]:
+            del _FAILURE_KEYS[old_key]
+        _REPORT['failures'][slot] = item
+    _FAILURE_KEYS[key] = item
+    return item
+
+
+def _failure(report, phase):
+    failure = _record_failure(report.nodeid, phase, report.outcome, str(report.longrepr),
+                           getattr(report, 'sections', []),
+                           source_complete=getattr(report, 'repo_env_process_evidence_complete', True),
+                           in_process_sections=getattr(report, 'repo_env_in_process_sections', ()))
+    if failure is not None and hasattr(report, 'repo_env_http_evidence'):
+        failure['http_evidence'] = copy.deepcopy(report.repo_env_http_evidence)
+    if failure is not None:
+        failure['proxy_observations'] = _http_proxy_messages(str(report.longrepr))
+        expectations = getattr(report, 'repo_env_result_expectations', ())
+        if expectations:
+            failure['test_expectations'] = expectations
+    return failure
+
+
+def _stored_result_fields(value):
+    """Inspect instance storage without evaluating runner properties."""
+    descriptor = inspect.getattr_static(value, '__dict__', None)
+    if type(descriptor) not in (types.GetSetDescriptorType, types.MemberDescriptorType):
+        return None
+    fields = object.__getattribute__(value, '__dict__')
+    return fields if type(fields) is dict else None
+
+
+def _stored_exception_result(value):
+    """Retain exceptions caught by in-process runners, including CLI test runners.
+
+    A real exception and traceback are required; printed errors are still child
+    output with unverified ownership. Never evaluate stdout/stderr properties,
+    dump frame locals or change the runner's exception handling.
+    """
+    fields = _stored_result_fields(value)
+    if fields is None:
+        return None
+    exc, info = fields.get('exception'), fields.get('exc_info')
+    if not isinstance(exc, BaseException):
+        return None
+    if info is not None and (type(info) is not tuple or len(info) != 3
+            or info[0] is not type(exc) or info[1] is not exc
+            or type(info[2]) is not types.TracebackType):
+        return None
+    tb = info[2] if info is not None else BaseException.__traceback__.__get__(exc)
+    if type(tb) is not types.TracebackType:
+        return None
+    chain, seen, complete = [], set(), True
+    while exc is not None and id(exc) not in seen:
+        if len(seen) == 8:
+            complete = False
+            break
+        seen.add(id(exc))
+        frames, frame = 0, tb
+        while frame is not None:
+            frames += 1
+            frame = frame.tb_next
+        complete = complete and frames <= 64
+        rendered = ''.join(traceback.format_exception(type(exc), exc, tb, limit=-64, chain=False))
+        complete = complete and len(rendered) <= 12000
+        chain.append(_diagnostic_excerpt(rendered, 12000))
+        cause = BaseException.__cause__.__get__(exc)
+        context = BaseException.__context__.__get__(exc)
+        suppressed = BaseException.__suppress_context__.__get__(exc)
+        following = cause if cause is not None else context if not suppressed else None
+        if following is None or id(following) in seen:
+            break
+        if cause is not None:
+            chain.append('\nThe above exception was the direct cause of the following exception:\n\n')
+        elif context is not None and not suppressed:
+            chain.append('\nDuring handling of the above exception, another exception occurred:\n\n')
+        exc = following
+        tb = BaseException.__traceback__.__get__(exc)
+    content = ''.join(reversed(chain))
+    complete = complete and len(content) <= 12000
+    if not complete:
+        content = '[stored exception traceback truncated]\n' + _diagnostic_excerpt(content, 12000)
+    return content, complete
+
+
+def _stored_process_result(value):
+    """Read only stored fields of common process-result protocols, never properties."""
+    fields = _stored_result_fields(value)
+    if fields is None:
+        return None
+    for command, code, out, err in (('args', 'returncode', 'stdout', 'stderr'),
+                                    ('cmd', 'code', 'out', 'err')):
+        if type(fields.get(code)) is not int:
+            continue
+        argv = fields.get(command)
+        if type(argv) is not str and not (type(argv) in (list, tuple) and len(argv) <= 64
+                                         and all(type(a) is str for a in argv)):
+            continue
+        streams = [fields.get(out), fields.get(err)]
+        if any(s is not None and type(s) not in (str, bytes) for s in streams):
+            continue
+        if not any(streams):
+            continue
+        argv = argv if type(argv) is str else _shell_join(argv)
+        cwd = fields.get('cwd')
+        header = 'cmd: ' + argv[:8000] + '\nreturncode: ' + str(fields[code])
+        if type(cwd) is str:
+            header += '\ncwd: ' + cwd[:2000]
+        complete = len(argv) <= 8000 and (type(cwd) is not str or len(cwd) <= 2000)
+        for name, stream in zip(('stdout', 'stderr'), streams):
+            if stream is not None:
+                complete = complete and len(stream) <= OUTPUT_LIMIT
+                part = stream[:OUTPUT_LIMIT]
+                if type(part) is bytes:
+                    part = part.decode('utf-8', errors='replace')
+                header += '\n--- ' + name + ' ---\n' + part
+                if len(stream) > OUTPUT_LIMIT:
+                    header += '\n[process output truncated]\n'
+        return header, complete
+    return None
+
+
+def _result_exit_expectations(frame, name):
+    """Read explicit exit assertions for this result even with pytest --tb=short."""
+    path = Path(frame.f_code.co_filename)
+    source = _bounded_text(path, 131072)
+    tree = ast.parse(source)
+    function = next((node for node in ast.walk(tree)
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and node.name == frame.f_code.co_name
+                     and min([node.lineno] + [d.lineno for d in node.decorator_list])
+                     == frame.f_code.co_firstlineno), None)
+    if function is None:
+        return []
+    result, pending = [], list(function.body)
+    while pending and len(result) < 8:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        pending.extend(ast.iter_child_nodes(node))
+        if not isinstance(node, ast.Assert) or not isinstance(node.test, ast.Compare):
+            continue
+        compare = node.test
+        if (len(compare.ops) != 1 or not isinstance(compare.left, ast.Attribute)
+                or not isinstance(compare.left.value, ast.Name)
+                or compare.left.value.id != name
+                or compare.left.attr not in {'exit_code', 'returncode', 'code', 'ret'}):
+            continue
+        try:
+            expected = ast.literal_eval(compare.comparators[0])
+        except (ValueError, TypeError, SyntaxError):
+            continue
+        if type(expected) is not int or not (
+                isinstance(compare.ops[0], ast.Eq) and expected != 0
+                or isinstance(compare.ops[0], ast.NotEq) and expected == 0):
+            continue
+        text = _source_segment(source, node) or ''
+        result.append({'kind': 'expected_process_failure', 'file': str(path), 'line': node.lineno,
+                       'source': text[:700], 'source_truncated': len(text) > 700})
+    return result
+
+
+def _failed_test_process_sections(item, call):
+    """Retain stored failures without confusing runner exceptions with child output."""
+    sections, seen, complete, in_process, expectations = [], set(), True, [], []
+    tb = call.excinfo.value.__traceback__ if call.excinfo is not None else None
+    while tb is not None:
+        frame = tb.tb_frame
+        if Path(frame.f_code.co_filename).resolve() == Path(str(item.path)).resolve():
+            for name, value in list(frame.f_locals.items())[:256]:
+                if id(value) in seen:
+                    continue
+                result = _stored_exception_result(value)
+                origin = 'in-process exception' if result is not None else 'process result'
+                if result is None:
+                    result = _stored_process_result(value)
+                if result is None:
+                    continue
+                seen.add(id(value))
+                if len(sections) >= 4:
+                    complete = False
+                    continue
+                content, captured = result
+                title = 'Captured ' + origin + ' ' + name[:120]
+                # Identical variable names in different test frames must not
+                # accidentally give printed child output exception ownership.
+                title += ' #' + str(len(sections) + 1)
+                sections.append((title, content))
+                if origin == 'in-process exception':
+                    in_process.append(title)
+                    try:
+                        expectations.extend(_result_exit_expectations(frame, name))
+                    except (OSError, ValueError, SyntaxError):
+                        complete = False
+                complete = complete and captured
+            complete = complete and len(frame.f_locals) <= 256
+        tb = tb.tb_next
+    return sections, complete, in_process, expectations[:8]
+
+
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    report = outcome.get_result()
+    if _PYTEST_CONFIG is item.config:
+        _observe_runtime_capabilities()
+    if report.skipped:
+        reason = str(report.longrepr[2]) if isinstance(report.longrepr, tuple) else str(report.longrepr)
+        if report.when == 'setup' and list(item.iter_markers('skip')):
+            report.repo_env_skip_origin = 'explicit_marker'
+        elif any(str(mark.kwargs.get('reason', '')) and
+                 re.sub(r'^Skipped: ', '', reason) == str(mark.kwargs['reason'])
+                 for mark in item.iter_markers('skipif')):
+            report.repo_env_skip_origin = 'conditional_marker'
+        else:
+            report.repo_env_skip_origin = 'runtime_condition'
+    if report.failed and _PYTEST_CONFIG is item.config:
+        if _HTTP_OBSERVER is not None:
+            try:
+                report.repo_env_http_evidence = _HTTP_OBSERVER.snapshot(report.when)
+            except Exception as exc:
+                report.repo_env_http_evidence = {'scope': 'same_test_process_passive',
+                    'nodeid': item.nodeid, 'phase': report.when, 'responses': [],
+                    'observation_error': type(exc).__name__}
+        try:
+            sections, complete, in_process, expectations = _failed_test_process_sections(item, call)
+            report.sections.extend(sections)
+            report.repo_env_process_evidence_complete = complete
+            report.repo_env_in_process_sections = in_process
+            report.repo_env_result_expectations = expectations
+        except Exception:
+            # Observation must not change the repository's test outcome.
+            report.repo_env_process_evidence_complete = False
+
+
+pytest_runtest_makereport.pytest_impl = {'hookwrapper': True, 'tryfirst': True}
+
+
+def _add_skip_record(records, index, record):
+    """Aggregate exact reasons without merging distinct reporters or sessions.
+
+    Reason/owner coverage has no item-count cap. Only representative test IDs
+    are bounded; report serialization enforces the total byte budget explicitly.
+    """
+    metadata = {key: value for key, value in record.items()
+                if key not in {'occurrences', 'examples', 'examples_truncated'}}
+    key = json.dumps(metadata, sort_keys=True, ensure_ascii=True)
+    item = index.get(key)
+    if item is None:
+        item = {**metadata, 'occurrences': 0, 'examples': []}
+        index[key] = item
+        records.append(item)
+    count = record.get('occurrences', 1)
+    item['occurrences'] += count if type(count) is int and count > 0 else 1
+    for example in record.get('examples', []):
+        if example in item['examples']:
+            continue
+        if len(item['examples']) < 5:
+            item['examples'].append(dict(example))
+        else:
+            item['examples_truncated'] = True
+    if record.get('examples_truncated'):
+        item['examples_truncated'] = True
+    return item
+
+
+def _merge_skip_reasons(records):
+    merged, index = [], {}
+    for record in records:
+        _add_skip_record(merged, index, record)
+    return merged
+
+
+def _record_skip(nodeid, phase, reason, *, outcome='skipped', location=None, origin=None):
+    record = {'phase': phase, 'outcome': outcome, 'reason': str(reason),
+              'python': sys.executable, 'environment': sys.prefix, 'occurrences': 1,
+              'examples': [{'nodeid': str(nodeid)}]}
+    if origin:
+        record['origin'] = origin
+    if location:
+        record['examples'][0].update(path=str(location[0]), line=location[1])
+    return _add_skip_record(_REPORT['skip_reasons'], _SKIP_KEYS, record)
+
+
+def _skip(report, phase):
+    expected = hasattr(report, 'wasxfail')
+    location = report.longrepr if isinstance(report.longrepr, tuple) else None
+    reason = report.wasxfail if expected else location[2] if location else str(report.longrepr)
+    return _record_skip(report.nodeid, phase, reason,
+                        outcome='xfailed' if expected else 'skipped', location=location,
+                        origin=getattr(report, 'repo_env_skip_origin', None))
+
+
+class _XdistReport:
+    def pytest_testnodedown(self, node, error):
+        # A killed worker cannot clear its own active-test file. The master's
+        # lifecycle event is authoritative even while its PID is still a zombie.
+        worker_id = node.gateway.id
+        inactive = _REPORT.setdefault('inactive_workers', [])
+        if worker_id not in inactive:
+            inactive.append(worker_id)
+        _flush_report(force=True)
+
+    def pytest_handlecrashitem(self, crashitem, report, sched):
+        # Observe the runner's crash report after retry plugins have decided
+        # its outcome. Do not reschedule the item or change failure semantics.
+        yield
+        report.repo_env_worker_crash = True
+
+    pytest_handlecrashitem.pytest_impl = {'hookwrapper': True, 'tryfirst': True}
+
+    def pytest_configure_node(self, node):
+        # Only workers launched by an observed controller belong to its suite.
+        # A test may launch another pytest/xdist instance with intentional errors.
+        node.workerinput['repo_env_probe'] = {
+            key: os.environ[key] for key in ('REPO_ENV_PYTEST_OWNER',
+                'REPO_ENV_PROBE_REPORT', 'REPO_ENV_PROBE_COLLECTION', 'REPO_ENV_PYTEST_LEDGER',
+                'REPO_ENV_PYTEST_SESSION_KEY', 'REPO_ENV_DIAGNOSTIC_DIR',
+                'REPO_ENV_REPAIR_PACKAGES') if key in os.environ}
+        # Replacements must collect the same item positions as the original
+        # workers. Reading the live ledger would remove tests completed since
+        # session start and corrupt xdist's index-based scheduler.
+        node.workerinput['repo_env_resumed_nodeids'] = sorted(_RESUMED_NODEIDS)
+
+    def pytest_xdist_node_collection_finished(self, node, ids):
+        # Workers each collect the same suite. Do not sum it once per worker.
+        collection = os.environ.get('REPO_ENV_PROBE_COLLECTION')
+        if collection and Path(collection).is_file():
+            ids = json.loads(Path(collection).read_text())
+        _REPORT['collected'] = max(_REPORT['collected'], len(ids))
+        _selection(ids)
+        _flush_report(force=True)
+
+
+def _collecting_tests():
+    return os.environ.get('REPO_ENV_PROBE_MODE', os.environ.get('REPO_ENV_NATIVE_MODE')) == 'collect'
+
+
+def _begin_pytest_session(config):
+    global _PYTEST_CONFIG, _PYTEST_PREVIOUS_OWNER, _WORKER, _XDIST_CONTROLLER, _LAST_FLUSH
+    if _PYTEST_CONFIG is config:
+        return True
+    owner = os.environ.get('REPO_ENV_PYTEST_OWNER')
+    worker = getattr(config, 'workerinput', None)
+    receipt = worker.get('repo_env_probe', {}) if isinstance(worker, dict) else {}
+    nested = _NOSE2_RUNNING or _SPHINX_RUNNING or bool(os.environ.get('REPO_ENV_NOSE2_OWNER') or os.environ.get('REPO_ENV_SPHINX_OWNER')) or _PYTEST_CONFIG is not None or (owner and owner != str(os.getpid()) and
+             receipt.get('REPO_ENV_PYTEST_OWNER') != owner)
+    if nested:
+        # Unregister from this Config only: nested pytest.main shares the module
+        # with its outer session, whose hooks and active-test deadline survive.
+        config.pluginmanager.unregister(sys.modules[__name__])
+        return False
+    _PYTEST_CONFIG = config
+    _PYTEST_PREVIOUS_OWNER = owner
+    if receipt:
+        os.environ.update(receipt)
+    else:
+        os.environ['REPO_ENV_PYTEST_OWNER'] = str(os.getpid())
+    _WORKER = worker is not None
+    _XDIST_CONTROLLER = bool(getattr(config.option, 'numprocesses', None)) and not _WORKER
+    _close_trace_stream()
+    _stop_import_observation()
+    _REPORT.clear()
+    _REPORT.update(_new_test_report())
+    _REPORT.update(python_executable=sys.executable, python_prefix=sys.prefix,
+                   python_version=platform.python_version())
+    if _WORKER:
+        _REPORT['worker_id'] = worker.get('workerid')
+    _FAILURE_KEYS.clear()
+    _FAILURE_DIAGNOSTIC_GROUPS.clear()
+    _SKIP_KEYS.clear()
+    _CASE_REPORTS.clear()
+    _COLLECTION_REPORTS.clear()
+    _RESUMED_NODEIDS.clear()
+    _LAST_FLUSH = 0.0
+    root = os.environ.get('REPO_ENV_NATIVE_REPORTS')
+    if root:
+        if not _WORKER:
+            folder = Path(tempfile.mkdtemp(prefix='process-', dir=root))
+            os.environ['REPO_ENV_PROBE_REPORT'] = str(folder / 'report.json')
+            os.environ['REPO_ENV_PROBE_COLLECTION'] = str(folder / 'collection.json')
+        _native_session_identity()
+    _start_import_observation(os.environ.get('REPO_ENV_SOURCE_ROOT') or
+                             os.environ.get('REPO_ENV_NATIVE_REPO') or getattr(config, 'rootpath', getattr(config, 'rootdir', Path.cwd())))
+    # Initial conftest imports run before pytest_configure. Persist their real
+    # reporter now, and restore hooks even if pytest never configures a session.
+    config.add_cleanup(lambda: pytest_unconfigure(config))
+    _flush_report(force=True)
+    return True
+
+
+def pytest_load_initial_conftests(early_config, parser, args):
+    owner = os.environ.get('REPO_ENV_PYTEST_OWNER')
+    # xdist attaches workerinput after argument parsing. Defer admission in
+    # inherited processes until configure; never alter a nested test's options.
+    if owner and owner != str(os.getpid()):
+        yield
+        return
+    if not _begin_pytest_session(early_config):
+        yield
+        return
+    expected_cwd = os.environ.get('REPO_ENV_AGENT_EXPECTED_TEST_CWD')
+    if expected_cwd:
+        location = runtime_location(expected_cwd)
+        _REPORT['runtime_location'] = location
+        if not location['ok']:
+            _REPORT.update(errors=1, collection_errors=1, report_complete=False)
+            _record_failure('<runtime-location>', 'collect', 'failed', location['reason'])
+            _flush_report(force=True)
+            import pytest
+            raise pytest.UsageError(location['reason'])
+    # Plugins such as pytest-cov retain known_args_namespace before configure.
+    # Changing only config.option later leaves their copy in execution mode.
+    if _collecting_tests():
+        options = ['--collect-only']
+        early_config.known_args_namespace.collectonly = True
+        if hasattr(early_config.known_args_namespace, 'no_cov'):
+            options.append('--no-cov')
+            early_config.known_args_namespace.no_cov = True
+            _REPORT.setdefault('collection_adjustments', []).append({
+                'kind': 'deferred_coverage_measurement', 'tool': 'pytest-cov',
+                'reason': 'L2 enumerates tests without executing them; original coverage options apply in L3.'})
+        boundary = args.index('--') if '--' in args else len(args)
+        args[boundary:boundary] = options
+    outcome = yield
+    if outcome.excinfo is not None:
+        # Observe the original exception without consuming or replacing it.
+        # There is no completed collection/selection when initialization aborts.
+        try:
+            exc = outcome.excinfo[1]
+            _REPORT['errors'] += 1
+            _REPORT['collection_errors'] += 1
+            failure = _record_failure(str(getattr(exc, 'path', '<initial_conftests>')),
+                'collect', 'failed', ''.join(traceback.format_exception(*outcome.excinfo)))
+            if failure is not None:
+                failure['initialization_stage'] = 'initial_conftests'
+        except Exception as exc:
+            _REPORT['initialization_observation_error'] = type(exc).__name__
+        finally:
+            try:
+                _flush_report(force=True)
+            except Exception:
+                pass  # Instrumentation must not replace pytest's original error.
+
+
+# Run before other plugins snapshot their initial options; no pytest dependency
+# is needed when this file is used as a standalone inventory/import probe.
+pytest_load_initial_conftests.pytest_impl = {'hookwrapper': True, 'tryfirst': True}
+
+
+def pytest_configure(config):
+    global _WORKER, _XDIST_CONTROLLER
+    if not _begin_pytest_session(config):
+        return
+    if _collecting_tests():
+        config.option.collectonly = True
+    _WORKER = hasattr(config, 'workerinput')
+    _XDIST_CONTROLLER = bool(getattr(config.option, 'numprocesses', None)) and not _WORKER
+    _REPORT['parallel'] = _XDIST_CONTROLLER
+    if os.environ.get('REPO_ENV_PYTEST_LEDGER'):
+        if getattr(config.option, 'maxfail', 0):
+            _REPORT['execution_adjustments'] = [{'kind': 'continue_full_pytest_selection',
+                'original_maxfail': config.option.maxfail,
+                'reason': 'L3 accounts for individual failures/timeouts and executes every selected pytest item.'}]
+            config.option.maxfail = 0
+        identity = [str(Path.cwd()), sys.prefix, list(config.invocation_params.args),
+                    _REPORT.get('native_session')]
+        key = (os.environ.get('REPO_ENV_PYTEST_SESSION_KEY') if _WORKER else None) or hashlib.sha256(
+            _json_text(identity).encode()).hexdigest()
+        if os.environ.get('REPO_ENV_NATIVE_REPORTS') and not _WORKER:
+            # Distinct invocations of an identical command are separate test
+            # sessions. Their occurrence index is reset for each continuation.
+            order = Path(os.environ['REPO_ENV_PYTEST_LEDGER']) / ('attempt-' + os.environ.get('REPO_ENV_CONTINUATION_ATTEMPT', '0'))
+            order.mkdir(parents=True, exist_ok=True)
+            occurrence = 0
+            while True:
+                try:
+                    fd = os.open(order / f'{key}-{occurrence}', os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    os.close(fd)
+                    break
+                except FileExistsError:
+                    occurrence += 1
+            key = hashlib.sha256(f'{key}:{occurrence}'.encode()).hexdigest()
+            folder = Path(os.environ['REPO_ENV_NATIVE_REPORTS']) / ('process-' + key)
+            folder.mkdir(exist_ok=True)
+            # Initial-conftest evidence already exists. Move that report when
+            # the continuation key becomes known; leaving it behind would add
+            # a phantom incomplete session to the native aggregate.
+            previous = Path(os.environ['REPO_ENV_PROBE_REPORT'])
+            if previous != folder / 'report.json' and previous.is_file():
+                previous.replace(folder / 'report.json')
+            os.environ['REPO_ENV_PROBE_REPORT'] = str(folder / 'report.json')
+            os.environ['REPO_ENV_PROBE_COLLECTION'] = str(folder / 'collection.json')
+        _REPORT['resume_key'] = key
+        os.environ['REPO_ENV_PYTEST_SESSION_KEY'] = key
+        if _WORKER:
+            _RESUMED_NODEIDS.update(config.workerinput.get('repo_env_resumed_nodeids', []))
+        else:
+            _RESUMED_NODEIDS.update(_read_cases(Path(os.environ['REPO_ENV_PYTEST_LEDGER']), key))
+    _flush_report(force=True)
+    if _XDIST_CONTROLLER:
+        config.pluginmanager.register(_XdistReport(), 'repo-env-xdist-report')
+
+
+pytest_configure.pytest_impl = {'tryfirst': True}
+
+
+def pytest_collection_modifyitems(session, config, items):
+    # After the repository's selection hooks: continuation is bookkeeping of
+    # already executed tests, not a new test scope or user-visible deselection.
+    yield
+    if _PYTEST_CONFIG is not config:
+        return
+    _TEST_BUDGETS.clear()
+    for item in items:
+        marker = item.get_closest_marker('timeout')
+        seconds = (marker.kwargs.get('timeout', marker.args[0] if marker.args else None) if marker else None)
+        markers = sorted({m.name for m in item.iter_markers()})[:32]
+        if type(seconds) in (int, float) and 0 < seconds <= 7200:
+            _TEST_BUDGETS[item.nodeid] = {'source': 'repository_pytest_timeout_marker',
+                'seconds': seconds, 'markers': markers}
+        elif marker is not None:
+            # An unsupported/disabled repository marker is not permission to
+            # extend our fallback. Its own plugin still owns its semantics.
+            _TEST_BUDGETS[item.nodeid] = {'source': 'repository_pytest_timeout_marker_unresolved',
+                'seconds': float(os.environ.get('REPO_ENV_PER_TEST_TIMEOUT', '0')), 'markers': markers}
+        elif marker is None and 'slow' in markers:
+            # An author-declared slow test gets a bounded default allowance.
+            # Never infer this from file/test names, and never override an
+            # explicit CLI deadline or the suite/total hard deadline.
+            _TEST_BUDGETS[item.nodeid] = {'source': 'controller_slow_marker_policy',
+                'seconds': max(600, float(os.environ.get('REPO_ENV_PER_TEST_TIMEOUT', '0'))),
+                'markers': markers}
+    if _TEST_BUDGETS:
+        _REPORT['repository_test_budgets'] = {'count': len(_TEST_BUDGETS),
+            'examples': dict(list(_TEST_BUDGETS.items())[:20]),
+            'explicit_controller_override': os.environ.get('REPO_ENV_TEST_TIMEOUT_FIXED') == '1',
+            'suite_and_total_deadlines_retained': True}
+    if not _collecting_tests() and os.environ.get('REPO_ENV_PYTEST_LEDGER'):
+        _selection([item.nodeid for item in items])
+        _REPORT['collected'] = len(items)
+        _REPORT['resumed_tests'] = sum(item.nodeid in _RESUMED_NODEIDS for item in items)
+        items[:] = [item for item in items if item.nodeid not in _RESUMED_NODEIDS]
+        _flush_report(force=True)
+
+
+pytest_collection_modifyitems.pytest_impl = {'hookwrapper': True, 'tryfirst': True}
+
+
+def pytest_unconfigure(config):
+    global _PYTEST_CONFIG
+    if _PYTEST_CONFIG is config:
+        _stop_import_observation()
+        if _PYTEST_PREVIOUS_OWNER is None:
+            os.environ.pop('REPO_ENV_PYTEST_OWNER', None)
+        else:
+            os.environ['REPO_ENV_PYTEST_OWNER'] = _PYTEST_PREVIOUS_OWNER
+        _PYTEST_CONFIG = None
+        _close_trace_stream()
+
+
+def _project_item_source(item, root, directory):
+    """Observe a directory-backed item's actual Python entry point, without running it.
+
+    A project check has a directory as its pytest path. That is an observed
+    scope, not a missing source file. Local implementations join L1's import
+    closure; installed implementations remain explicitly owned by the runner.
+    Missing, generated or foreign entry points never qualify by node ID alone.
+    """
+    method = getattr(item, 'runtest', None)
+    function = getattr(method, '__func__', method)
+    code = getattr(function, '__code__', None)
+    module = sys.modules.get(getattr(function, '__module__', ''))
+    if not isinstance(code, types.CodeType) or module is None:
+        raise ValueError('Project item has no observable Python runtest implementation')
+    path = Path(code.co_filename).absolute()
+    origin = getattr(module, '__file__', None)
+    if (not origin or Path(origin).absolute() != path or not path.is_file()
+            or path.suffix != '.py' or getattr(function, '__globals__', None) is not vars(module)):
+        raise ValueError('Project item implementation is not bound to a loaded source module')
+    size = path.stat().st_size
+    if size > MAX_FILE_BYTES:
+        raise ValueError('Project item implementation exceeds source limit')
+    # A tox environment may itself live under the repository. Resolve runner
+    # ownership first so its site-packages never become repository scan roots.
+    import site
+    prefixes = [Path(sys.prefix).absolute(), Path(sys.base_prefix).absolute()]
+    owner = next(((base, packages) for base in prefixes
+        for packages in map(lambda name: Path(name).absolute(), site.getsitepackages([str(base)]))
+        if packages != base and _is_relative_to(packages, base)
+        and _is_relative_to(path, packages) and not _is_relative_to(root, packages)), None)
+    implementation = {'module': module.__name__, 'qualname': function.__qualname__,
+                      'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+    if owner is not None:
+        implementation.update(scope='environment', path=str(path), prefix=str(owner[0]),
+                              package_root=str(owner[1]),
+                              python=sys.executable)
+    else:
+        relative = path.relative_to(root)
+        if '..' in relative.parts or any((root / Path(*relative.parts[:i])).is_symlink()
+                                         for i in range(len(relative.parts) + 1)):
+            raise ValueError('Project item implementation leaves immutable repository source')
+        implementation.update(scope='repository', path=relative.as_posix())
+    return {'nodeid': item.nodeid, 'directory': directory.relative_to(root).as_posix(),
+            'implementation': implementation}
+
+
+def pytest_collection_finish(session):
+    if _IMPORT_OBSERVER is not None:
+        _IMPORT_OBSERVER.capture_bindings()
+    _REPORT['collected'] = max(_REPORT['collected'], len(session.items))
+    if 'selection_sha256' not in _REPORT:
+        _selection([item.nodeid for item in session.items])
+    if _collecting_tests():
+        # Item paths are authoritative even for custom collectors, rootdir
+        # overrides, nested cwd and parametrized IDs containing separators.
+        root = Path(os.environ.get('REPO_ENV_SOURCE_ROOT') or
+                    getattr(session.config, 'rootpath', session.config.rootdir)).absolute()
+        _write_parameter_identities(session.items, root)
+        files, unresolved = set(), 0
+        project_items, unresolved_details = [], []
+        document_parsers = {}
+        document_optionflags = {}
+        for item in session.items:
+            try:
+                observed = getattr(item, 'path', None) or getattr(item, 'fspath', None)
+                if observed is None:
+                    raise ValueError('Missing test source')
+                path = Path(str(observed)).absolute()
+                relative = path.relative_to(root)
+                if ('..' in relative.parts or
+                        any((root / Path(*relative.parts[:i])).is_symlink()
+                            for i in range(len(relative.parts) + 1))):
+                    raise ValueError('Unverified test source')
+                if path.is_dir():
+                    project = _project_item_source(item, root, path)
+                    project_items.append(project)
+                    implementation = project['implementation']
+                    if implementation['scope'] == 'repository':
+                        files.add(implementation['path'])
+                    # Project-level hooks may be defined in ancestor conftests,
+                    # even when no ordinary test module was collected.
+                    for parent in (path, *path.parents):
+                        if not _is_relative_to(parent, root):
+                            break
+                        conftest = parent / 'conftest.py'
+                        if conftest.is_symlink():
+                            raise ValueError('Project conftest traverses a symlink')
+                        if conftest.is_file():
+                            files.add(conftest.relative_to(root).as_posix())
+                    continue
+                if not path.is_file():
+                    raise ValueError('Test source is not a file or directory')
+                files.add(relative.as_posix())
+                if test_source_kind(path) == 'document':
+                    from _pytest.doctest import DoctestItem, DoctestTextfile
+                    parser = ('doctest' if type(item) is DoctestItem and
+                              type(item.parent) is DoctestTextfile else 'examples')
+                    document_parsers.setdefault(relative.as_posix(), set()).add(parser)
+                    # Observe the active registry after collection plugins ran.
+                    # L1 uses names only; it never imports these plugins or drops
+                    # examples because an option such as SKIP is present.
+                    flags = sorted(doctest.OPTIONFLAGS_BY_NAME)
+                    if (len(flags) > 128 or any(not re.fullmatch(r'[A-Za-z_]\w{0,63}', n) for n in flags)):
+                        raise ValueError('Doctest option registry exceeds observation contract')
+                    document_optionflags[relative.as_posix()] = flags
+            except (OSError, ValueError) as exc:
+                unresolved += 1
+                if len(unresolved_details) < 100:
+                    unresolved_details.append({'nodeid': str(item.nodeid)[:2000],
+                        'path': str(getattr(item, 'path', None) or getattr(item, 'fspath', None))[:2000],
+                        'reason': str(exc)[:1000]})
+        # Path observation is independent of whether L1 supports its syntax.
+        # Unknown formats remain visible and are rejected by static discovery.
+        _REPORT['test_sources'] = {'schema_version': 5, 'files': sorted(files)[:MAX_FILES],
+            'project_items': project_items[:MAX_FILES],
+            'project_items_truncated': len(project_items) > MAX_FILES,
+            'unresolved_details': unresolved_details,
+            'unresolved_details_truncated': unresolved > len(unresolved_details),
+            'document_parsers': {name: sorted(document_parsers[name])
+                                 for name in sorted(document_parsers)[:MAX_FILES]},
+            'document_optionflags': {name: document_optionflags[name]
+                                     for name in sorted(document_optionflags)[:MAX_FILES]},
+            'kinds': test_source_counts(files),
+            'complete': not unresolved and len(files) <= MAX_FILES and len(project_items) <= MAX_FILES
+                and len(session.items) == _REPORT['collected'],
+            'unresolved_items': unresolved, 'collected': len(session.items)}
+    _flush_report(force=True)
+
+
+def pytest_deselected(items):
+    _REPORT['deselected'] += len(items)
+
+
+def pytest_collectreport(report):
+    identity = (report.nodeid, report.outcome, str(report.longrepr))
+    if identity in _COLLECTION_REPORTS:
+        return
+    _COLLECTION_REPORTS.add(identity)
+    if report.failed:
+        _REPORT['errors'] += 1
+        _REPORT['collection_errors'] += 1
+        _failure(report, 'collect')
+    elif report.skipped:
+        _REPORT['skipped'] += 1
+        _REPORT['collection_skipped'] += 1
+        _skip(report, 'collect')
+    _flush_report()
+
+
+def pytest_runtest_logreport(report):
+    case = _CASE_REPORTS.get(report.nodeid)
+    if case is None:
+        case = _CASE_REPORTS[report.nodeid] = _new_test_report()
+    attempt = getattr(report, 'rerun', None)
+    if (attempt is not None and case.get('_attempt') not in (None, attempt)
+            or case.get('_rerun_pending') and report.when == 'setup'):
+        _reset_pytest_case(case)
+    case['_attempt'] = attempt
+    identity = (report.when, report.outcome, str(report.longrepr),
+                str(getattr(report, 'wasxfail', '')), str(getattr(report, 'context', '')))
+    seen = case.setdefault('_seen', set())
+    if identity in seen:
+        return
+    seen.add(identity)
+    if report.outcome == 'rerun':
+        case['_rerun_pending'] = True
+        return
+    if case.get('_finished'):
+        _observation_error(_REPORT, 'Conflicting reports after pytest item completion: ' + str(report.nodeid))
+        return
+    key = None
+    crash = bool(getattr(report, 'repo_env_worker_crash', False))
+    if report.failed:
+        key = 'failed' if report.when == 'call' or crash else 'errors'
+        failure = _failure(report, 'crash' if crash else report.when)
+        if failure:
+            failure = copy.deepcopy(failure)
+            failure['occurrences'] = 1
+            case['failures'].append(failure)
+        else:
+            case['failures_truncated'] = True
+    elif report.skipped:
+        key = 'xfailed' if hasattr(report, 'wasxfail') else 'skipped'
+        skipped = _skip(report, report.when)
+        if skipped:
+            skipped = copy.deepcopy(skipped)
+            skipped.update(occurrences=1, examples=[{'nodeid': report.nodeid}])
+            skipped.pop('examples_truncated', None)
+            case['skip_reasons'].append(skipped)
+        else:
+            case['skip_reasons_truncated'] = True
+    elif (report.when == 'call' or crash) and report.passed:
+        key = 'xpassed' if hasattr(report, 'wasxfail') else 'passed'
+    if key:
+        case.setdefault('_signals', set()).add(key)
+        # Subtest reports carry their context; their failures contribute to the
+        # parent, while a skipped subtest does not make a passing parent skipped.
+        if not hasattr(report, 'context'):
+            case['_primary_outcome'] = key
+        _update_pytest_case(case)
+    if crash:
+        # xdist synthesizes logreport for a lost worker, but cannot emit that
+        # worker's logfinish. Commit its terminal result exactly once so the
+        # continuation ledger and final diagnostics cannot erase the crash.
+        pytest_runtest_logfinish(report.nodeid, report.location)
+    if report.failed or report.skipped or report.when == 'call':
+        _flush_report(force=True)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if (int(exitstatus) == 5 and _RESUMED_NODEIDS and _REPORT['collected'] > 0
+            and len(_RESUMED_NODEIDS) == _REPORT['collected']):
+        # No new items in this already-accounted session. Let a native wrapper
+        # reach its next command; the parent retains every original failure.
+        session.exitstatus = exitstatus = 0
+    _finalize_pytest_diagnostics()
+    _REPORT['report_complete'] = not bool(_REPORT.get('infrastructure_error'))
+    _REPORT['active_test'] = None
+    _REPORT['pytest_exitstatus'] = int(exitstatus)
+    # Worker files are separate and must clear their active deadline on exit.
+    _flush_report(force=True)
+
+
+def python_invocation(argv):
+    """Parse CPython's interface boundary without changing execution argv.
+
+    Short options can be clustered; -W/-X consume the rest of a cluster or
+    the next word, and -m/-c end interpreter option parsing. Unknown options
+    stay unknown. In particular, module-looking operands are never scanned
+    as commands. Kept here so the standalone target probe shares this parser.
+    """
+    if not argv or not re.fullmatch(r'python(?:[23](?:\.\d+)?)?', PurePosixPath(argv[0]).name):
+        return None
+    options, flags = [], []
+
+    def result(kind, target, end):
+        return {'kind': kind, 'target': target, 'end': end, 'args': list(argv[end:]),
+                'options': list(options), 'flags': list(flags)}
+
+    index = 1
+    while index < len(argv):
+        word = argv[index]
+        if word == '--':
+            if index + 1 >= len(argv):
+                return None
+            target = argv[index + 1]
+            return result('stdin' if target == '-' else 'script', target, index + 2)
+        if word == '-':
+            return result('stdin', '-', index + 1)
+        if not word.startswith('-'):
+            return result('script', word, index + 1)
+        if word in {'--help', '--help-env', '--help-xoptions', '--help-all', '--version'}:
+            return result('inspect', word, index + 1)
+        if word == '--check-hash-based-pycs':
+            if index + 1 >= len(argv) or argv[index + 1] not in {'default', 'always', 'never'}:
+                return None
+            options.extend(argv[index:index + 2])
+            index += 2
+            continue
+        if word.startswith('--'):
+            return None
+        position = 1
+        while position < len(word):
+            flag = word[position]
+            if flag in 'mcWX':
+                value = word[position + 1:]
+                if not value:
+                    index += 1
+                    if index >= len(argv):
+                        return None
+                    value = argv[index]
+                if flag in 'mc':
+                    return result('module' if flag == 'm' else 'command', value, index + 1)
+                options.extend(['-' + flag, value])
+                break
+            if flag in 'hV?':
+                return result('inspect', '-' + flag, index + 1)
+            if flag not in 'bBdEiIOPqRsSuvx':
+                return None
+            flags.append(flag)
+            options.append('-' + flag)
+            position += 1
+        index += 1
+    return None
+
+
+def python_module_argv(argv):
+    """Classification-only module argv; callers execute the original prefix."""
+    parsed = python_invocation(argv)
+    return [parsed['target'], *parsed['args']] if parsed and parsed['kind'] == 'module' else None
+
+
+def _django_command(tokens):
+    """Return the management subcommand position for conventional Django CLIs."""
+    if not tokens:
+        return None
+    executable = Path(tokens[0]).name
+    if executable in {'manage.py', 'django-admin', 'django-admin.py'}:
+        return 1
+    parsed = python_invocation(tokens)
+    if parsed:
+        if parsed['kind'] == 'script' and Path(parsed['target']).name == 'manage.py':
+            return parsed['end']
+        if parsed['kind'] == 'module' and parsed['target'] in {'manage', 'django'}:
+            return parsed['end']
+    return None
+
+
+def _django_recipe(source):
+    # Only literal, success-chained Django checks and coverage commands. A
+    # general shell program still has no independent collection adapter.
+    lexer = shlex.shlex(source, posix=True, punctuation_chars=';&|<>()')
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    commands, current = [], []
+    for token in tokens:
+        if token == '&&':
+            if not current:
+                return None
+            commands.append(current)
+            current = []
+        elif token and all(c in ';&|<>()' for c in token):
+            return None
+        else:
+            current.append(token)
+    if not current or not commands:
+        return None
+    commands.append(current)
+    selected = []
+    for index, argv in enumerate(commands):
+        invocation = parse_test_invocation(_shell_join(argv))
+        if invocation and invocation.get('django'):
+            selected.append((index, invocation))
+            continue
+        position = _django_command(argv)
+        args = argv[position:] if position is not None else []
+        if args[:1] == ['check'] or (args[:1] == ['makemigrations'] and '--dry-run' in args and '--check' in args):
+            continue
+        module = python_module_argv(argv)
+        coverage = module[1:] if module and module[0] == 'coverage' else argv[1:] if Path(argv[0]).name == 'coverage' else []
+        if coverage[:1] in (['report'], ['html']):
+            continue
+        return None
+    if len(selected) != 1:
+        return None
+    index, invocation = selected[0]
+    # Collection runs the same checks and Django entry point, but coverage
+    # postprocessing requires tests to have actually executed.
+    return {**invocation, 'commands': commands, 'test_index': index}
+
+
+def runner_mode(argv):
+    """Distinguish test execution from runner inspection and environment setup."""
+    argv = list(argv)
+    for _ in range(16):
+        while argv and (argv[0] in {'env', '/usr/bin/env', 'sudo', '-n'} or
+                        re.fullmatch(r'[A-Za-z_]\w*=.*', argv[0])):
+            argv.pop(0)
+        if not argv:
+            return None
+        parsed = python_invocation(argv)
+        if parsed and parsed['kind'] == 'inspect':
+            return 'inspect'
+        module = python_module_argv(argv)
+        if module is not None:
+            argv = module
+        wrapped = _manager_run_arguments(argv)
+        if wrapped is None:
+            break
+        argv = wrapped
+    else:
+        return None
+    if not argv:
+        return None
+    executable, args = Path(argv[0]).name, argv[1:]
+    if executable in {'tox', 'nox'}:
+        # Inspect only runner options. Values and arguments after `--` belong
+        # to the selected environment/session and may themselves look like
+        # query flags. Recognize bundles only of known value-free options.
+        values = ({'-c', '--conf', '-e', '--env', '--envlist', '--workdir', '--root',
+                   '--runner', '--colored', '--stderr-color', '--exit-and-dump-after',
+                   '-x', '--override', '--pdm', '--result-json'}
+                  if executable == 'tox' else
+                  {'-s', '--sessions', '-p', '--python', '-t', '--tags', '-k', '--keywords',
+                   '-f', '--noxfile', '--envdir', '--default-venv-backend', '--force-venv-backend'})
+        optional_values = {'-p', '--parallel', '--no-provision'} if executable == 'tox' else set()
+        flags = {'--verbose', '--quiet', '--recreate', '--no-recreate-provision',
+                 '--notest', '--install-only', '--parallel-live', '--parallel-no-spinner', '-r'}
+        options, index, subcommand, command_possible = [], 0, None, True
+        while index < len(args):
+            word = args[index]
+            if word == '--':
+                break
+            key = word.split('=', 1)[0]
+            if key in values:
+                index += 1 if '=' in word else 2
+                continue
+            if key in optional_values:
+                index += 1
+                if '=' not in word and index < len(args) and not args[index].startswith('-'):
+                    index += 1
+                continue
+            if word.startswith('-') and not word.startswith('--') and word[:2] in values and len(word) > 2:
+                index += 1  # An attached short-option operand, e.g. -eall.
+                continue
+            if re.fullmatch(r'-[vqlah]+', word):
+                options.extend('-' + flag for flag in word[1:])
+            else:
+                options.append(word)
+                if not word.startswith('-') and command_possible:
+                    subcommand = word
+                    command_possible = False
+                elif word not in flags:
+                    # An unknown option may take an operand named `list` or
+                    # `config`. It cannot establish a query subcommand.
+                    command_possible = False
+            index += 1
+        args = options
+    if executable in {'make', 'gmake', 'just'}:
+        if any(arg in {'-n', '--dry-run', '--just-print', '-q', '--question', '--list', '--summary', '--help'} for arg in args):
+            return 'inspect'
+        target = r'(?:(?:unit|basic)[-_:])?(?:test|tests|doctest|doctests|check|checks|verify|verification|ci)(?:[-_:].*)?'
+        return 'test' if any(re.fullmatch(target, arg, re.I) for arg in args if not arg.startswith('-')) else None
+    if executable in {'sphinx-build', 'sphinx'}:
+        if any(arg in {'-h', '--help', '--version'} for arg in args):
+            return 'inspect'
+        builder = 'html'
+        for index, arg in enumerate(args):
+            if arg in {'-b', '-M'} and index + 1 < len(args):
+                builder = args[index + 1]
+            elif arg.startswith(('-b', '-M')) and len(arg) > 2:
+                builder = arg[2:]
+        return 'test' if builder == 'doctest' else None
+    if executable not in {'tox', 'nox', 'pytest', 'py.test', 'unittest', 'unittest-parallel', 'unittest_parallel', 'testflo', 'nose2'}:
+        return None
+    if any(arg in {'-h', '--help', '--version'} for arg in args):
+        return 'inspect'
+    if executable == 'testflo' and any(arg in {'--dryrun', '--dry-run', '--dry'} for arg in args):
+        return 'inspect'
+    if executable == 'nose2' and '--collect-only' in args:
+        return 'inspect'
+    if executable in {'tox', 'nox'}:
+        if any(arg in {'-l', '-a', '--list', '--list-sessions', '--listenvs', '--listenvs-all', '--showconfig'} for arg in args):
+            return 'inspect'
+        if executable == 'tox' and subcommand in {'list', 'l', 'config', 'c', 'quickstart', 'q', 'depends', 'de', 'schema', 'man'}:
+            return 'inspect'
+        if '--notest' in args or '--install-only' in args or (executable == 'tox' and subcommand in {'devenv', 'd'}):
+            return 'prepare'
+    if executable in {'pytest', 'py.test'} and any(arg in {'--collect-only', '--co'} for arg in args):
+        return 'inspect'
+    return 'test'
+
+
+def _manager_run_arguments(argv):
+    """Locate a manager's command without dropping its execution prefix.
+
+    This is recognition only: callers retain the original command, options and
+    environment. Unknown option arities remain unknown, rather than guessing
+    that an option operand is an executable.
+    """
+    argv = python_module_argv(argv) or argv
+    if not argv or PurePosixPath(argv[0]).name not in {
+            'poetry', 'pdm', 'uv', 'pipenv', 'hatch', 'conda', 'micromamba', 'pixi'}:
+        return None
+    try:
+        index = argv.index('run') + 1
+    except ValueError:
+        return None
+    values = {'--group', '-G', '--only-group', '--no-group', '--extra', '--no-extra',
+              '--package', '--python', '-p', '--with', '--with-editable', '--with-requirements',
+              '--directory', '--project', '--index', '--index-url', '--extra-index-url',
+              '--name', '-n', '--prefix', '--environment', '-e', '--manifest-path', '--cwd',
+              '--platform', '--channel', '-c', '--env-file'}
+    flags = {'--all-groups', '--all-extras', '--no-default-groups', '--no-dev', '--dev',
+             '--locked', '--frozen', '--no-sync', '--isolated', '--active', '--no-project',
+             '--no-editable', '--no-managed-python', '--managed-python', '--no-python-downloads',
+             '--offline', '--no-capture-output', '--live-stream', '--no-banner', '--no-install',
+             '--clean-env', '--no-deps', '--quiet', '-q', '--verbose', '-v'}
+    while index < len(argv):
+        word = argv[index]
+        if word == '--':
+            return argv[index + 1:]
+        if not word.startswith('-'):
+            return argv[index:]
+        key, equals, _ = word.partition('=')
+        if key in values:
+            index += 1 if equals else 2
+        elif word in flags:
+            index += 1
+        else:
+            return None
+    return []
+
+
+def _literal_test_command(source):
+    """Share conservative shell/wrapper parsing between L1 and native runners."""
+    if not source or any(char in source for char in '\n\r$`'):
+        return None
+    try:
+        lexer = shlex.shlex(source, posix=True, punctuation_chars=';&|<>()')
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    if not tokens:
+        return None
+    if any(token and all(c in ';&|<>()' for c in token) for token in tokens):
+        return None
+    assignments = {}
+    if tokens[0] in ('env', '/usr/bin/env'):
+        tokens.pop(0)
+    while tokens and re.fullmatch(r'[A-Za-z_]\w*=.*', tokens[0]):
+        key, value = tokens.pop(0).split('=', 1)
+        assignments[key] = value
+    # Recognition never removes the selected manager/environment from execution.
+    start = 0
+    module = python_module_argv(tokens)
+    if tokens and (module[0] if module else Path(tokens[0]).name) in {'poetry', 'pdm', 'pipenv', 'uv', 'hatch', 'conda', 'micromamba', 'pixi'}:
+        tail = _manager_run_arguments(tokens)
+        if not tail:
+            return None
+        start = len(tokens) - len(tail)
+    return (tokens, assignments, start) if tokens[start:] else None
+
+
+def _coverage_run_options(tokens, start):
+    """Locate coverage's target, including a valid omitted configured target."""
+    tail = tokens[start:]
+    if not tail:
+        return None
+    coverage_start = start
+    parsed = python_invocation(tail)
+    if parsed and parsed['kind'] == 'module' and parsed['target'] == 'coverage':
+        coverage_start += parsed['end']
+    elif Path(tail[0]).name == 'coverage':
+        coverage_start += 1
+    if coverage_start != start:
+        if tokens[coverage_start:coverage_start + 1] != ['run']:
+            return None
+        index = coverage_start + 1
+        rcfile = None
+        while index < len(tokens) and tokens[index].startswith('-') and tokens[index] not in {'-m', '--module'}:
+            option = tokens[index]
+            if option == '--':
+                index += 1
+                break
+            elif option in {'--source', '--include', '--omit', '--rcfile', '--data-file', '--context', '--concurrency'}:
+                if index + 1 >= len(tokens):
+                    return None
+                if option == '--rcfile':
+                    rcfile = tokens[index + 1]
+                index += 2
+            elif option in {'--branch', '--parallel-mode', '--append', '-a', '-p', '-b'} or option.startswith(('--source=', '--include=', '--omit=', '--rcfile=', '--data-file=', '--context=', '--concurrency=')):
+                if option.startswith('--rcfile='):
+                    rcfile = option.split('=', 1)[1]
+                index += 1
+            else:
+                return None
+        return {'target_index': index, 'rcfile': rcfile}
+    return None
+
+
+def _coverage_target(tokens, start):
+    """Return an explicit Python target; configured targets need source evidence."""
+    tail = tokens[start:]
+    if not tail:
+        return None
+    if Path(tail[0]).name == 'coverage' or (python_module_argv(tail) or [])[:1] == ['coverage']:
+        options = _coverage_run_options(tokens, start)
+        if options is None or options['target_index'] >= len(tokens):
+            return None
+        index = options['target_index']
+        args = tokens[index:]
+        if args[:1] == ['--module']:
+            args = ['-m', *args[1:]]
+        return ['python', *args], index
+    return tail, None
+
+
+def parse_test_invocation(source):
+    """Recognize literal pytest/unittest entries without interpreting shell programs.
+
+    The returned prefix includes wrappers; insertion happens before pytest's
+    options/``--``. Complex shell commands retain their native command contract.
+    """
+    if not source:
+        return None
+    literal = _literal_test_command(source)
+    if literal is None:
+        if any(char in source for char in '\n\r$`'):
+            return _native_invocation(source)
+        try:
+            lexer = shlex.shlex(source, posix=True, punctuation_chars=';&|<>()')
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+        except ValueError:
+            return None
+        # Keep inspection/setup rejection ahead of native shell fallback.
+        if runner_mode(tokens) in {'inspect', 'prepare'}:
+            return None
+        if any(token and all(c in ';&|<>()' for c in token) for token in tokens):
+            return _django_recipe(source) or _native_invocation(source)
+        return None
+    tokens, assignments, start = literal
+    if runner_mode(tokens) in {'inspect', 'prepare'}:
+        return None
+    coverage = _coverage_target(tokens, start)
+    if coverage is None:
+        return None
+    tail, index = coverage
+    if runner_mode(tail) in {'inspect', 'prepare'}:
+        return None
+    covered = index is not None
+    django_end = _django_command(tail)
+    end = (index - 1 if covered else start) + django_end if django_end is not None else None
+    if end is not None and tokens[end:end + 1] == ['test']:
+        args = tokens[end + 1:]
+        if any('*' in token or '?' in token for token in args):
+            return None
+        # Django replays worker events into the controller's result object.
+        # Counting both worker callbacks and replayed events would double-count.
+        return {'runner': 'unittest', 'django': True, 'parallel': False,
+                'prefix': tokens[:end + 1], 'args': args, 'env': assignments, 'direct': False}
+    if covered:
+        # coverage run -m <runner> preserves its full native prefix. The
+        # synthetic Python token above has no corresponding token in argv.
+        if tail[1:3] not in (['-m', 'pytest'], ['-m', 'unittest']):
+            return _native_invocation(_shell_join(tail))
+        start = index - 1
+    executable = Path(tail[0]).name
+    if executable in {'pytest', 'py.test', 'unittest-parallel'}:
+        runner = 'unittest' if executable == 'unittest-parallel' else 'pytest'
+        end = start + 1
+    elif (python_module_argv(tail) or [])[:1] in (['pytest'], ['unittest'], ['unittest_parallel']):
+        parsed = python_invocation(tail)
+        runner = 'pytest' if parsed['target'] == 'pytest' else 'unittest'
+        end = start + parsed['end']
+    else:
+        # Recognition uses the already parsed target, while run_native_suite
+        # executes the untouched source, including its manager/env prefix.
+        return _native_invocation(_shell_join(tail))
+    # Wildcards require shell expansion and can't be replayed as literal argv.
+    if any('*' in token or '?' in token for token in tokens[end:]):
+        return None
+    return {'runner': runner, 'parallel': executable == 'unittest-parallel' or (python_module_argv(tail) or [])[:1] == ['unittest_parallel'],
+            'prefix': tokens[:end], 'args': tokens[end:], 'env': assignments,
+            'direct': not covered and start == 0 and tail[0] in {'pytest', 'py.test', 'python', 'python3'}}
+
+
+def _native_invocation(source):
+    """Commands whose Python children can be observed without rewriting scope."""
+    if not isinstance(source, str) or len(source) > 24000:
+        return None
+    try:
+        tokens = shlex.split(source)
+    except ValueError:
+        return None
+    if not tokens:
+        return None
+    known = {'make', 'gmake', 'just', 'tox', 'nox', 'bash', 'sh', 'pytest', 'py.test', 'testflo', 'nose2', 'sphinx-build'}
+    first = Path(tokens[0]).name
+    shell_script = (tokens[0].endswith(('.sh', '.bash'))
+                    and not re.search(r'[$`*?\[\]\n\r]', tokens[0])
+                    and not tokens[0].startswith('-'))
+    parsed = python_invocation(tokens)
+    supported = first in known or shell_script or (parsed and (
+        parsed['kind'] == 'script' and parsed['target'].endswith('.py') or
+        parsed['kind'] == 'module' and parsed['target'] in {'tox', 'nox', 'pytest', 'unittest', 'testflo', 'nose2', 'sphinx'}))
+    if not supported:
+        return None
+    return {'runner': 'pytest', 'orchestrated': True, 'parallel': False,
+            'prefix': [], 'args': [], 'env': {}, 'direct': False}
+
+
+def parse_pytest_invocation(source):
+    invocation = parse_test_invocation(source)
+    return invocation if invocation and invocation['runner'] == 'pytest' else None
+
+
+def _read_test_report(path):
+    if path.is_file() and not path.is_symlink():
+        with path.open('rb') as stream:
+            data = stream.read(TEST_REPORT_LIMIT + 1)
+        if len(data) > TEST_REPORT_LIMIT:
+            return _report_limit_error(len(data))
+        try:
+            result = json.loads(data)
+            if isinstance(result, dict):
+                if path.name == 'report.json' and result.get('adapter') == 'unittest':
+                    return _aggregate_unittest_reports(path, result)
+                return result
+        except (ValueError, UnicodeError):
+            pass
+    return None
+
+
+def _merge_report_diagnostics(aggregate, reports):
+    identities = {_json_text(item): item for report in [aggregate, *reports]
+                  for item in report.get('project_distributions', [])}
+    if identities:
+        aggregate['project_distributions'] = list(identities.values())[:128]
+    if len(identities) > 128 or any(r.get('project_distributions_truncated') for r in reports):
+        aggregate['project_distributions_truncated'] = True
+    errors = [r['project_distribution_observation_error'] for r in reports
+              if r.get('project_distribution_observation_error')]
+    if errors:
+        aggregate['project_distribution_observation_error'] = '; '.join(sorted(set(errors)))
+    for report in reports:
+        if report.get('runtime_location', {}).get('ok') is False:
+            aggregate['runtime_location'] = report['runtime_location']
+            break
+    capabilities = []
+    seen_capabilities = set()
+    for report in [aggregate, *reports]:
+        for item in report.get('runtime_capabilities', []):
+            identity = _json_text(item)
+            if identity not in seen_capabilities:
+                seen_capabilities.add(identity)
+                capabilities.append(item)
+    if capabilities:
+        aggregate['runtime_capabilities'] = capabilities[:128]
+    if len(capabilities) > 128 or any(r.get('runtime_capabilities_truncated') for r in reports):
+        aggregate['runtime_capabilities_truncated'] = True
+    if reports and any('test_sources' in report for report in reports):
+        sources = [report.get('test_sources', {}) for report in reports]
+        files = sorted({path for source in sources for path in source.get('files', [])})
+        document_parsers = {}
+        document_optionflags = {}
+        for source in sources:
+            for name in source.get('files', []):
+                if test_source_kind(name) == 'document':
+                    document_parsers.setdefault(name, set()).update(
+                        source.get('document_parsers', {}).get(name, ['examples']))
+                    if name in source.get('document_optionflags', {}):
+                        document_optionflags.setdefault(name, set()).update(source['document_optionflags'][name])
+        projects = [{**item, 'session': report.get('native_session', {})}
+                    for source, report in zip(sources, reports) for item in source.get('project_items', [])]
+        unresolved = [{**item, 'session': report.get('native_session', {})}
+                      for source, report in zip(sources, reports) for item in source.get('unresolved_details', [])]
+        aggregate['test_sources'] = {'schema_version': (5 if all(s.get('schema_version', 1) >= 5 for s in sources)
+            else 4 if all(s.get('schema_version', 1) >= 4 for s in sources) else 3),
+            'files': files[:MAX_FILES],
+            'project_items': projects[:MAX_FILES],
+            'project_items_truncated': len(projects) > MAX_FILES or any(s.get('project_items_truncated') for s in sources),
+            'unresolved_details': unresolved[:100],
+            'unresolved_details_truncated': len(unresolved) > 100 or any(s.get('unresolved_details_truncated') for s in sources),
+            'document_parsers': {name: sorted(document_parsers[name])
+                                 for name in sorted(document_parsers)[:MAX_FILES]},
+            'document_optionflags': {name: sorted(document_optionflags[name])
+                                     for name in sorted(document_optionflags)[:MAX_FILES]},
+            'kinds': test_source_counts(files),
+            'unresolved_items': sum(source.get('unresolved_items', 0) for source in sources),
+            'complete': len(files) <= MAX_FILES and len(projects) <= MAX_FILES
+                and not any(s.get('project_items_truncated') for s in sources)
+                and all(len(v) <= 128 for v in document_optionflags.values()) and all(
+                source.get('complete') is True and not source.get('unresolved_items', 0)
+                and (source.get('schema_version', 1) < 4 or
+                     set(source.get('document_optionflags', {})) ==
+                     {name for name in source.get('files', []) if test_source_kind(name) == 'document'})
+                and source.get('collected') == report.get('collected')
+                for source, report in zip(sources, reports)),
+            'collected': aggregate.get('collected', 0)}
+    resolutions, seen = [], set()
+    for report in [aggregate, *reports]:
+        for item in report.get('local_import_resolutions', []):
+            key = json.dumps(item, sort_keys=True)
+            if key not in seen:
+                seen.add(key)
+                resolutions.append(item)
+    if resolutions:
+        aggregate['local_import_resolutions'] = resolutions[:MAX_LOCAL_IMPORT_RESOLUTIONS]
+    if len(resolutions) > MAX_LOCAL_IMPORT_RESOLUTIONS or any(r.get('local_import_resolutions_truncated') for r in reports):
+        aggregate['local_import_resolutions_truncated'] = True
+    # Keep external receipts in a separate bounded channel so third-party
+    # imports cannot evict local helper observations from their existing budget.
+    external = {}
+    external_truncated = False
+    for report in [aggregate, *reports]:
+        for item in report.get('external_import_resolutions', []):
+            key = _json_text(item)
+            if key in external:
+                continue
+            if len(external) >= MAX_LOCAL_IMPORT_RESOLUTIONS:
+                external_truncated = True
+                break
+            external[key] = item
+        if external_truncated:
+            break
+    if external:
+        aggregate['external_import_resolutions'] = list(external.values())[:MAX_LOCAL_IMPORT_RESOLUTIONS]
+    if external_truncated or any(r.get('external_import_resolutions_truncated') for r in reports):
+        aggregate['external_import_resolutions_truncated'] = True
+    observation_errors = [r['local_import_observation_error'] for r in reports if r.get('local_import_observation_error')]
+    if observation_errors:
+        aggregate['local_import_observation_error'] = '; '.join(observation_errors)[:1000]
+    limitations = sorted({value for report in reports
+        for value in report.get('local_import_observation_limitations', [])})
+    if limitations:
+        aggregate['local_import_observation_limitations'] = limitations[:16]
+    if any(report.get('report_truncated') for report in reports):
+        aggregate['report_truncated'] = True
+    errors = [report for report in reports if report.get('infrastructure_error')]
+    if errors:
+        observation_errors = [report for report in errors if report['infrastructure_error'] == 'test_observation_error']
+        if observation_errors:
+            _observation_error(aggregate, '; '.join(str(report.get('observation_error') or
+                                                       'Invalid selected-item reports')
+                                                   for report in observation_errors[:8]))
+        else:
+            aggregate.update(controller_failure=True, infrastructure_error='child_probe_report_failure',
+                             error='; '.join(str(report.get('error') or report['infrastructure_error'])
+                                             for report in errors[:8]))
+
+
+def _unittest_cases(result):
+    if not hasattr(result, '_repo_env_cases'):
+        result._repo_env_cases = {}
+    return result._repo_env_cases
+
+
+def _unittest_start(result, test):
+    global _HTTP_OBSERVER
+    record = _unittest_cases(result)[test.id()] = {}
+    # The same lifecycle covers direct unittest, native unittest, nose2 and
+    # Django. Nested runners must never replace another item's observer.
+    if _HTTP_OBSERVER is None:
+        try:
+            record['_http_observer'] = _HTTP_OBSERVER = _HTTPObserver(test.id())
+        except Exception:
+            _HTTP_OBSERVER = None
+    _start_test(test.id())
+
+
+def _unittest_outcome(result, test, outcome):
+    # nose2 function/parameter wrappers also have test_case, which may be a
+    # function. Only unittest subtests refer to a parent selected item here.
+    parent = test.test_case if isinstance(test, unittest.case._SubTest) else test
+    records = _unittest_cases(result)
+    record = records.get(parent.id())
+    if record is None:
+        # unittest emits fixture skips without startTest/stopTest for the
+        # affected selected items. Account for those items, retaining the
+        # fixture's original diagnostic separately.
+        fixture = re.fullmatch(r'(?:setUpClass|setUpModule) \((.+)\)', test.id())
+        affected = [node for node in _UNITTEST_SELECTION if fixture and
+                    node.startswith(fixture[1] + '.') and node not in records]
+        if outcome == 'skipped' and affected:
+            for node in affected:
+                records[node] = {'_finished': True, 'skipped': 1}
+            _REPORT['skipped'] += len(affected)
+            _REPORT['completed'] += len(affected)
+        else:
+            # Module/class fixture errors are diagnostics outside an executed
+            # test case; no parent pass can hide them.
+            _REPORT[outcome] += 1
+        return
+    record.setdefault('_signals', set()).add(outcome)
+    if parent is test:
+        record['_primary_outcome'] = outcome
+    _update_pytest_case(record)
+
+
+def _unittest_stop(result, test):
+    global _HTTP_OBSERVER
+    record = _unittest_cases(result).get(test.id(), {})
+    if record.get('_finished'):
+        return
+    record['_finished'] = True
+    if not any(record.get(key) for key in _OUTCOME_KEYS):
+        _observation_error(_REPORT, 'A finished unittest item has no terminal outcome: ' + test.id())
+    observer = record.pop('_http_observer', None)
+    if observer is not None:
+        try:
+            observer.stop()
+        except Exception:
+            pass
+        finally:
+            if _HTTP_OBSERVER is observer:
+                _HTTP_OBSERVER = None
+    _stop_test()
+
+
+def _record_unittest_failure(test, phase, text):
+    evidence = None
+    parent = test.test_case if isinstance(test, unittest.case._SubTest) else test
+    if _HTTP_OBSERVER is not None and _HTTP_OBSERVER.nodeid == parent.id():
+        try:
+            evidence = _HTTP_OBSERVER.snapshot(phase)
+            evidence['nodeid'] = test.id()
+        except Exception:
+            pass  # Optional observation must never change the test outcome.
+    failure = _record_failure(test.id(), phase, 'failed', text)
+    if failure is not None and evidence:
+        failure['http_evidence'] = evidence
+
+
+def _aggregate_unittest_reports(path, report):
+    if report.get('mode') != 'run':
+        return report
+    report = dict(report)
+    workers = []
+    if report.get('parallel'):
+        workers = [data for data in map(_read_test_report, islice(path.parent.glob('worker-*.json'), 256))
+                   if data is not None]
+        for key in ('passed', 'failed', 'errors', 'skipped', 'xfailed', 'xpassed', 'completed'):
+            report[key] = report.get(key, 0) + sum(worker.get(key, 0) for worker in workers)
+        for key in ('failures', 'skip_reasons'):
+            records = report.get(key, []) + [item for worker in workers for item in worker.get(key, [])]
+            report[key] = _merge_skip_reasons(records) if key == 'skip_reasons' else _sample_failures(records)
+            report[key + '_truncated'] = (key != 'skip_reasons' and len(records) > 100
+                or bool(report.get(key + '_truncated')) or any(worker.get(key + '_truncated') for worker in workers))
+        _merge_report_diagnostics(report, workers)
+    finished = report.get('completed', 0) == report.get('collected', 0)
+    # Failfast and failing class/module fixtures may leave cases unexecuted.
+    # They are complete failure reports, never successful environment evidence.
+    failed = any(report.get(key, 0) for key in ('failed', 'errors', 'xpassed'))
+    report['report_complete'] = bool(report.get('native_process_complete') and (finished or failed)
+                                   and not report.get('infrastructure_error'))
+    return json.loads(_serialize_test_report(report))
+
+
+def _unittest_collection_failures(cases, errors=()):
+    """Archive every discovery error before applying the common preview limits.
+
+    Native runners can pass a suite without exposing their loader. FailedTest
+    placeholders retain those import errors; bind their actual IDs when present.
+    Loader-only errors still retain their complete original text.
+    """
+    remaining = {}
+    for error in errors:
+        text = str(error)
+        remaining[text] = remaining.get(text, 0) + 1
+    count = 0
+    for case in cases:
+        if not isinstance(case, unittest.loader._FailedTest):
+            continue
+        text = str(case._exception)
+        _record_failure(case.id(), 'collect', 'failed', text)
+        count += 1
+        if remaining.get(text):
+            remaining[text] -= 1
+    for text, occurrences in remaining.items():
+        for _ in range(occurrences):
+            _record_failure('discovery', 'collect', 'failed', text)
+            count += 1
+    return count
+
+
+def _install_unittest_hooks(defer_imports=False):
+    """Observe the installed native runner through standard unittest callbacks."""
+    global _WORKER
+    mode = os.environ['REPO_ENV_UNITTEST_MODE']
+    django = os.environ.get('REPO_ENV_DJANGO') == '1'
+    owner_key = 'REPO_ENV_UNITTEST_OWNER'
+    owner = os.environ.get(owner_key)
+    _start_import_observation(os.environ.get('REPO_ENV_SOURCE_ROOT') or
+                             os.environ.get('REPO_ENV_NATIVE_REPO') or Path.cwd(),
+                             trace=not defer_imports)
+    atexit.register(_stop_import_observation)
+    _WORKER = bool(owner and owner != str(os.getpid()))
+    if _WORKER:
+        _REPORT.update(adapter='unittest', mode=mode)
+    depth = 0
+    running = 0
+    native = bool(os.environ.get('REPO_ENV_NATIVE_MODE'))
+    selected_ids = []
+
+    def selection(suite, errors=()):
+        if _WORKER:
+            return
+        def cases(tests):
+            for test in getattr(tests, 'subsuites', tests):
+                if isinstance(test, unittest.TestSuite):
+                    yield from cases(test)
+                else:
+                    yield test
+        selected = list(cases(suite))
+        ids = [test.id() for test in selected]
+        if native:
+            selected_ids.extend(ids)
+            ids = list(selected_ids)
+        _UNITTEST_SELECTION[:] = ids
+        os.environ[owner_key] = str(os.getpid())
+        _REPORT.update(adapter='unittest', mode=mode, collected=len(ids),
+                       parallel=os.environ.get('REPO_ENV_UNITTEST_PARALLEL') == '1',
+                       python_executable=sys.executable, python_prefix=sys.prefix)
+        _selection(ids)
+        if mode == 'collect':
+            error_count = _unittest_collection_failures(selected, errors)
+            _REPORT['errors'] = (_REPORT['errors'] if native else 0) + error_count
+            _REPORT['report_complete'] = True
+            _flush_report(force=True)
+            if not native or django:
+                # Django builds the full suite before creating test databases.
+                # A native Make/task wrapper must retain that boundary as well.
+                raise SystemExit(2 if error_count else 0 if ids else 5)
+        _flush_report(force=True)
+
+    discover = unittest.TestLoader.discover
+    def observed_discover(loader, *args, **kwargs):
+        nonlocal depth
+        depth += 1
+        try:
+            suite = discover(loader, *args, **kwargs)
+        finally:
+            depth -= 1
+        if not depth:
+            selection(suite, loader.errors)
+        return suite
+    if django:
+        # Observe the configured Django runner AFTER it has built the whole
+        # suite (all labels, tags and ordering). Plain unittest discovery would
+        # stop at the first label and miss Django's database setup on execution.
+        from django.core.management.commands import test as management_test
+        get_runner = management_test.get_runner
+
+        @_observe_test_imports
+        def observed_get_runner(*args, **kwargs):
+            native_runner = get_runner(*args, **kwargs)
+
+            class ObservedDjangoRunner(native_runner):
+                @_observe_test_imports
+                def build_suite(self, *args, **kwargs):
+                    suite = super().build_suite(*args, **kwargs)
+                    selection(suite, getattr(self.test_loader, 'errors', ()))
+                    return suite
+
+            return ObservedDjangoRunner
+
+        management_test.get_runner = observed_get_runner
+    elif not native:
+        unittest.TestLoader.discover = observed_discover
+
+    # TestProgram also covers custom entry scripts and nose2's program class.
+    # Loader entry points cover callers that construct suites without main().
+    # Do not select/count suites here: the native runner retains that boundary.
+    unittest.TestProgram.__init__ = _observe_test_imports(unittest.TestProgram.__init__)
+    for name in ('discover', 'loadTestsFromName', 'loadTestsFromNames',
+                 'loadTestsFromModule', 'loadTestsFromTestCase'):
+        setattr(unittest.TestLoader, name, _observe_test_imports(getattr(unittest.TestLoader, name)))
+
+    run = unittest.TextTestRunner.run
+    make_result = unittest.TextTestRunner._makeResult
+    def observed_result(runner):
+        result = make_result(runner)
+        result._repo_env_observed = running == 1
+        return result
+    unittest.TextTestRunner._makeResult = observed_result
+
+    def observed_run(runner, suite):
+        nonlocal running
+        if _PYTEST_CONFIG is not None or _NOSE2_RUNNING or _SPHINX_RUNNING:
+            # unittest runners invoked by a pytest test are part of that test,
+            # including deliberate failures used to test runner behavior.
+            return run(runner, suite)
+        if not _WORKER and (native and not django or not os.environ.get(owner_key)):
+            selection(suite)
+        if native and mode == 'collect':
+            result = unittest.TestResult()
+            result.testsRun = suite.countTestCases()
+            if _REPORT['errors']:
+                result.errors.append((suite, 'Discovery failed; see original collection diagnostics.'))
+            return result
+        _REPORT['report_complete'] = False
+        running += 1
+        try:
+            result = run(runner, suite)
+        finally:
+            running -= 1
+        _REPORT['report_complete'] = True
+        _flush_report(force=True)
+        return result
+    unittest.TextTestRunner.run = _observe_test_imports(observed_run)
+
+    def observe(name, original):
+        def callback(result, test, *args, **kwargs):
+            value = original(result, test, *args, **kwargs)
+            if not getattr(result, '_repo_env_observed', False):
+                return value
+            if name == 'startTest':
+                _REPORT['report_complete'] = False
+                _unittest_start(result, test)
+            elif name == 'stopTest':
+                _unittest_stop(result, test)
+            elif name == 'addSuccess':
+                _unittest_outcome(result, test, 'passed')
+            elif name == 'addSkip':
+                _unittest_outcome(result, test, 'skipped')
+                _record_skip(test.id(), 'call', str(args[0]))
+            elif name == 'addExpectedFailure':
+                _unittest_outcome(result, test, 'xfailed')
+            elif name == 'addUnexpectedSuccess':
+                _unittest_outcome(result, test, 'xpassed')
+            else:
+                err = args[-1]
+                if err is not None:
+                    item = args[0] if name == 'addSubTest' else test
+                    failure = name == 'addFailure' or name == 'addSubTest' and issubclass(err[0], test.failureException)
+                    _unittest_outcome(result, test, 'failed' if failure else 'errors')
+                    _record_unittest_failure(item, 'call' if failure else 'setup',
+                                             result._exc_info_to_string(err, item))
+            _flush_report()
+            return value
+        return callback
+    for name in ('startTest', 'stopTest', 'addSuccess', 'addSkip', 'addExpectedFailure',
+                 'addUnexpectedSuccess', 'addError', 'addFailure', 'addSubTest'):
+        setattr(unittest.TestResult, name, observe(name, getattr(unittest.TestResult, name)))
+
+    def finish():
+        if not _WORKER and os.environ.get(owner_key) == str(os.getpid()):
+            _REPORT['native_process_complete'] = True
+            _flush_report(force=True)
+    atexit.register(finish)
+
+
+def _linux_process_identity(pid, proc_root=Path('/proc')):
+    # /proc/PID/stat's comm field may itself contain spaces and parentheses.
+    fields = (proc_root / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
+    return fields[0], fields[19]
+
+
+def _test_process_alive(active):
+    pid = active.get('test_pid')
+    if type(pid) is not int or pid <= 0:
+        return False
+    if sys.platform.startswith('linux'):
+        try:
+            state, birth = _linux_process_identity(pid)
+        except (OSError, ValueError, IndexError):
+            # Unknown ownership cannot justify signalling or timing out a
+            # possibly unrelated PID. The outer suite deadline still applies.
+            return False
+        return state not in {'Z', 'X', 'x'} and active.get('test_process_birth', birth) == birth
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _active_test_reports(report_path, saved):
+    if not saved.get('parallel'):
+        return [saved] if saved.get('active_test') and _test_process_alive(saved) else []
+    # The xdist master receives overlapping logstart/logfinish events. Its
+    # last node ID is not an executing test; only worker receipts own deadlines.
+    active = []
+    inactive = set(saved.get('inactive_workers', []))
+    for path in islice(report_path.parent.glob('worker-*.json'), 256):
+        worker = _read_test_report(path) or {}
+        if (worker.get('active_test') and not worker.get('report_complete')
+                and worker.get('worker_id') not in inactive
+                and worker.get('resume_key') == saved.get('resume_key')
+                and _test_process_alive(worker)):
+            active.append(worker)
+    return active
+
+
+def _record_test_thread():
+    """Publish identity only; sampling belongs to the supervising process.
+
+    An in-process helper thread changes threading.enumerate()/active_count()
+    and can change executor/cleanup behavior. Never create one in a test.
+    """
+    _REPORT.pop('test_thread', None)
+    if sys.platform.startswith('linux') and _TRACE_STREAM is not None:
+        native_id = (threading.get_native_id() if hasattr(threading, 'get_native_id') else
+                     os.getpid() if threading.current_thread() is threading.main_thread() else None)
+        if native_id is not None:
+            _REPORT['test_thread'] = {'ident': threading.get_ident(), 'native_id': native_id}
+
+
+def _computation_stack_frame(text, ident, probe_path):
+    """Read the owner thread's completed stack lines, without inspecting locals.
+
+    Lines are diagnostic only. Using them as progress would reward a busy loop.
+    File/function identity deliberately merges same-named scopes (including
+    lambdas), conservatively undercounting rather than inventing progress.
+    """
+    owner = False
+    for line in text.splitlines(keepends=True):
+        if not line.endswith('\n'):
+            break
+        header = re.fullmatch(r'(?:Current thread|Thread) 0x([0-9a-fA-F]+) \(most recent call first\):\n', line)
+        if header:
+            owner = int(header[1], 16) == ident
+            continue
+        if not owner:
+            continue
+        match = re.fullmatch(r'  File "(.*)", line ([0-9]+) in (.*)\n', line)
+        if match:
+            filename, line_number, function = match.groups()
+            if filename == probe_path:
+                continue
+            return {'file': filename, 'function': function, 'line': int(line_number)}
+        if line.strip():
+            return None
+    return None
+
+
+class _ComputationSampler:
+    """Parent-owned procfs/stack sampling; no profiler or test-side worker.
+
+    Reuse the existing faulthandler timeout channel. Signal requests are
+    asynchronous: a later watchdog poll reads the dump, without waiting in
+    the watchdog or installing a Python signal handler. CPU comes from the owner TID,
+    not unrelated application threads. Missing observations fail closed.
+    """
+    def __init__(self):
+        self.states = {}
+
+    def poll(self, report_path, active, now):
+        try:
+            self._poll(report_path, active, now)
+        except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+            # Advisory samples must never replace the original test outcome.
+            return
+
+    def _poll(self, report_path, active, now):
+        owner = active.get('test_thread', {})
+        pid, tid, ident = active.get('test_pid'), owner.get('native_id'), owner.get('ident')
+        if (not sys.platform.startswith('linux') or
+                any(type(value) is not int or value <= 0 for value in (pid, tid, ident))
+                or active.get('stack_signal') != getattr(signal, 'SIGUSR1', None)):
+            return
+        path = Path(active['stack_path'])
+        if not _is_relative_to(path.resolve(), report_path.parent.resolve()):
+            return
+        invocation = (pid, active['active_test_started_at'], active['active_test'], tid, ident)
+        key = (str(report_path), pid)
+        state = self.states.get(key)
+        if state is None or state['invocation'] != invocation:
+            # Bound retained worker identities across orchestrated test sessions.
+            if len(self.states) >= 256:
+                self.states.pop(next(iter(self.states)))
+            state = {'invocation': invocation, 'samples': deque(maxlen=TEST_COMPUTATION_MAX_SAMPLES),
+                     'pending': None, 'requested_at': -float('inf')}
+            self.states[key] = state
+        pending = state['pending']
+        if pending is not None:
+            with path.open('rb') as stream:
+                stream.seek(pending['offset'])
+                raw = stream.read(65537)
+            frame = (_computation_stack_frame(raw.decode('utf-8', errors='replace'), ident,
+                                              active.get('probe_path', '')) if len(raw) <= 65536 else None)
+            if frame is not None:
+                location = (frame['file'], frame['function'])
+                state['samples'].append({'at': pending['at'], 'cpu_seconds': pending['cpu_seconds'],
+                    'thread_birth': pending['thread_birth'],
+                    'location': hashlib.sha256(_json_text(location).encode()).hexdigest(),
+                    'frame': {'file': frame['file'][-300:], 'function': frame['function'][:100],
+                              'line': frame['line']}})
+                target = report_path.with_name(f'computation-{pid}.json')
+                temporary = target.with_suffix('.tmp')
+                data = {key: active[key] for key in ('test_pid', 'active_test', 'active_test_started_at')}
+                data.update(thread_id=tid, samples=list(state['samples']), sampler='parent_procfs_faulthandler')
+                temporary.write_text(_json_text(data), encoding='utf-8')
+                temporary.replace(target)
+                state['pending'] = None
+            elif now - pending['at'] >= min(1.0, TEST_ACTIVITY_INTERVAL):
+                state['pending'] = None
+                state['samples'].clear()
+        if state['pending'] is not None or now - state['requested_at'] < TEST_ACTIVITY_INTERVAL:
+            return
+        fields = (Path('/proc') / str(pid) / 'task' / str(tid) / 'stat').read_text().rsplit(')', 1)[1].split()
+        offset = path.stat().st_size
+        # Do not grow a diagnostic dump indefinitely or read arbitrary file tails.
+        if offset - active.get('stack_offset', 0) >= 1048576:
+            return
+        state['pending'] = {'offset': offset, 'at': now, 'thread_birth': fields[19],
+                            'cpu_seconds': (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')}
+        state['requested_at'] = now
+        os.kill(pid, signal.SIGUSR1)
+
+
+def _test_computation_evidence(report_path, active, now, file_evidence, *, observation=None):
+    """Recent sustained owner-thread CPU plus multiple observed execution scopes.
+
+    This is bounded evidence for a grace period, not a proof of termination.
+    Earlier file progress can bridge a transition into a long native compute
+    call. Neither CPU alone nor unrelated background work qualifies.
+    """
+    observation = {} if observation is None else observation
+    observation.update(status='unavailable', observed_at=now, thresholds={
+        'recent_seconds': TEST_ACTIVITY_WINDOW, 'history_seconds': TEST_COMPUTATION_WINDOW,
+        'minimum_cpu_ratio': TEST_COMPUTATION_MIN_CPU_RATIO,
+        'minimum_locations': TEST_COMPUTATION_MIN_LOCATIONS})
+
+    def decline(reason, **details):
+        observation.update(status='rejected', reason=reason, **details)
+        return None
+
+    try:
+        path = report_path.with_name(f"computation-{int(active['test_pid'])}.json")
+        with path.open(encoding='utf-8') as stream:
+            content = stream.read(32769)
+        if len(content) > 32768:
+            return decline('snapshot_oversized')
+        data = json.loads(content)
+        if any(data.get(key) != active.get(key) for key in
+               ('test_pid', 'active_test', 'active_test_started_at')):
+            return decline('snapshot_owner_mismatch')
+        samples = data['samples']
+        if not isinstance(samples, list) or not 3 <= len(samples) <= TEST_COMPUTATION_MAX_SAMPLES:
+            return decline('insufficient_or_invalid_samples',
+                           sample_count=len(samples) if isinstance(samples, list) else None)
+        for sample in samples:
+            if (not isinstance(sample, dict) or
+                    any(type(sample.get(k)) not in (int, float) or not 0 <= sample[k] < float('inf')
+                    for k in ('at', 'cpu_seconds'))
+                    or not active['active_test_started_at'] <= sample['at'] <= now
+                    or not re.fullmatch('[a-f0-9]{64}', sample.get('location', ''))):
+                return decline('invalid_sample')
+        # Persist bounded original observations before the temporary report tree
+        # is removed. A denial must be explainable without inventing its cause.
+        observation.update(sample_count=len(samples), thread_id=data.get('thread_id'),
+                           samples=copy.deepcopy(samples))
+        if any(b['at'] <= a['at'] or b['cpu_seconds'] < a['cpu_seconds']
+               or b['thread_birth'] != a['thread_birth'] for a, b in zip(samples, samples[1:])):
+            return decline('sample_order_or_thread_identity_changed')
+        recent = samples[-3:]
+        if now - recent[-1]['at'] > TEST_ACTIVITY_WINDOW:
+            return decline('stale_samples', latest_sample_age=now - recent[-1]['at'])
+        intervals = []
+        for a, b in zip(recent, recent[1:]):
+            elapsed = b['at'] - a['at']
+            ratio = (b['cpu_seconds'] - a['cpu_seconds']) / elapsed
+            intervals.append({'seconds': elapsed, 'cpu_ratio': ratio})
+            observation['recent_intervals'] = intervals
+            if not TEST_ACTIVITY_INTERVAL * 0.5 <= elapsed <= TEST_ACTIVITY_WINDOW:
+                return decline('irregular_sample_intervals')
+            if ratio < TEST_COMPUTATION_MIN_CPU_RATIO:
+                return decline('insufficient_test_thread_cpu')
+        history = [sample for sample in samples if now - sample['at'] <= TEST_COMPUTATION_WINDOW]
+        locations = {sample['location']: sample for sample in history}
+        prior_file = file_evidence if (file_evidence and
+                     now - file_evidence['observed_at'] <= TEST_COMPUTATION_WINDOW) else None
+        observation.update(distinct_locations=len(locations), prior_file_progress=bool(prior_file))
+        if len(locations) < TEST_COMPUTATION_MIN_LOCATIONS and prior_file is None:
+            return decline('insufficient_distinct_locations')
+        evidence = {'source': 'test_thread_computation_progress', 'thread_id': data['thread_id'],
+                    'sample_seconds': round(recent[-1]['at'] - recent[0]['at'], 3),
+                    'cpu_seconds': round(recent[-1]['cpu_seconds'] - recent[0]['cpu_seconds'], 3),
+                    'distinct_locations': len(locations), 'history_seconds': TEST_COMPUTATION_WINDOW,
+                    'observed_locations': [{'frame': sample.get('frame', {}),
+                                            'age_seconds': round(now - sample['at'], 3)}
+                                           for sample in list(locations.values())[:8]],
+                    'frames': [sample.get('frame', {}) for sample in recent]}
+        if prior_file:
+            evidence['prior_file_progress'] = {k: v for k, v in prior_file.items() if k != 'observed_at'}
+            evidence['prior_file_age_seconds'] = round(now - prior_file['observed_at'], 3)
+        observation.update(status='qualified', reason='test_thread_computation_progress')
+        return evidence
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        return decline('observation_unavailable', error_type=type(exc).__name__)
+
+
+def _test_file_activity(pid, report_root, *, proc_root=Path('/proc')):
+    """Bounded Linux process-tree metadata; never read repository file contents.
+
+    Regular-file offsets exclude stdout/stderr capture, pipes, sockets, devices
+    and controller reports. Computation is observed separately on the test's
+    own thread. Missing procfs/permissions leave the deadline unchanged.
+    """
+    if type(pid) is not int or pid <= 0:
+        return {}
+    pending, seen, files = [pid], set(), {}
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        if len(seen) > 64:
+            return {}
+        process = proc_root / str(current)
+        try:
+            birth = (process / 'stat').read_text().rsplit(')', 1)[1].split()[19]
+            io = dict(line.split(':', 1) for line in (process / 'io').read_text().splitlines())
+            io_bytes = int(io['rchar']) + int(io['wchar'])
+            tasks = list(islice((process / 'task').iterdir(), 65))
+            if len(tasks) > 64:
+                return {}
+            for task in tasks:
+                pending.extend(int(child) for child in (task / 'children').read_text().split())
+            descriptors = list(islice((process / 'fd').iterdir(), 257))
+            if len(descriptors) > 256:
+                return {}
+            stdio = set()
+            for number in ('0', '1', '2'):
+                try:
+                    info = (process / 'fd' / number).stat()
+                    stdio.add((info.st_dev, info.st_ino))
+                except OSError:
+                    pass
+            for fd in descriptors:
+                try:
+                    info = fd.stat()
+                    if not stat.S_ISREG(info.st_mode) or (info.st_dev, info.st_ino) in stdio:
+                        continue
+                    target = Path(os.readlink(fd))
+                    if not target.is_absolute() or _is_relative_to(target, report_root):
+                        continue
+                    fields = dict(line.split(':', 1) for line in
+                                  (process / 'fdinfo' / fd.name).read_text().splitlines())
+                    position = int(fields['pos'])
+                    key = (current, birth, fd.name, info.st_dev, info.st_ino)
+                    files[key] = {'position': position, 'path': str(target)[:500], 'pid': current,
+                                  'io_bytes': io_bytes}
+                except (OSError, ValueError, KeyError):
+                    continue
+        except (OSError, ValueError, IndexError, KeyError):
+            continue
+    return files
+
+
+class _HTTPTransferProgress:
+    """Compare passive response-byte receipts for this exact test invocation.
+
+    Log output, file seeks, requests without responses and buffered response
+    sizes are not transfer progress. Missing/old observations fail closed. The
+    supervisor never reads a response body or issues a replacement request.
+    """
+    def __init__(self, root):
+        self.root = root.resolve()
+        self.samples = {}
+
+    def poll(self, report_path, active, now):
+        slot = (str(report_path), active.get('test_pid'))
+        invocation = (active.get('active_test'), active.get('active_test_started_at'),
+                      active.get('resume_key'), active.get('python_executable'))
+        sample = self.samples.get(slot)
+        if sample is None or sample['invocation'] != invocation:
+            if len(self.samples) >= 256:
+                self.samples.pop(next(iter(self.samples)))
+            sample = {'invocation': invocation, 'at': -float('inf'), 'responses': {}, 'evidence': None}
+            self.samples[slot] = sample
+        if now - sample['at'] >= TEST_ACTIVITY_INTERVAL:
+            try:
+                path = Path(active['http_snapshot_path'])
+                if path.is_symlink() or not _is_relative_to(path.resolve(), self.root):
+                    raise ValueError('HTTP observation outside the report directory')
+                saved = json.loads(_bounded_text(path, 1024 * 1024))
+                owner = {key: active.get(key) for key in (
+                    'active_test', 'active_test_started_at', 'test_pid', 'resume_key')}
+                observed = saved['observed_at']
+                evidence = saved['evidence']
+                if (saved.get('owner') != owner or any(owner[k] is None for k in (
+                        'active_test', 'active_test_started_at', 'test_pid'))
+                        or type(observed) not in (int, float)
+                        or not owner['active_test_started_at'] <= observed <= now
+                        or now - observed > TEST_ACTIVITY_WINDOW
+                        or evidence.get('scope') != 'same_test_process_passive'
+                        or evidence.get('nodeid') != owner['active_test']
+                        or not isinstance(active.get('python_executable'), str)
+                        or not active['python_executable']
+                        or evidence.get('python') != active.get('python_executable')
+                        or evidence.get('observation_error')):
+                    raise ValueError('HTTP observation is stale, unavailable or belongs to another test')
+                responses = evidence['responses']
+                if not isinstance(responses, list) or len(responses) > _HTTPObserver.RESPONSE_LIMIT:
+                    raise ValueError('Invalid response inventory')
+                current = {}
+                for response in responses:
+                    key, size, status = response.get('id'), response.get('body_bytes_observed'), response.get('status')
+                    if (type(key) is str and re.fullmatch(r'http-[0-9]{1,12}', key)
+                            and type(status) is int and 200 <= status < 300
+                            and response.get('body_source') == 'client_read_return'
+                            and type(size) is int and size >= 0):
+                        if key in current:
+                            raise ValueError('Duplicate HTTP response identity')
+                        current[key] = size
+                changes = [{'response_id': key, 'body_bytes_observed': size,
+                            'advanced_bytes': size - sample['responses'][key]}
+                           for key, size in current.items() if key in sample['responses']
+                           and size - sample['responses'][key] >= TEST_ACTIVITY_MIN_BYTES]
+                previous_at = sample.get('observed_at', -float('inf'))
+                if (changes and 0 < observed - previous_at <= TEST_ACTIVITY_WINDOW
+                        and now - sample['at'] <= TEST_ACTIVITY_WINDOW):
+                    sample['evidence'] = {'source': 'test_http_response_body_progress',
+                        'observed_at': observed, 'sample_seconds': round(observed - previous_at, 3),
+                        'responses': sorted(changes, key=lambda row: row['advanced_bytes'], reverse=True)[:4]}
+                elif (not current or any(size < sample['responses'].get(key, 0)
+                                         for key, size in current.items())):
+                    sample['evidence'] = None
+                sample.update(responses=current, observed_at=observed)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                sample.update(responses={}, evidence=None)
+            sample['at'] = now
+        evidence = sample['evidence']
+        return (copy.deepcopy(evidence) if evidence and
+                0 <= now - evidence['observed_at'] <= TEST_ACTIVITY_WINDOW else None)
+
+
+def test_deadline_policy():
+    return {'version': 4, 'default_seconds': DEFAULT_TEST_TIMEOUT,
+            'extended_seconds': SLOW_TEST_TIMEOUT, 'initial_extensions_per_test': 1,
+            'evidence': ['test_process_data_file_progress', 'test_thread_computation_progress',
+                         'test_http_response_body_progress'],
+            'http_transfer': {'evidence': 'test_http_response_body_progress',
+                'renewal_seconds': TEST_TRANSFER_GRACE, 'maximum_test_seconds': TEST_TRANSFER_MAX_TIMEOUT,
+                'minimum_bytes_per_sample': TEST_ACTIVITY_MIN_BYTES,
+                'requires_matching_owner_and_response': True, 'bounded_by_suite': True},
+            'sample_interval_seconds': TEST_ACTIVITY_INTERVAL,
+            'recent_window_seconds': TEST_ACTIVITY_WINDOW, 'minimum_bytes': TEST_ACTIVITY_MIN_BYTES,
+            'computation_history_seconds': TEST_COMPUTATION_WINDOW,
+            'computation_min_cpu_ratio': TEST_COMPUTATION_MIN_CPU_RATIO,
+            'computation_min_locations': TEST_COMPUTATION_MIN_LOCATIONS,
+            'computation_max_samples': TEST_COMPUTATION_MAX_SAMPLES,
+            'maximum_extended_tests': 100, 'outer_deadlines_retained': True}
+
+
+class _TestDeadlinePolicy:
+    """One computation/file grace, then bounded leases for active HTTP transfers.
+
+    Parent-owned state survives pytest/tox restarts. An interrupted extended
+    invocation cannot acquire another allowance on a later continuation.
+    Suite and repository deadlines remain enforced by their existing owners.
+    """
+    def __init__(self, root, timeout):
+        self.root = root
+        self.suite_deadline = time.monotonic() + timeout
+        self.samples = {}
+        self.extensions = {}
+        self.decisions = {}
+        self.computation = _ComputationSampler()
+        self.http_transfer = _HTTPTransferProgress(root)
+
+    def _decision(self, active, identity, invocation, reason, seconds, observation=None):
+        key = (identity, invocation)
+        previous = self.decisions.get(key)
+        if ((previous is None and len(self.decisions) < 100) or
+                (previous is not None and (previous['seconds'], previous['reason']) != (seconds, reason))):
+            record = {'nodeid': active['active_test'], 'session_key': identity[0],
+                      'seconds': seconds, 'reason': reason}
+            if observation is not None:
+                record['observation'] = observation
+            self.decisions[key] = record
+            progress('test_timeout_decision', **record)
+        active['timeout_decision'] = self.decisions.get(key, {
+            'nodeid': active['active_test'], 'seconds': seconds, 'reason': reason,
+            'observation_retained': False})
+
+    def seconds(self, report_path, active, *, now=None):
+        base = active.get('test_timeout_seconds', 0)
+        policy = active.get('active_test_budget', {})
+        started = active.get('active_test_started_at')
+        if type(started) not in (int, float):
+            return base
+        now = time.monotonic() if now is None else now
+        identity = (active.get('resume_key') or str(report_path), active['active_test'])
+        invocation = (active.get('test_pid'), started)
+        if (base != DEFAULT_TEST_TIMEOUT or policy.get('explicit')
+                or policy.get('source') != 'controller_default_or_explicit'):
+            if base > 0 and now - started >= base:
+                self._decision(active, identity, invocation, 'explicit_or_repository_limit', base)
+            return base
+        extended = self.extensions.get(identity)
+        transfer = (self.http_transfer.poll(report_path, active, now)
+                    if now - started >= TEST_ACTIVITY_INTERVAL else None)
+        if extended:
+            if extended['_invocation'] != invocation:
+                if now - started >= base:
+                    self._decision(active, identity, invocation, 'extension_already_used', base)
+                return base
+            limit = extended['seconds']
+            if now - started >= limit:
+                ceiling = min(TEST_TRANSFER_MAX_TIMEOUT, self.suite_deadline - started)
+                if transfer and now - started < ceiling and ceiling > limit:
+                    # A lease starts at the previous deadline, not the current
+                    # poll: delayed supervision cannot replenish elapsed time.
+                    renewed = min(limit + TEST_TRANSFER_GRACE, ceiling)
+                    if renewed > now - started:
+                        receipt = {'seconds': renewed, 'elapsed_seconds': round(now - started, 3),
+                                   'evidence': transfer}
+                        extended.update(seconds=renewed, extension_count=extended['extension_count'] + 1,
+                                        latest_transfer=receipt)
+                        self._decision(active, identity, invocation, transfer['source'], renewed, receipt)
+                        progress('test_timeout_extended', **{k: v for k, v in extended.items()
+                                                            if not k.startswith('_')})
+                        return renewed
+                reason = ('suite_budget_exhausted' if now >= self.suite_deadline else
+                          'http_transfer_limit_reached' if now - started >= TEST_TRANSFER_MAX_TIMEOUT else
+                          'http_transfer_progress_unconfirmed')
+                self._decision(active, identity, invocation, reason, limit,
+                    {'elapsed_seconds': round(now - started, 3), 'http_transfer': transfer,
+                     'maximum_test_seconds': TEST_TRANSFER_MAX_TIMEOUT})
+            elif 'timeout_decision' not in active:
+                decision = self.decisions.get((identity, invocation))
+                if decision is not None:
+                    active['timeout_decision'] = decision
+            return limit
+        # Fast tests incur no procfs scan. Keep bounded earlier file progress
+        # so a transition to computation is not lost at the default deadline.
+        if now - started < TEST_ACTIVITY_INTERVAL:
+            return base
+        self.computation.poll(report_path, active, now)
+        slot = (str(report_path), active.get('test_pid'))
+        sample = self.samples.get(slot)
+        if sample is None or sample['invocation'] != invocation:
+            sample = {'invocation': invocation, 'at': now, 'files': _test_file_activity(invocation[0], self.root),
+                      'evidence': None}
+            self.samples[slot] = sample
+        elif now - sample['at'] >= TEST_ACTIVITY_INTERVAL:
+            files = _test_file_activity(invocation[0], self.root)
+            changes = [{**value, 'advanced_bytes': value['position'] - sample['files'][key]['position']}
+                       for key, value in files.items() if key in sample['files']
+                       and value['position'] - sample['files'][key]['position'] >= TEST_ACTIVITY_MIN_BYTES
+                       and value['io_bytes'] - sample['files'][key]['io_bytes'] >= TEST_ACTIVITY_MIN_BYTES]
+            if changes and now - sample['at'] <= TEST_ACTIVITY_WINDOW:
+                sample['evidence'] = {'source': 'test_process_data_file_progress', 'observed_at': now,
+                                      'sample_seconds': round(now - sample['at'], 3),
+                                      'files': sorted(changes, key=lambda v: v['advanced_bytes'], reverse=True)[:4]}
+            sample.update(at=now, files=files)
+        if now - started < base:
+            return base
+        evidence = sample['evidence']
+        observation = {'elapsed_seconds': round(now - started, 3),
+                       'suite_remaining_seconds': round(max(0, self.suite_deadline - now), 3)}
+        if evidence and now - evidence['observed_at'] <= TEST_ACTIVITY_WINDOW:
+            evidence = {k: v for k, v in evidence.items() if k != 'observed_at'}
+            observation['file_progress'] = evidence
+        else:
+            observation['computation'] = {}
+            evidence = _test_computation_evidence(report_path, active, now, evidence,
+                                                 observation=observation['computation'])
+        if transfer:
+            evidence = transfer
+            observation['http_transfer'] = transfer
+        # Generic computation/file progress only earns this first grace.
+        # Keep the record bounded by declining further extensions after 100.
+        limit = SLOW_TEST_TIMEOUT
+        if (now < self.suite_deadline and limit > base and evidence
+                and len(self.extensions) < 100):
+            record = {'nodeid': active['active_test'], 'session_key': identity[0],
+                      'python': active.get('python_executable'), 'environment': active.get('python_prefix'),
+                      'session': active.get('native_session'), 'original_seconds': base, 'seconds': limit,
+                      'elapsed_seconds': round(now - started, 3), 'extension_count': 1,
+                      'suite_remaining_seconds': round(self.suite_deadline - now, 3),
+                      'evidence': evidence,
+                      '_invocation': invocation}
+            self.extensions[identity] = record
+            self._decision(active, identity, invocation, evidence['source'], limit, observation)
+            progress('test_timeout_extended', **{k: v for k, v in record.items() if not k.startswith('_')})
+            return limit
+        reason = ('suite_budget_exhausted' if now >= self.suite_deadline else
+                  'extension_limit_reached' if len(self.extensions) >= 100 else 'insufficient_progress')
+        self._decision(active, identity, invocation, reason, base, observation)
+        return base
+
+    def report(self):
+        return {'test_timeout_policy': test_deadline_policy(),
+                'test_timeout_decisions': list(self.decisions.values()), 'test_timeout_extensions': [
+            {k: v for k, v in record.items() if not k.startswith('_')} for record in self.extensions.values()]}
+
+
+def _test_deadline(report_path, policy=None):
+    saved = _read_test_report(report_path) or {}
+    for active in _active_test_reports(report_path, saved):
+        started = active.get('active_test_started_at')
+        # Use one instant for renewal and expiry. Reading a receipt may cross
+        # the boundary; a later clock read must not kill a still-renewable test.
+        now = time.monotonic()
+        seconds = policy.seconds(report_path, active, now=now) if policy else active.get('test_timeout_seconds', 0)
+        if (isinstance(started, (int, float)) and isinstance(seconds, (int, float))
+                and seconds > 0 and now - started >= seconds):
+            return {**active, 'test_timeout_seconds': seconds,
+                    '_aggregate_snapshot': {**saved, 'active_test': active['active_test']}}
+    return None
+
+
+_CASE_COUNTS = ('completed', 'passed', 'failed', 'errors', 'skipped', 'xfailed', 'xpassed', 'timed_out_tests')
+
+
+def _append_case(root, key, record):
+    if not re.fullmatch(r'[a-f0-9]{64}', key):
+        raise ValueError('Invalid pytest continuation identity')
+    root.mkdir(exist_ok=True)
+    record = {field: value for field, value in record.items()
+              if field in {*_CASE_COUNTS, 'nodeid', 'failures', 'skip_reasons', 'timeouts',
+                           'failures_truncated', 'skip_reasons_truncated', 'timeouts_truncated'} and value}
+    with (root / (key + '.jsonl')).open('a+b') as stream:
+        # Remove only an interrupted final append before adding another row.
+        end = stream.seek(0, os.SEEK_END)
+        if end:
+            stream.seek(end - 1)
+            if stream.read(1) != b'\n':
+                position = end
+                while position:
+                    start = max(0, position - 8192)
+                    stream.seek(start)
+                    block = stream.read(position - start)
+                    newline = block.rfind(b'\n')
+                    if newline >= 0:
+                        stream.truncate(start + newline + 1)
+                        break
+                    position = start
+                else:
+                    stream.truncate(0)
+        # Only a terminal test result is committed. Partial call/teardown
+        # results from other workers killed with the stalled one are retried.
+        stream.write((_json_text(record) + '\n').encode('utf-8'))
+
+
+def _read_cases(root, key):
+    if not re.fullmatch(r'[a-f0-9]{64}', key):
+        raise ValueError('Invalid pytest continuation identity')
+    path = root / (key + '.jsonl')
+    records = {}
+    if path.is_file():
+        with path.open('rb') as stream:
+            for line in stream:
+                # A process-group kill may interrupt its last append. An
+                # incomplete record is not committed and must execute again.
+                if not line.endswith(b'\n'):
+                    break
+                record = json.loads(line)
+                records[record['nodeid']] = record
+    return records
+
+
+def _apply_case_ledger(report, root):
+    key = report.get('resume_key')
+    if not key:
+        return report
+    records = list(_read_cases(root / 'case-results', key).values())
+    result = dict(report)
+    for field in _CASE_COUNTS:
+        result[field] = sum(record.get(field, 0) for record in records)
+    _record_test_outcomes(result, records)
+    result['errors'] += report.get('collection_errors', 0)
+    result['skipped'] += report.get('collection_skipped', 0)
+    for field in ('failures', 'skip_reasons', 'timeouts'):
+        # Collection failures do not have a terminal test record.
+        items = [item for item in report.get(field, []) if item.get('phase') == 'collect']
+        items += [item for record in records for item in record.get(field, [])]
+        result[field] = (_merge_skip_reasons(items) if field == 'skip_reasons' else
+                         _sample_failures(items) if field == 'failures' else items[:100])
+        result[field + '_truncated'] = (field != 'skip_reasons' and len(items) > 100) or any(
+            record.get(field + '_truncated') for record in records)
+    result['per_test_timed_out'] = result['timed_out_tests'] > 0
+    if result['timeouts']:
+        result['timeout_test'] = result['timeouts'][0]['nodeid']
+        result['timeout_context'] = result['timeouts'][0].get('timeout_context', {})
+        result['test_timeout_seconds'] = result['timeouts'][0]['seconds']
+    return json.loads(_serialize_test_report(result))
+
+
+class _CommandOutputCapture:
+    """Spool originals independently of JSON tails, without changing child I/O.
+
+    Anonymous files stay open until this invocation's output is archived.
+    Disk failures remain evidence failures; they must not kill the test or turn
+    a bounded preview into a supposedly complete original.
+    """
+    def __init__(self, root):
+        self.root = root
+        self.streams = {}
+        self.sizes = {'stdout': 0, 'stderr': 0}
+        self.error = None
+
+    def __enter__(self):
+        try:
+            for name in self.sizes:
+                self.streams[name] = tempfile.TemporaryFile(mode='w+b', dir=self.root)
+        except OSError as exc:
+            self.error = type(exc).__name__ + ': ' + str(exc)
+        return self
+
+    def __exit__(self, *args):
+        for stream in self.streams.values():
+            try:
+                stream.close()
+            except OSError as exc:
+                self.error = type(exc).__name__ + ': ' + str(exc)
+
+    def write(self, name, data):
+        self.sizes[name] += len(data)
+        if self.error:
+            return
+        try:
+            if self.streams[name].write(data) != len(data):
+                raise OSError('Incomplete process output write')
+        except OSError as exc:
+            self.error = type(exc).__name__ + ': ' + str(exc)
+
+    def parts(self, name):
+        if self.error:
+            raise ValueError('Original process output unavailable: ' + self.error)
+        stream = self.streams[name]
+        stream.flush()
+        if stream.tell() != self.sizes[name]:
+            raise ValueError('Original process output size mismatch')
+        stream.seek(0)
+        decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+        pending = ''
+        while True:
+            data = stream.read(65536)
+            pending += decoder.decode(data, final=not data)
+            # Preserve CR progress updates, UTF-8, and credentials crossing
+            # reads. Do not redact arbitrary transport chunks independently.
+            boundary = max(pending.rfind('\n'), pending.rfind('\r')) + 1
+            if boundary:
+                yield _http_redact(pending[:boundary])
+                pending = pending[boundary:]
+            if len(pending) > 4_000_000:
+                raise ValueError('Process output line exceeds safe redaction buffer')
+            if not data:
+                yield _http_redact(pending)
+                break
+
+
+def _archive_command_output(result, capture, argv, *, destination, cwd, invocation):
+    """Archive ordinary failures and truncated streams with process ownership.
+
+    A shell child's error is not necessarily an exception owned by a test.
+    Preserve all received bytes without fabricating a test result or exit code.
+    """
+    complete = not (capture.error or result.get('drain_truncated'))
+    def originals():
+        for name in ('stdout', 'stderr'):
+            yield '\n--- Controller process ' + name + ' ---\n'
+            yield from capture.parts(name)
+    identity = _archive_failure('<process-output>', 'process', 'observed', '', [],
+        destination=destination, source_complete=complete, original_parts=originals(),
+        owner={'command': argv, 'cwd': cwd, 'invocation': invocation,
+               'python': None, 'environment': None, 'reporter_python': sys.executable,
+               'error_ownership': 'unverified', 'capture_scope': 'controller_process_output',
+               'returncode': result.get('returncode'), 'timed_out': result.get('timed_out', False)})
+    reference = {'diagnostic_id': identity, 'complete': bool(identity) and complete,
+                 'scope': 'controller_process_output', 'bytes': dict(capture.sizes),
+                 'invocation': invocation}
+    if not reference['complete']:
+        reference['error'] = capture.error or _REPORT.get('diagnostic_archive_error') or 'Process output archive unavailable'
+    return reference
+
+
+def _command_with_test_continuation(argv, *, root, timeout, env, test_deadlines=None, **kwargs):
+    """Kill a stalled group, account for that case, then run remaining pytest items.
+
+    The total command deadline is shared by every restart. No source, test
+    arguments or collection identity are changed. Evidence-backed per-test
+    extensions are bounded by the original command deadline.
+    """
+    started = time.monotonic()
+    env = dict(env)
+    outputs = {'stdout': '', 'stderr': ''}
+    stream_truncated = {'stdout': False, 'stderr': False}
+    cleanup_observations = {}
+    archive_errors = []
+    output_archives = []
+    restarts, invocations, any_truncated = 0, 0, False
+    on_output = kwargs.pop('on_output', None)
+    while True:
+        invocations += 1
+        if test_deadlines:
+            test_deadlines.samples.clear()
+        env['REPO_ENV_CONTINUATION_ATTEMPT'] = str(restarts)
+        with _CommandOutputCapture(root) as capture:
+            def observe_output(name, data):
+                capture.write(name, data)
+                if on_output is not None:
+                    on_output(name, data)
+            result = command(argv, timeout=max(0.001, timeout - (time.monotonic() - started)),
+                             env=env, on_output=observe_output, **kwargs)
+            _reconcile_repository_timeout(result, root)
+            snapshot = _retain_timeout_diagnostics(result, root)
+            failure = None
+            if result.get('per_test_timed_out'):
+                failure = _timeout_failure(result, diagnostic_dir=env.get('REPO_ENV_DIAGNOSTIC_DIR'),
+                                           output_capture=capture)
+                if failure.get('diagnostic_archive_complete') is False:
+                    archive_errors.append(failure['diagnostic_archive_error'])
+                reference = result.get('timeout_context', {}).get('output_archive')
+                if reference:
+                    output_archives.append(dict(reference, invocation=restarts))
+            elif (result.get('returncode') not in (None, 0) or result.get('timed_out')
+                  or result.get('output_truncated') or restarts):
+                destination = env.get('REPO_ENV_DIAGNOSTIC_DIR') or os.environ.get('REPO_ENV_DIAGNOSTIC_DIR')
+                if destination:
+                    reference = _archive_command_output(result, capture, argv, destination=destination,
+                        cwd=kwargs.get('cwd'), invocation=restarts)
+                    output_archives.append(reference)
+                    if not reference['complete']:
+                        archive_errors.append(reference['error'])
+        if env.get('REPO_ENV_NATIVE_REPORTS'):
+            for observation in _restore_tox_native_cleanup(root, env.get('REPO_ENV_SOURCE_ROOT')):
+                cleanup_observations[(observation.get('receipt'), observation.get('source'))] = observation
+        for field in outputs:
+            combined = outputs[field] + result.get(field, '')
+            stream_truncated[field] |= len(combined) > OUTPUT_LIMIT or bool(
+                result.get(field + '_truncated', result.get('output_truncated', False)))
+            any_truncated |= len(combined) > OUTPUT_LIMIT
+            outputs[field] = combined[-OUTPUT_LIMIT:]
+        any_truncated |= bool(result.get('output_truncated'))
+        key = result.get('timeout_session_key')
+        if not result.get('per_test_timed_out') or not key:
+            if result.get('per_test_timed_out') and snapshot is not None:
+                # Runners without pytest's continuation ledger still need a
+                # terminal timeout outcome. Keep the suite incomplete: we
+                # cannot safely restart its remaining items.
+                nodeid, seconds = result['timeout_test'], result['test_timeout_seconds']
+                snapshot['completed'] = snapshot.get('completed', 0) + 1
+                snapshot['timed_out_tests'] = snapshot.get('timed_out_tests', 0) + 1
+                snapshot['report_complete'] = False
+                snapshot.setdefault('failures', []).append(failure)
+                snapshot.setdefault('timeouts', []).append({'nodeid': nodeid, 'seconds': seconds,
+                    'timeout_context': result.get('timeout_context', {})})
+            break
+        nodeid = result['timeout_test']
+        ledger = root / 'case-results'
+        previous = _read_cases(ledger, key).get(nodeid, {})
+        if previous.get('timed_out_tests'):
+            result['continuation_error'] = 'Timed-out test was unexpectedly selected again.'
+            break
+        seconds = result['test_timeout_seconds']
+        context = result.get('timeout_context', {})
+        _append_case(ledger, key, {'nodeid': nodeid, 'completed': 1, 'timed_out_tests': 1,
+                                  'failures': [failure], 'timeouts': [{'nodeid': nodeid, 'seconds': seconds,
+                                                                    'timeout_context': context}]})
+        if any(item.get('status') == 'refused' for item in cleanup_observations.values()):
+            result['continuation_error'] = 'Native source cleanup was refused; remaining tests cannot safely restart.'
+            break
+        restarts += 1
+        progress('run', timeout_test=nodeid, timed_out_tests=restarts,
+                 continuation='restart_remaining_tests')
+        if time.monotonic() - started >= timeout:
+            result['timeout_reason'] = 'total'
+            break
+        # Old worker snapshots must not trip the watchdog of the new process.
+        paths = list(root.glob('worker-*.json')) + list(root.glob('process-*/worker-*.json'))
+        for path in paths:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+        for path in [root / 'report.json', *root.glob('process-*/report.json')]:
+            if path.is_file():
+                saved = _read_test_report(path) or {}
+                saved['active_test'] = None
+                path.write_text(_serialize_test_report(saved), encoding='utf-8')
+    result.update(outputs, duration_seconds=round(time.monotonic() - started, 3),
+                  continuation_restarts=restarts, process_invocations=invocations, output_truncated=any_truncated)
+    result.update({key + '_truncated': value for key, value in stream_truncated.items()})
+    if output_archives:
+        result['process_output_archives'] = output_archives
+    if test_deadlines:
+        result.update(test_deadlines.report())
+    if cleanup_observations:
+        result['native_cleanup'] = list(cleanup_observations.values())
+    if archive_errors:
+        result.update(diagnostic_archive_complete=False,
+                      diagnostic_archive_error='; '.join(dict.fromkeys(archive_errors))[:2000])
+    return result, snapshot
+
+
+def _timeout_failure(result, *, diagnostic_dir=None, output_capture=None):
+    context = result.get('timeout_context', {})
+    stack_source = result.pop('_timeout_stack_source', None)
+    seconds = result['test_timeout_seconds']
+    failure = {'nodeid': result['timeout_test'], 'phase': 'timeout', 'outcome': 'timeout',
+            'python': result.get('timeout_python'), 'environment': result.get('timeout_environment'),
+            'traceback': f'TestTimeout: exceeded {seconds} seconds\n' + context.get('stack', context.get('stack_head', '')),
+            'occurrences': 1, 'http_evidence': copy.deepcopy(context.get('http_evidence', {})),
+            'captured_sections': copy.deepcopy(context.get('captured_sections', [])),
+            'capture_limitations': ['Only process output already received by the controller survives a kill; '
+                                   'pytest buffers and other workers may not be attributable to this item.'],
+            'timeout_context': copy.deepcopy({k: v for k, v in context.items()
+                                             if k not in {'http_evidence', 'captured_sections', 'stack'}})}
+    output_complete = output_capture is not None and output_capture.error is None
+    if output_capture is not None:
+        failure['timeout_context']['process_output_capture'] = {
+            'scope': 'controller_process_output', 'bytes': dict(output_capture.sizes),
+            'complete': output_complete, 'error': output_capture.error}
+        for item in failure['captured_sections']:
+            name = item['name'][len('Controller process '):]
+            if name in output_capture.sizes:
+                item['truncated'] = output_capture.sizes[name] > OUTPUT_LIMIT
+    sections = [(item['name'], item.get('content', '')) for item in failure['captured_sections']]
+    sections.append(('Timeout observation', _json_text({
+        'timeout_context': failure['timeout_context'], 'http_evidence': failure['http_evidence'],
+        'capture_limitations': failure['capture_limitations']})))
+    def originals():
+        if stack_source is not None:
+            yield f'TestTimeout: exceeded {seconds} seconds\n'
+            yield from _timeout_stack_parts(stack_source)
+        else:
+            yield failure['traceback']
+        for name, content in sections:
+            yield '\n\n--- ' + name + ' ---\n'
+            stream = name[len('Controller process '):]
+            if output_complete and name in ('Controller process stdout', 'Controller process stderr'):
+                yield from output_capture.parts(stream)
+            else:
+                yield content
+    complete = not ((result.get('output_truncated') and not output_complete) or result.get('drain_truncated')
+                    or (output_capture is not None and output_capture.error)
+                    or context.get('stack_truncated') or result.get('timeout_diagnostic_error')
+                    or (context.get('stack_preview_truncated') and stack_source is None)
+                    or (not context.get('stack') and context.get('stack_head_truncated'))
+                    or (not output_complete and any(item.get('truncated') for item in failure['captured_sections'])))
+    destination = diagnostic_dir or os.environ.get('REPO_ENV_DIAGNOSTIC_DIR')
+    diagnostic_id = _archive_failure(failure['nodeid'], 'timeout', 'timeout', failure['traceback'], sections,
+        source_complete=complete, destination=destination, original_parts=originals(), owner={
+            'python': failure['python'], 'environment': failure['environment'],
+            'command': None, 'session': result.get('timeout_session'),
+            'resume_key': context.get('owner', {}).get('resume_key'),
+            'reporter_python': sys.executable, 'error_ownership': 'controller_observed_test_timeout',
+            'capture_scope': 'controller_observed_at_deadline'})
+    if diagnostic_id:
+        failure['diagnostic_id'] = diagnostic_id
+        if output_complete:
+            context['output_archive'] = {'diagnostic_id': diagnostic_id, 'complete': True,
+                                        'scope': 'controller_process_output', 'bytes': dict(output_capture.sizes)}
+            failure['timeout_context']['output_archive'] = dict(context['output_archive'])
+        if stack_source is not None:
+            context['stack_archive'] = {'diagnostic_id': diagnostic_id, 'complete': True,
+                                       'bytes': stack_source['size'] - stack_source['offset']}
+            failure['timeout_context']['stack_archive'] = dict(context['stack_archive'])
+            failure['traceback_truncated'] = bool(context.get('stack_preview_truncated'))
+    elif destination:
+        failure.update(diagnostic_archive_complete=False,
+            diagnostic_archive_error=_REPORT.get('diagnostic_archive_error') or
+                                     'Original timeout evidence could not be archived')
+    return failure
+
+
+def _reconcile_repository_timeout(result, root):
+    """Account for a runner-owned hard exit before our longer watchdog fires.
+
+    This adapter requires a recorded live timer, its elapsed deadline, matching
+    item/process/session and pytest-timeout's stack dump. Unknown exits, signals,
+    complete reports and ambiguous worker deaths are never guessed or resumed.
+    """
+    if result.get('per_test_timed_out') or result.get('timed_out') or result.get('returncode') != 1:
+        return
+    output = str(result.get('stdout', '')) + '\n' + str(result.get('stderr', ''))
+    if not re.search(r'(?m)^\+{3,} Timeout \+{3,}\s*$', output) or 'Stack of ' not in output:
+        return
+    candidates = []
+    paths = [root / 'report.json', *islice(root.glob('process-*/report.json'), 256)]
+    for path in paths:
+        saved = _read_test_report(path) or {}
+        if saved.get('report_complete') or saved.get('parallel') or not saved.get('active_test'):
+            continue
+        receipt = saved.get('repository_timeout', {})
+        seconds, started = receipt.get('seconds'), receipt.get('started_at')
+        key = saved.get('resume_key')
+        if (receipt.get('source') != 'pytest-timeout' or receipt.get('method') != 'thread'
+                or receipt.get('nodeid') != saved['active_test']
+                or receipt.get('test_pid') != saved.get('test_pid')
+                or not isinstance(key, str) or not re.fullmatch('[a-f0-9]{64}', key)
+                or receipt.get('session_key') != key
+                or type(seconds) not in (int, float) or not 0 < seconds <= 7200
+                or type(started) not in (int, float) or not 0 <= time.monotonic() - started
+                or time.monotonic() - started + 0.05 < seconds
+                or saved['active_test'] in _read_cases(root / 'case-results', key)):
+            continue
+        candidates.append((saved, receipt))
+    if len(candidates) != 1:
+        if candidates:
+            result['external_timeout_observation'] = {'status': 'ambiguous', 'candidates': len(candidates),
+                'instruction': 'Multiple incomplete sessions match; no timeout identity or continuation inferred.'}
+        return
+    saved, receipt = candidates[0]
+    result.update(per_test_timed_out=True, timeout_reason='repository_test_timeout',
+        timeout_test=saved['active_test'], timeout_session_key=saved['resume_key'],
+        timeout_python=saved.get('python_executable'), timeout_environment=saved.get('python_prefix'),
+        timeout_session=copy.deepcopy(saved.get('native_session')),
+        test_timeout_seconds=receipt['seconds'], timeout_snapshot=saved,
+        timeout_http_path=saved.get('http_snapshot_path'),
+        timeout_owner={key: saved.get(key) for key in (
+            'active_test', 'active_test_started_at', 'test_pid', 'resume_key')},
+        timeout_context={'source': 'pytest-timeout', 'method': 'thread',
+            'policy': receipt, 'stack': _http_redact(output[-OUTPUT_LIMIT:]),
+            'stack_truncated': len(output) > OUTPUT_LIMIT,
+            'runtime_capabilities': saved.get('runtime_capabilities', [])})
+
+
+def _stack_file_identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+@contextmanager
+def _open_timeout_stack(source):
+    path = Path(source['path'])
+    if path.is_symlink() or not _is_relative_to(path.resolve(), Path(source['root']).resolve()):
+        raise ValueError('Timeout stack is outside the controller report directory')
+    descriptor = os.open(str(path), os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
+    with os.fdopen(descriptor, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or _stack_file_identity(info) != source['identity']:
+            raise ValueError('Original timeout stack changed before archival')
+        yield stream
+        if _stack_file_identity(os.fstat(stream.fileno())) != source['identity']:
+            raise ValueError('Original timeout stack changed during archival')
+
+
+def _timeout_stack_parts(source):
+    """Read the entire frozen test range, preserving UTF-8 and redaction boundaries."""
+    with _open_timeout_stack(source) as stream:
+        stream.seek(source['offset'])
+        remaining = source['size'] - source['offset']
+        decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+        pending = ''
+        while remaining:
+            data = stream.read(min(65536, remaining))
+            if not data:
+                raise ValueError('Original timeout stack ended before its recorded size')
+            remaining -= len(data)
+            pending += decoder.decode(data)
+            # Redact whole lines so credentials split across transport reads
+            # are not exposed. Memory is bounded by a chunk plus one line.
+            boundary = pending.rfind('\n') + 1
+            if boundary:
+                yield _http_redact(pending[:boundary])
+                pending = pending[boundary:]
+        yield _http_redact(pending + decoder.decode(b'', final=True))
+
+
+def _retain_timeout_diagnostics(result, root):
+    """Freeze originals before restart; only the report's stack preview is bounded."""
+    snapshot = result.pop('timeout_snapshot', None)
+    trace = result.pop('timeout_stack_path', None)
+    offset = result.pop('timeout_stack_offset', 0)
+    http_path = result.pop('timeout_http_path', None)
+    owner = result.pop('timeout_owner', {})
+    if not result.get('per_test_timed_out'):
+        return snapshot
+    context = result.setdefault('timeout_context', {})
+    context.update(test=result.get('timeout_test'), owner=owner)
+    if result.get('timeout_decision'):
+        context['deadline_decision'] = result['timeout_decision']
+    context['captured_sections'] = [
+        {'name': 'Controller process ' + stream, 'scope': 'process_output_not_item_capture',
+         'content': _http_redact(str(result[stream])[-OUTPUT_LIMIT:])}
+        for stream in ('stdout', 'stderr') if result.get(stream)]
+    evidence = {'scope': 'same_test_process_passive', 'phase': 'timeout',
+                'nodeid': result.get('timeout_test'), 'python': result.get('timeout_python'),
+                'responses': [], 'pending_requests': [], 'truncated': False,
+                'observation_error': 'No matching HTTP snapshot was available at the deadline.'}
+    context['http_evidence'] = evidence
+    if http_path:
+        try:
+            path = Path(http_path)
+            if path.is_symlink() or not _is_relative_to(path.resolve(), root.resolve()):
+                raise ValueError('HTTP snapshot is outside the controller report directory')
+            saved = json.loads(_bounded_text(path, 1024 * 1024))
+            if (not owner or any(owner.get(key) is None for key in (
+                    'active_test', 'active_test_started_at', 'test_pid')) or saved.get('owner') != owner):
+                raise ValueError('HTTP snapshot owner does not match the timed-out test')
+            observed = saved['evidence']
+            if (observed.get('scope') != evidence['scope'] or any(observed.get(key) != evidence[key]
+                    for key in ('nodeid', 'phase', 'python'))):
+                raise ValueError('HTTP evidence owner does not match the timed-out test')
+            context['http_evidence'] = observed
+        except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            evidence['observation_error'] = f'{type(exc).__name__}: {_exception_message(exc)}'[:1000]
+    if trace:
+        try:
+            trace = Path(trace)
+            if trace.is_symlink() or not _is_relative_to(trace.resolve(), root.resolve()):
+                raise ValueError('Timeout stack is outside the controller report directory')
+            info = trace.stat()
+            if type(offset) is not int or not 0 <= offset <= info.st_size:
+                raise ValueError('Invalid original timeout stack offset')
+            source = {'path': str(trace), 'root': str(root), 'offset': offset,
+                      'size': info.st_size, 'identity': _stack_file_identity(info)}
+            with _open_timeout_stack(source) as stream:
+                stream.seek(offset)
+                head = stream.read(2000)
+                stream.seek(max(offset, info.st_size - 16000))
+                raw = stream.read(16000)
+            stack = _http_redact(raw.decode('utf-8', 'replace'))
+            result['_timeout_stack_source'] = source
+            combined = result.get('stderr', '') + '\n' + stack
+            result['stderr'] = combined[-OUTPUT_LIMIT:]
+            result['stderr_preview_truncated'] = len(combined) > OUTPUT_LIMIT
+            context.update(stack=stack, stack_head=_http_redact(head.decode('utf-8', 'replace')),
+                           stack_truncated=False, stack_source_bytes=info.st_size - offset,
+                           stack_source_offset=offset, stack_preview_truncated=info.st_size - offset > 16000,
+                           stack_head_truncated=info.st_size - offset > 2000)
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            result['timeout_diagnostic_error'] = f'{type(exc).__name__}: {_exception_message(exc)}'[:1000]
+    return snapshot
+
+
+def _coverage_postprocessing(argv):
+    """Recognize literal report consumers, never arbitrary shell or test commands."""
+    if not argv:
+        return False
+    argv = list(argv)
+    if argv[0] in {'env', '/usr/bin/env'}:
+        argv.pop(0)
+    while argv and re.fullmatch(r'[A-Za-z_]\w*=.*', argv[0]):
+        argv.pop(0)
+    # Unwrap only recognized manager options, never an arbitrary argument
+    # containing the word coverage. Execution keeps the entire source prefix.
+    for _ in range(8):
+        tail = _manager_run_arguments(argv)
+        if tail is None:
+            break
+        argv = tail
+    if not argv:
+        return False
+    argv = python_module_argv(argv) or argv
+    if not argv:
+        return False
+    executable = Path(argv[0]).name
+    return (executable in {'diff-cover', 'diff_cover.diff_cover_tool'} or
+            executable == 'coverage' and argv[1:2] in
+            (['report'], ['html'], ['xml'], ['json'], ['lcov'], ['annotate'], ['combine']))
+
+
+def _tox_cleanup_path(source_root, cwd, value):
+    """Resolve a literal native command path without traversing links or Git."""
+    if (not isinstance(value, str) or not value or '..' in Path(value).parts
+            or any(char in value for char in '\n\r$`;|&<>')):
+        raise ValueError('Cleanup requires literal paths without traversal')
+    path = Path(os.path.abspath(str(Path(cwd) / value)))
+    relative = path.relative_to(source_root)
+    if not relative.parts or '.git' in relative.parts:
+        raise ValueError('Cleanup cannot target the source root or Git metadata')
+    current = source_root
+    for part in relative.parts:
+        current /= part
+        if current.is_symlink():
+            raise ValueError('Cleanup cannot traverse symlinks')
+    return path, relative.as_posix()
+
+
+def _tox_cleanup_signature(path):
+    metadata = path.lstat()
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        raise ValueError('Cleanup requires a regular file without hard links')
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return {'sha256': digest.hexdigest(), 'mode': metadata.st_mode & 0o7777}
+
+
+def _tox_cleanup_manifest(root, source_root):
+    if source_root is None:
+        raise ValueError('Cleanup source root is not bound')
+    source_root = Path(source_root).resolve()
+    path = root / 'source-manifest.json'
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('Cleanup requires the controller source manifest')
+    manifest = json.loads(path.read_text())
+    if (not isinstance(manifest, dict) or manifest.get('schema_version') != 3
+            or not isinstance(manifest.get('files'), dict)):
+        raise ValueError('Cleanup requires a source manifest with original file modes')
+    return source_root, manifest['files']
+
+
+def _tox_cleanup_receipts(root):
+    for path in sorted(root.glob('tox-cleanup-*.json')):
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
+                continue
+            receipt = json.loads(path.read_text())
+            if (isinstance(receipt, dict) and receipt.get('schema_version') == 1
+                    and receipt.get('status') in {'pending', 'complete'}
+                    and isinstance(receipt.get('pairs'), list) and len(receipt['pairs']) <= 128
+                    and all(isinstance(pair, dict) for pair in receipt['pairs'])
+                    and isinstance(receipt.get('observations', []), list)
+                    and all(isinstance(item, dict) for item in receipt.get('observations', []))):
+                yield path, receipt
+        except (OSError, ValueError, TypeError):
+            continue
+
+
+def _write_tox_cleanup_receipt(root, receipt, destination=None):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', prefix='.tox-cleanup-', suffix='.json',
+                                         dir=str(root), delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(receipt, stream)
+        destination = destination or temporary.with_name(temporary.name[1:])
+        os.replace(str(temporary), str(destination))
+        return destination
+    finally:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
+
+
+def _register_tox_native_cleanup(command_groups, *, cwd, environment, version):
+    """Authorize only native cp A B / mv [-f] B A source restoration pairs.
+
+    This records intent before commands execute, without copying source or
+    broadening the integrity manifest. The repository-created backup must still
+    match that manifest before either the tox hook or parent can restore it.
+    """
+    folder = os.environ.get('REPO_ENV_NATIVE_REPORTS')
+    source = os.environ.get('REPO_ENV_SOURCE_ROOT')
+    if not folder or not source:
+        return None
+    root = Path(folder)
+    try:
+        source_root, files = _tox_cleanup_manifest(root, source)
+        copies, moves = {}, {}
+        for index, entry in enumerate(entry for group in command_groups for entry in group):
+            argv = list(entry.args if version == 4 else entry)
+            if not argv or any(not isinstance(arg, str) for arg in argv):
+                continue
+            executable = argv[0]
+            if executable in {'cp', '/bin/cp', '/usr/bin/cp'} and len(argv) == 3:
+                arguments, target = argv[1:], copies
+            elif executable in {'mv', '/bin/mv', '/usr/bin/mv'}:
+                arguments, target = argv[1:], moves
+                if arguments[:1] == ['-f']:
+                    arguments = arguments[1:]
+                if len(arguments) != 2:
+                    continue
+            else:
+                continue
+            if any(argument.startswith('-') for argument in arguments):
+                continue
+            try:
+                first, _ = _tox_cleanup_path(source_root, cwd, arguments[0])
+                second, _ = _tox_cleanup_path(source_root, cwd, arguments[1])
+            except (OSError, ValueError, RuntimeError):
+                continue
+            target.setdefault((str(first), str(second)), []).append(index)
+        active = {value for _, saved in _tox_cleanup_receipts(root) if saved.get('status') == 'pending'
+                  for pair in saved.get('pairs', []) if isinstance(pair, dict)
+                  for value in (pair.get('source'), pair.get('backup'))}
+        pairs = []
+        for (original, backup), positions in copies.items():
+            restores = moves.get((backup, original), [])
+            if (len(positions) != 1 or len(restores) != 1 or positions[0] >= restores[0]
+                    or original == backup or original in active or backup in active
+                    or sum(first == original for first, _ in copies) != 1
+                    or sum(second == backup for _, second in copies) != 1):
+                continue
+            path, temporary = Path(original), Path(backup)
+            relative = path.relative_to(source_root).as_posix()
+            backup_relative = temporary.relative_to(source_root).as_posix()
+            expected = files.get(relative)
+            if (not isinstance(expected, dict) or set(expected) != {'sha256', 'mode'}
+                    or not isinstance(expected['mode'], int) or not 0 <= expected['mode'] <= 0o7777
+                    or not isinstance(expected['sha256'], str)
+                    or not re.fullmatch(r'[a-f0-9]{64}', expected['sha256'])
+                    or backup_relative in files or os.path.lexists(temporary)):
+                continue
+            if _tox_cleanup_signature(path) != expected:
+                continue
+            pairs.append({'source': original, 'backup': backup, 'expected': expected})
+        if not pairs:
+            return None
+        # Keep completed receipts for parent-side observations; they never
+        # reserve paths or authorize another restoration after completion.
+        receipt = {'schema_version': 1, 'status': 'pending', 'source_root': str(source_root),
+                   'environment': str(environment), 'owner_pid': os.getpid(), 'pairs': pairs}
+        return _write_tox_cleanup_receipt(root, receipt)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        return None
+
+
+def _restore_tox_native_cleanup(root, source_root, *, environment=None, owner_pid=None):
+    """Complete only declared, hash-verified restore operations; never a snapshot."""
+    root = Path(root)
+    observations = []
+    for receipt_path, receipt in _tox_cleanup_receipts(root):
+        if (environment is not None and receipt.get('environment') != str(environment)
+                or owner_pid is not None and receipt.get('owner_pid') != owner_pid):
+            continue
+        if receipt.get('status') == 'pending':
+            records = []
+            try:
+                bound_root, files = _tox_cleanup_manifest(root, source_root)
+                if str(bound_root) != receipt.get('source_root'):
+                    raise ValueError('Cleanup receipt belongs to a different source root')
+                pairs = receipt.get('pairs')
+                if (not isinstance(pairs, list) or not pairs or len(pairs) > 128
+                        or any(not isinstance(pair, dict) for pair in pairs)):
+                    raise ValueError('Invalid cleanup pairs')
+                for pair in pairs:
+                    item = {'source': pair.get('source'), 'backup': pair.get('backup')}
+                    try:
+                        original, relative = _tox_cleanup_path(bound_root, bound_root, pair['source'])
+                        backup, backup_relative = _tox_cleanup_path(bound_root, bound_root, pair['backup'])
+                        expected = files.get(relative)
+                        if (expected != pair.get('expected') or not isinstance(expected, dict)
+                                or set(expected) != {'sha256', 'mode'} or backup_relative in files
+                                or original == backup):
+                            raise ValueError('Cleanup receipt is not authorized by the source manifest')
+                        # Native mv has already completed, or cp never started.
+                        # Missing backup never authorizes rewriting the source.
+                        if not os.path.lexists(backup):
+                            item['status'] = ('already_original' if _tox_cleanup_signature(original) == expected
+                                              else 'refused')
+                            if item['status'] == 'refused':
+                                item['reason'] = 'Original changed without a verified backup'
+                        elif _tox_cleanup_signature(backup) != expected:
+                            raise ValueError('Backup hash or mode differs from original source')
+                        else:
+                            before = _tox_cleanup_signature(original)
+                            os.replace(str(backup), str(original))
+                            if _tox_cleanup_signature(original) != expected:
+                                raise ValueError('Restored source failed hash or mode verification')
+                            item.update(status='restored', before_sha256=before['sha256'],
+                                        restored_sha256=expected['sha256'])
+                    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+                        item.update(status='refused', reason=str(exc)[:1000])
+                    records.append(item)
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+                records.append({'status': 'refused', 'reason': str(exc)[:1000]})
+            receipt.update(status='complete', observations=records)
+            _write_tox_cleanup_receipt(root, receipt, receipt_path)
+        observations.extend({'receipt': receipt_path.name, 'environment': receipt.get('environment'), **item}
+                            for item in receipt.get('observations', []))
+    return observations
+
+
+def _defer_tox_coverage(command_groups, *, version):
+    if not _collecting_tests():
+        return
+    deferred = []
+    for commands in command_groups:
+        kept = []
+        for entry in commands:
+            argv = entry.args if version == 4 else entry
+            # Reporting may live in a separate selected tox environment, or
+            # commands_pre. It consumes execution data regardless of where a
+            # test command occurs. Unknown commands and coverage run stay intact.
+            # The aggregate still requires a nonempty observable test suite.
+            if _coverage_postprocessing(argv):
+                deferred.append({'kind': 'deferred_coverage_postprocessing', 'tool': 'tox',
+                                 'command': _shell_join(argv)[:4000],
+                                 'reason': 'Report requires executed tests; retained unchanged in L3.'})
+            else:
+                kept.append(entry)
+        commands[:] = kept
+    root = os.environ.get('REPO_ENV_NATIVE_REPORTS')
+    if root and deferred:
+        # Orchestrator metadata is separate from test session reports.
+        with (Path(root) / f'collection-adjustments-{os.getpid()}.jsonl').open('a') as stream:
+            for item in deferred:
+                stream.write(json.dumps(item) + '\n')
+
+
+def _record_native_coverage_deferral(root, command):
+    with (Path(root) / f'collection-adjustments-{os.getpid()}.jsonl').open('a') as stream:
+        stream.write(json.dumps({'kind': 'deferred_coverage_postprocessing',
+            'tool': command[0], 'command': _shell_join(command)[:4000],
+            'reason': 'Report requires executed tests; retained unchanged in L3.'}) + '\n')
+
+
+def _install_coverage_collection_adapter(root):
+    """Defer literal report consumers in Python entry scripts and ``-m``.
+
+    runpy executes a module in a new __main__ namespace, so replacing an imported
+    module's main() does not affect ``python -m diff_cover.diff_cover_tool``.
+    Intercept only known reporting modules; test commands still execute normally.
+    This also works before Python 3.10, where sys.orig_argv is unavailable.
+    """
+    import runpy
+    run_module = runpy._run_module_as_main
+
+    def collecting_module(name, *args, **kwargs):
+        command = [name, *sys.argv[1:]]
+        if name in {'coverage', 'diff_cover.diff_cover_tool'} and _coverage_postprocessing(command):
+            _record_native_coverage_deferral(root, command)
+            return None
+        return run_module(name, *args, **kwargs)
+
+    runpy._run_module_as_main = collecting_module
+    executable = Path(sys.argv[0]).name
+    command = [executable, *sys.argv[1:]]
+    if executable not in {'coverage', 'diff-cover'} or not _coverage_postprocessing(command):
+        return False
+    if executable == 'coverage':
+        import coverage.cmdline
+        coverage.cmdline.main = lambda *a, **k: 0
+    else:
+        import diff_cover.diff_cover_tool
+        diff_cover.diff_cover_tool.main = lambda *a, **k: 0
+    _record_native_coverage_deferral(root, command)
+    return True
+
+
+def _tox_probe_environment(set_env):
+    """Keep instrumentation importable after tox applies repository setenv."""
+    root = os.environ.get('REPO_ENV_NATIVE_REPORTS')
+    if not root:
+        return
+
+    def effective(name):
+        fallback = os.environ.get(name, '')
+        # tox 4 lazily resolves SetEnv values; tox 3 exposes get/setitem,
+        # but is not a dict and has no update method.
+        load = getattr(set_env, 'load', None)
+        if load is None:
+            return set_env.get(name, fallback)
+        return load(name) if name in set_env else fallback
+
+    pythonpath = effective('PYTHONPATH')
+    paths = pythonpath.split(os.pathsep) if pythonpath else []
+    # Preserve repository entries, including their order and empty components.
+    # Only the controller-owned directory is normalized on repeated hooks.
+    paths = [root, *[path for path in paths if path != root]]
+    plugins = effective('PYTEST_PLUGINS')
+    names = plugins.split(',') if plugins else []
+    plugin = '_repo_env_probe_plugin'
+    names = [name for name in names if name != plugin] + [plugin]
+    values = {'PYTHONPATH': os.pathsep.join(paths), 'PYTEST_PLUGINS': ','.join(names)}
+    github_netrc = os.environ.get('REPO_ENV_GITHUB_NETRC')
+    if github_netrc:
+        if effective('NETRC') not in ('', github_netrc):
+            raise ValueError('tox NETRC conflicts with configured GitHub authentication; use --no-github-auth')
+        values['NETRC'] = github_netrc
+    if 'REPO_ENV_REPAIR_PACKAGES' in os.environ:
+        values['REPO_ENV_REPAIR_PACKAGES'] = os.environ['REPO_ENV_REPAIR_PACKAGES']
+    update = getattr(set_env, 'update', None)
+    if update is not None:
+        # SetEnv.update also invalidates tox 4's cached execution environment.
+        update(values)
+    else:
+        for name, value in values.items():
+            set_env[name] = value
+
+
+def tox_before_run_commands(tox_env):
+    """Add probe variables after tox has resolved aliases and inheritance."""
+    values = tox_env.conf['pass_env']
+    for name in ('PYTHONPATH', 'PYTEST_PLUGINS', 'REPO_ENV_*'):
+        if name not in values:
+            values.append(name)
+    _tox_probe_environment(tox_env.conf['set_env'])
+    groups = [tox_env.conf[key] for key in ('commands_pre', 'commands', 'commands_post')]
+    _defer_tox_coverage(groups, version=4)
+    if os.environ.get('REPO_ENV_SOURCE_ROOT'):
+        _register_tox_native_cleanup(groups, cwd=tox_env.conf['change_dir'],
+                                     environment=tox_env.conf.name, version=4)
+
+
+def tox_runtest_pre(venv):
+    venv.envconfig.passenv.update({'PYTHONPATH', 'PYTEST_PLUGINS', *[k for k in os.environ if k.startswith('REPO_ENV_')]})
+    _tox_probe_environment(venv.envconfig.setenv)
+    groups = [getattr(venv.envconfig, key, []) for key in ('commands_pre', 'commands', 'commands_post')]
+    _defer_tox_coverage(groups, version=3)
+    _register_tox_native_cleanup(groups, cwd=getattr(venv.envconfig, 'changedir', None),
+                                 environment=getattr(venv.envconfig, 'envname', ''), version=3)
+
+
+# Pluggy markers without a controller dependency on tox/pluggy. Each hook is
+# optional so this temporary distribution supports both tox 3 and tox 4.
+tox_before_run_commands.tox_impl = {'optionalhook': True}
+tox_runtest_pre.tox_impl = {'optionalhook': True}
+
+
+def tox_after_run_commands(tox_env, exit_code, outcomes):
+    folder = os.environ.get('REPO_ENV_NATIVE_REPORTS')
+    if folder:
+        _restore_tox_native_cleanup(folder, os.environ.get('REPO_ENV_SOURCE_ROOT'),
+                                    environment=getattr(tox_env.conf, 'name', ''), owner_pid=os.getpid())
+    root = os.environ.get('REPO_ENV_STARTUP_REPORTS')
+    if root and type(exit_code) is int and exit_code > 0:
+        try:
+            # Retried, ignored and inverted exits are not failed gate commands.
+            latest = {item.request.run_id: item for item in outcomes}
+            for run_id, outcome in latest.items():
+                match = re.fullmatch(r'(commands(?:_pre|_post)?)\[(\d+)\]', run_id)
+                if not match or type(outcome.exit_code) is not int or outcome.exit_code <= 0:
+                    continue
+                configured = tox_env.conf[match[1]][int(match[2])]
+                if (configured.ignore_exit_code or getattr(configured, 'invert_exit_code', False)
+                        or list(configured.args) != list(outcome.request.cmd)):
+                    continue
+                _record_process_exit(Path(root), outcome.metadata.get('pid'), os.getpid(), outcome.exit_code,
+                    scope='manager_command', diagnostic=outcome.out + '\n' + outcome.err)
+        except Exception:
+            pass  # Unsupported manager APIs leave ownership unverified.
+
+
+def tox_runtest_post(venv):
+    folder = os.environ.get('REPO_ENV_NATIVE_REPORTS')
+    if folder:
+        _restore_tox_native_cleanup(folder, os.environ.get('REPO_ENV_SOURCE_ROOT'),
+                                    environment=getattr(venv.envconfig, 'envname', ''), owner_pid=os.getpid())
+
+
+tox_after_run_commands.tox_impl = {'optionalhook': True}
+tox_runtest_post.tox_impl = {'optionalhook': True}
+
+
+def _install_tox_setup_adapter(*, preparing=False):
+    """Reuse only a successful, unchanged tox-pdm dependency installation.
+
+    Embedded in preparation and loaded by the validation sitecustomize. Test
+    commands and tox environment/package setup retain their native behavior.
+    """
+    import hashlib
+    try:
+        from importlib import metadata as _metadata
+    except ImportError:
+        try:
+            import importlib_metadata as _metadata
+        except ImportError:
+            return  # Optional tox-pdm cache; native setup still runs normally.
+    import json
+    import os
+    from pathlib import Path
+    import sys
+    import time
+
+    argv = getattr(sys, 'orig_argv', [])
+    if not (Path(sys.argv[0]).name in {'tox', 'tox.exe'} or
+            any(argv[i:i + 2] == ['-m', 'tox'] for i in range(len(argv) - 1))):
+        return
+    try:
+        from tox_pdm.plugin import PdmRunner
+        from tox.execute.api import Outcome
+        from tox.execute.request import ExecuteRequest
+    except ImportError:
+        return
+    if getattr(PdmRunner.execute, '_repo_env_setup_adapter', False):
+        return
+    original = PdmRunner.execute
+
+    def execute(self, cmd, stdin, show=None, cwd=None, run_id='', executor=None):
+        def native():
+            return original(self, cmd, stdin, show, cwd, run_id, executor)
+        # Only tox-pdm's own dependency phase qualifies. Commands, commands_pre
+        # and custom executors must always execute, even if they invoke PDM.
+        if (run_id != 'install_deps' or executor is not None or len(cmd) < 3
+                or str(cmd[0]) != self.options.pdm or list(cmd[1:3]) != ['sync', '--no-self']):
+            return native()
+        receipt = Path(self.env_dir) / '.repo-env-pdm-setup.json'
+        try:
+            root = Path(self.core['tox_root'])
+            inputs = {}
+            for name in ('pyproject.toml', 'pdm.lock', 'pdm.toml', '.pdm.toml', 'tox.ini', 'setup.cfg', '.pdm-python'):
+                path = root / name
+                if path.exists():
+                    if path.stat().st_size > 8_000_000:
+                        return native()
+                    inputs[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            if 'pdm.lock' not in inputs:
+                return native()
+            environment = self.environment_variables
+            policy = {k: v for k, v in environment.items()
+                      if k.startswith(('PDM_', 'PIP_', 'UV_')) or k == 'VIRTUAL_ENV'}
+            for key in ('PIP_CONSTRAINT', 'PIP_BUILD_CONSTRAINT', 'PIP_REQUIREMENT',
+                        'UV_CONSTRAINT', 'UV_BUILD_CONSTRAINT'):
+                for name in policy.get(key, '').split():
+                    path = Path(cwd or root) / name
+                    if not path.is_file() or path.stat().st_size > 8_000_000:
+                        return native()
+                    inputs[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+            identity = {'command': [str(arg) for arg in cmd], 'cwd': str(cwd or root),
+                'environment': str(self.env_dir), 'policy': policy, 'inputs': inputs,
+                'venv': (Path(self.env_dir) / 'pyvenv.cfg').read_text(),
+                'tools': {name: _metadata.version(name) for name in ('tox', 'tox-pdm')}}
+            key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+            saved = json.loads(receipt.read_text()) if receipt.is_file() and receipt.stat().st_size < 4096 else {}
+        except (OSError, ValueError, KeyError, AttributeError, _metadata.PackageNotFoundError):
+            return native()
+        if not preparing and saved == {'schema_version': 1, 'key': key, 'exit_code': 0}:
+            notice = '[repo-env-setup] Reusing prepared PDM dependencies in ' + str(self.env_dir)
+            print(notice, file=sys.stderr, flush=True)
+            now = time.monotonic()
+            return Outcome(ExecuteRequest(cmd, Path(cwd or root), environment, stdin, run_id),
+                False, 0, '', notice + '\n', now, now, [str(arg) for arg in cmd],
+                {'repo_env_setup': 'reused_preparation', 'receipt_sha256': key})
+        # Never retain an earlier success if a new preparation fails.
+        try:
+            receipt.unlink()
+        except FileNotFoundError:
+            pass
+        outcome = native()
+        if preparing and outcome.exit_code == 0:
+            receipt.write_text(json.dumps({'schema_version': 1, 'key': key, 'exit_code': 0}))
+        return outcome
+
+    execute._repo_env_setup_adapter = True
+    PdmRunner.execute = execute
+
+
+def _run_checked_nox_preparation(command):
+    """Observe native/flagged Nox launches without changing their interpreter.
+
+    Used when in-process instrumentation would alter Python startup options.
+    The fresh report is a preparation observation, never a test result.
+    """
+    import json
+    from pathlib import Path
+    import subprocess
+    import sys
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='rea-nox-prepare-') as directory:
+        report = Path(directory) / 'report.json'
+        result = subprocess.run([*command, '--report', str(report)])
+        if result.returncode:
+            raise SystemExit(result.returncode if result.returncode > 0 else 128 - result.returncode)
+        try:
+            data = json.loads(report.read_text())
+            sessions = data.get('sessions') if isinstance(data, dict) else None
+            complete = (isinstance(sessions, list) and bool(sessions)
+                        and all(isinstance(item, dict) and item.get('result') == 'success' for item in sessions))
+        except (OSError, ValueError):
+            complete, sessions = False, None
+        if not complete:
+            raise RuntimeError('[repo-env-setup] Nox preparation incomplete: no complete nonempty successful '
+                               'session report. Inspect the original output, entry guards and runtime prerequisites.')
+        summary = [{'name': item.get('session', item.get('name', '?')), 'status': item['result']}
+                   for item in sessions]
+        print('[repo-env-setup] Nox preparation verified: ' + json.dumps(summary, sort_keys=True),
+              file=sys.stderr, flush=True)
+
+
+def _install_nox_setup_adapter(*, preparing=False):
+    """Prepare literal installer runs in their Nox venv; reuse only recorded runs.
+
+    This self-contained function is also embedded in the online preparation
+    command. Repository files and test commands are never rewritten.
+    """
+    import hashlib
+    import json
+    import os
+    from pathlib import Path
+    import re
+    import sys
+    from nox.sessions import Session
+
+    if getattr(Session.run, '_repo_env_setup_adapter', False):
+        return getattr(Session.run, '_repo_env_verify_preparation', None)
+    original = Session.run
+    reset = set()
+
+    verify_preparation = None
+    if preparing:
+        from nox import tasks
+        original_manifest = tasks.run_manifest
+        observed = {'complete': False, 'sessions': [], 'problem': 'No Nox session manifest was executed.'}
+
+        def run_manifest(manifest, global_config):
+            # Snapshot the selected sessions before Nox consumes its iterator.
+            # Notifications/dependencies may add more, but cannot replace any
+            # originally selected session. Skips are not completed preparation.
+            selected = {id(session) for session, enabled in manifest.list_all_sessions() if enabled}
+            observed['problem'] = 'Nox stopped before the selected session preparation completed.'
+            results = original_manifest(manifest, global_config)
+            finished = set()
+            for result in results:
+                status = getattr(getattr(result, 'status', None), 'name', '')
+                session = getattr(result, 'session', None)
+                observed['sessions'].append({'name': str(getattr(session, 'name', '?')), 'status': status})
+                if status == 'SUCCESS':
+                    finished.add(id(session))
+            observed['complete'] = (bool(selected) and selected <= finished and bool(results)
+                                    and all(item['status'] == 'SUCCESS' for item in observed['sessions']))
+            observed['problem'] = 'One or more selected Nox sessions were absent, skipped or unsuccessful.'
+            return results
+
+        def verify_preparation():
+            if not observed['complete']:
+                raise RuntimeError('[repo-env-setup] Nox preparation incomplete: ' + observed['problem']
+                                   + ' Sessions: ' + json.dumps(observed['sessions'], sort_keys=True)
+                                   + ' Inspect the original output, entry guards and runtime prerequisites.')
+            print('[repo-env-setup] Nox preparation verified: ' + json.dumps(observed['sessions'], sort_keys=True),
+                  file=sys.stderr, flush=True)
+
+        tasks.run_manifest = run_manifest
+
+    def installer(args):
+        if not args or not all(isinstance(arg, (str, os.PathLike)) for arg in args):
+            return False
+        argv = [os.fspath(arg) for arg in args]
+        parsed = python_invocation(argv)
+        if parsed:
+            if parsed['kind'] != 'module':
+                return False
+            argv = [parsed['target'], *parsed['args']]
+        if not argv:
+            return False
+        tool, tail = Path(argv[0]).name, argv[1:]
+        return (tool in {'poetry', 'pdm'} and tail[:1] in (['install'], ['sync']) or
+                tool in {'pip', 'pip3'} and tail[:1] == ['install'] or
+                tool == 'uv' and (tail[:1] == ['sync'] or tail[:2] == ['pip', 'install']))
+
+    def version_query(args):
+        # A literal version query is setup input even when its output is used
+        # by Python control flow. Never infer this from silent=True: tests and
+        # arbitrary scripts may also capture output. Module/-c/script operands
+        # must not be mistaken for interpreter options.
+        if not args or not all(isinstance(arg, (str, os.PathLike)) for arg in args):
+            return False
+        argv = [os.fspath(arg) for arg in args]
+        parsed = python_invocation(argv)
+        if parsed:
+            return ((parsed['kind'] == 'inspect' and parsed['target'] in {'--version', '-V'}
+                     and not parsed['args']) or
+                    (parsed['kind'] == 'module' and parsed['args'] == ['--version']))
+        return len(argv) == 2 and argv[1] == '--version'
+
+    def run(session, *args, **kwargs):
+        if preparing and version_query(args):
+            # Use Nox's native execution and error handling, without caching
+            # query results or temporarily mutating its global install mode.
+            return session.run_install(*args, **kwargs)
+        if not installer(args) or not getattr(session.virtualenv, 'is_sandboxed', False):
+            return original(session, *args, **kwargs)
+        location = getattr(session.virtualenv, 'location', None)
+        if not location:
+            return original(session, *args, **kwargs)
+        receipt = Path(location) / '.repo-env-setup.json'
+        try:
+            # Streams/callables cannot be replayed. Keep their native behavior.
+            call = json.dumps([session.name, str(Path.cwd()), [os.fspath(a) for a in args], kwargs],
+                              sort_keys=True)
+        except (TypeError, ValueError):
+            return original(session, *args, **kwargs)
+        key = hashlib.sha256(call.encode()).hexdigest()
+        if preparing and receipt not in reset:
+            try:
+                receipt.unlink()
+            except FileNotFoundError:
+                pass
+            reset.add(receipt)
+        try:
+            saved = json.loads(receipt.read_text())
+            records = saved['calls'] if saved.get('schema_version') == 1 else {}
+            if not isinstance(records, dict):
+                records = {}
+        except (OSError, ValueError, KeyError, AttributeError):
+            records = {}
+        if preparing:
+            # run_install honors all native run arguments, but is deliberately
+            # executed during --install-only, unlike Session.run.
+            if session._runner.global_config.no_install and session.virtualenv._reused:
+                raise RuntimeError('Cannot prepare Nox installer with --no-install: ' + str(location))
+            value = session.run_install(*args, **kwargs)
+            if value is None or isinstance(value, (str, bool)):
+                records[key] = {'call': call, 'result': value}
+                receipt.write_text(json.dumps({'schema_version': 1, 'calls': records}))
+            return value
+        record = records.get(key)
+        if (session._runner.global_config.no_install and session.virtualenv._reused
+                and isinstance(record, dict) and record.get('call') == call):
+            print('[repo-env-setup] Reusing prepared installer in ' + str(location) + ': ' + str(args[0]),
+                  file=sys.stderr, flush=True)
+            return record.get('result')
+        # Old images, changed commands and missing receipts must still expose
+        # their real setup failures, never manufacture a successful install.
+        return original(session, *args, **kwargs)
+
+    run._repo_env_setup_adapter = True
+    run._repo_env_verify_preparation = verify_preparation
+    Session.run = run
+    return verify_preparation
+
+
+def _reuse_staged_nox_environment(argv):
+    """Reuse online-prepared Nox environments inside a staged shell recipe."""
+    if not os.environ.get('REPO_ENV_CI_STAGE'):
+        return
+    boundary = argv.index('--') if '--' in argv else len(argv)
+    args = argv[1:boundary]
+    if runner_mode(['nox', *args]) != 'test':
+        return
+    # An alternate Noxfile can change cwd before resolving envdir; leave these
+    # less direct launches to Nox rather than borrowing an unrelated .nox tree.
+    if any(arg == '--noxfile' or arg.startswith(('-f', '--noxfile=')) for arg in args):
+        return
+    directory = '.nox'
+    reuse = False
+    for index, arg in enumerate(args):
+        if arg == '--envdir':
+            if index + 1 >= len(args) or args[index + 1].startswith('-'):
+                return
+            directory = args[index + 1]
+        elif arg.startswith('--envdir='):
+            directory = arg.partition('=')[2]
+        elif arg in {'-N', '--no-reuse-existing-virtualenvs'}:
+            return
+        elif arg in {'-r', '-R', '--reuse-existing-virtualenvs'}:
+            reuse = True
+        elif arg == '--reuse-venv' or arg.startswith('--reuse-venv='):
+            value = (args[index + 1] if index + 1 < len(args) else '') if arg == '--reuse-venv' else arg.partition('=')[2]
+            if value not in {'yes', 'always'}:
+                return
+            reuse = True
+    if not directory or not Path(directory).is_dir():
+        return
+    options = [] if reuse else ['--reuse-existing-virtualenvs']
+    if '--no-install' not in args and '-R' not in args:
+        options.append('--no-install')
+    argv[boundary:boundary] = options
+
+
+def _install_nose2_hooks(native):
+    """Observe nose2's final plugin events and its native selected suite.
+
+    nose2 does not subclass TextTestRunner/TestResult. Observe its own event
+    dispatch after plugins have mapped outcomes, including multiprocessing's
+    parent-side replay. Collection replaces only the final executor, like
+    nose2's collect plugin; L3 keeps the authored executor and configuration.
+    """
+    from nose2 import events, loader, util
+    if getattr(native.PluggableTestRunner.run, '_repo_env_observed', False):
+        return
+    mode = os.environ['REPO_ENV_NATIVE_MODE']
+    active = {}
+    selected = []
+
+    def cases(suite):
+        if isinstance(suite, unittest.BaseTestSuite):
+            for item in suite:
+                yield from cases(item)
+        else:
+            yield suite
+
+    failed_load = loader.PluggableTestLoader._makeFailedTest
+    def observed_failed_load(instance, classname, name, exception):
+        suite = failed_load(instance, classname, name, exception)
+        info = exception if isinstance(exception, tuple) else (
+            type(exception), exception, exception.__traceback__)
+        for case in cases(suite):
+            case._repo_env_load_error = info
+        return suite
+    loader.PluggableTestLoader._makeFailedTest = observed_failed_load
+
+    def collect(suite, result):
+        # Only native discovery-error placeholders are reported as errors.
+        # No fixtures, test methods or user-defined TestCase.run are invoked.
+        for test in cases(suite):
+            result.startTest(test)
+            error = getattr(test, '_repo_env_load_error', None)
+            if error:
+                if error[2] is None:
+                    # nose2 formats a missing traceback as serialized worker
+                    # data. Supply a traceback for its saved discovery error,
+                    # without executing the synthetic test or user fixtures.
+                    try:
+                        raise error[1]
+                    except BaseException:
+                        error = sys.exc_info()
+                result.addError(test, error)
+            else:
+                result.addSuccess(test)
+            result.stopTest(test)
+
+    dispatch = events.Hook.__call__
+    def observed_event(hook, event):
+        value = dispatch(hook, event)
+        if not active or os.getpid() != active['pid']:
+            return value  # Parent replay is the sole source of outcome counts.
+        if hook.method == 'startTestRun' and getattr(event, 'runner', None) is active['runner']:
+            active['result'] = event.result
+            selected.extend(test.id() for test in cases(event.suite))
+            _UNITTEST_SELECTION[:] = selected
+            _REPORT.update(collected=len(selected), report_complete=False)
+            _selection(selected)
+            if event.handled:
+                _observation_error(_REPORT, 'A nose2 plugin handled execution before suite observation.')
+            elif mode == 'collect':
+                event.executeTests = collect
+                _REPORT['execution_adjustments'] = [{'kind': 'deferred_test_execution', 'tool': 'nose2',
+                    'reason': 'L2 enumerates the native plugin-selected suite without running fixtures or tests.'}]
+            elif getattr(event.executeTests, '__module__', '') == 'nose2.plugins.collect':
+                active['collect_only'] = True
+                _observation_error(_REPORT, 'nose2 collection-only configuration cannot supply L3 test outcomes.')
+            _flush_report(force=True)
+            return value
+        if getattr(event, 'result', None) is not active.get('result') or active.get('result') is None:
+            return value  # Nested runners are part of the outer test, not extra suites.
+        if hook.method == 'testOutcome' and mode == 'collect':
+            if event.outcome in {'error', 'failed'}:
+                _REPORT['errors'] += 1
+                _REPORT['collection_errors'] += 1
+                _record_failure(event.test.id(), 'collect', 'failed', util.exc_info_to_string(event.exc_info, event.test))
+            return value
+        if mode != 'run' or active.get('collect_only'):
+            return value
+        if hook.method == 'startTest':
+            _unittest_start(event.result, event.test)
+        elif hook.method == 'stopTest':
+            _unittest_stop(event.result, event.test)
+        elif hook.method == 'testOutcome':
+            test, kind = event.test, event.outcome
+            if kind == 'subtest':
+                if event.exc_info is None:
+                    return value
+                parent = getattr(test, 'test_case', test)
+                kind = 'failed' if issubclass(event.exc_info[0], parent.failureException) else 'error'
+            outcome = {'passed': 'passed' if event.expected else 'xpassed',
+                       'failed': 'xfailed' if event.expected else 'failed',
+                       'error': 'errors', 'skipped': 'skipped'}.get(kind)
+            if outcome is None:
+                _observation_error(_REPORT, 'Unrecognized nose2 outcome: ' + str(kind))
+                return value
+            # Some Python versions emit a skipped selected item without
+            # startTest/stopTest. Fixture errors/skips keep their own identity.
+            unstarted_skip = (outcome == 'skipped' and test.id() in selected
+                              and test.id() not in _unittest_cases(event.result))
+            if unstarted_skip:
+                _unittest_start(event.result, test)
+            _unittest_outcome(event.result, test, outcome)
+            detail = (util.exc_info_to_string(event.exc_info, test) if event.exc_info
+                      else str(event.reason or kind))
+            if outcome in {'failed', 'errors', 'xpassed'}:
+                _record_failure(test.id(), 'call' if outcome != 'errors' else 'setup', 'failed', detail)
+            elif outcome in {'skipped', 'xfailed'}:
+                _record_skip(test.id(), 'call', detail, outcome=outcome)
+            if unstarted_skip:
+                _unittest_stop(event.result, test)
+        _flush_report()
+        return value
+    events.Hook.__call__ = observed_event
+
+    run = native.PluggableTestRunner.run
+    def observed_run(runner, suite):
+        global _NOSE2_RUNNING
+        if _PYTEST_CONFIG is not None or _NOSE2_RUNNING or _SPHINX_RUNNING:
+            return run(runner, suite)
+        _NOSE2_RUNNING = True
+        previous_owner = os.environ.get('REPO_ENV_NOSE2_OWNER')
+        os.environ['REPO_ENV_NOSE2_OWNER'] = str(os.getpid())
+        active.update(runner=runner, pid=os.getpid(), result=None, collect_only=False)
+        _REPORT.update(adapter='nose2', mode=mode, python_executable=sys.executable,
+                       python_prefix=sys.prefix, report_complete=False)
+        try:
+            result = run(runner, suite)
+            failed = any(_REPORT.get(k) for k in ('failed', 'errors', 'xpassed'))
+            _REPORT['report_complete'] = (bool(active.get('result'))
+                and not _REPORT.get('infrastructure_error')
+                and (mode == 'collect' or _REPORT['completed'] == _REPORT['collected'] or failed))
+            return result
+        finally:
+            active.clear()
+            _NOSE2_RUNNING = False
+            if previous_owner is None:
+                os.environ.pop('REPO_ENV_NOSE2_OWNER', None)
+            else:
+                os.environ['REPO_ENV_NOSE2_OWNER'] = previous_owner
+            _REPORT['active_test'] = None
+            _flush_report(force=True)
+    observed_run._repo_env_observed = True
+    native.PluggableTestRunner.run = _observe_test_imports(observed_run)
+
+
+def _install_sphinx_doctest_hooks(native):
+    """Observe native Sphinx blocks, including fixtures, without converting tests.
+
+    Sphinx has no collect-only builder. Its own test_group constructs DocTests;
+    defer only runner.run during discovery, then call the unchanged group once
+    for execution. Native skipif selection and comparison flags remain intact.
+    A block is one observed item, not one item per interactive prompt.
+    """
+    builder = native.DocTestBuilder
+    if getattr(builder.test_group, '_repo_env_observed', False):
+        return
+    mode = os.environ['REPO_ENV_NATIVE_MODE']
+    group_method, runner_method = builder.test_group, native.SphinxDocTestRunner.run
+    doc_method, finish_method = builder.test_doc, builder.finish
+    active, ids, outcomes, sources = {}, [], [], set()
+    unresolved = [0]
+    root = Path(os.environ.get('REPO_ENV_SOURCE_ROOT') or Path.cwd()).absolute()
+
+    def nested():
+        return (_PYTEST_CONFIG is not None or _NOSE2_RUNNING or _SPHINX_RUNNING or
+                bool(os.environ.get('REPO_ENV_UNITTEST_OWNER')))
+
+    def source_file(value):
+        try:
+            path = Path(value).absolute()
+            relative = path.relative_to(root)
+            if ('..' in relative.parts or not path.is_file() or
+                    any((root / Path(*relative.parts[:i])).is_symlink() for i in range(len(relative.parts) + 1))):
+                raise ValueError('Unverified Sphinx source')
+            sources.add(relative.as_posix())
+            return relative.as_posix()
+        except (ValueError, OSError):
+            unresolved[0] += 1
+            return '<unresolved-document>'
+
+    def selected():
+        _REPORT['collected'] = len(ids)
+        _selection(ids)
+        flags = sorted(doctest.OPTIONFLAGS_BY_NAME)
+        documents = {name: ['examples'] for name in sources if test_source_kind(name) == 'document'}
+        _REPORT['test_sources'] = {'schema_version': 4, 'files': sorted(sources)[:MAX_FILES],
+            'document_parsers': documents, 'document_optionflags': {name: flags for name in documents},
+            'kinds': test_source_counts(sources), 'unresolved_items': unresolved[0],
+            'collected': len(ids), 'complete': not unresolved[0] and len(sources) <= MAX_FILES and
+            len(flags) <= 128 and all(re.fullmatch(r'[A-Za-z_]\w{0,63}', flag) for flag in flags)}
+        _flush_report(force=True)
+
+    def run(runner, test, *args, **kwargs):
+        instance = active.get('builder')
+        if instance is None:
+            return runner_method(runner, test, *args, **kwargs)
+        role = ('test' if runner is instance.test_runner else
+                'setup' if runner is instance.setup_runner else
+                'cleanup' if runner is instance.cleanup_runner else None)
+        if role is None:
+            return runner_method(runner, test, *args, **kwargs)
+        signature = hashlib.sha256(json.dumps([test.name, test.filename, test.lineno,
+            [(e.source, e.want, e.exc_msg, sorted(e.options.items())) for e in test.examples]],
+            sort_keys=True).encode()).hexdigest()
+        if active.get('discover'):
+            if role == 'test':
+                number = len(active['blocks']) + 1
+                nodeid = active['document'] + '::sphinx::' + test.name + '::block-' + str(number) + '-' + signature[:16]
+                active['blocks'].append((signature, nodeid))
+                ids.append(nodeid)
+                # Included files may differ from the containing document.
+                if test.filename and not str(test.filename).startswith('<'):
+                    source_file(Path(instance.srcdir) / test.filename)
+            return doctest.TestResults(0, 0)
+        nodeid = active['document'] + '::sphinx::' + test.name + '::' + role
+        if role == 'test':
+            index = active['index']
+            active['index'] += 1
+            if index >= len(active['blocks']) or active['blocks'][index][0] != signature:
+                _observation_error(_REPORT, 'Sphinx execution differs from native block discovery')
+            else:
+                nodeid = active['blocks'][index][1]
+        _start_test(nodeid)
+        captured = []
+        destination = kwargs.get('out')
+        if destination is not None and not args:
+            def out(text):
+                captured.append(text)
+                return destination(text)
+            kwargs['out'] = out
+        try:
+            result = runner_method(runner, test, *args, **kwargs)
+            failed, attempted = result
+            if role == 'test':
+                outcome = 'failed' if failed else 'passed' if attempted else 'skipped'
+                _REPORT[outcome] += 1
+                outcomes.append({'nodeid': nodeid, 'completed': 1, outcome: 1})
+                if outcome == 'skipped':
+                    _record_skip(nodeid, 'call', 'Native doctest flags skipped every example in this block')
+                _stop_test()
+            elif failed:
+                _REPORT['errors'] += 1
+            if failed:
+                _record_failure(nodeid, 'call' if role == 'test' else role, 'failed', ''.join(captured))
+            return result
+        finally:
+            _REPORT['active_test'] = None
+            _REPORT.pop('active_test_started_at', None)
+            _flush_report(force=True)
+
+    def group(instance, value):
+        global _SPHINX_RUNNING
+        if nested() or 'document' not in active:
+            return group_method(instance, value)
+        previous_owner = os.environ.get('REPO_ENV_SPHINX_OWNER')
+        previous_running = _SPHINX_RUNNING
+        _SPHINX_RUNNING = True
+        os.environ['REPO_ENV_SPHINX_OWNER'] = str(os.getpid())
+        active.update(builder=instance, blocks=[], index=0, discover=True)
+        try:
+            group_method(instance, value)
+            selected()
+            if mode == 'run':
+                active['discover'] = False
+                group_method(instance, value)
+                _record_test_outcomes(_REPORT, outcomes)
+        finally:
+            active.pop('builder', None)
+            active['discover'] = False
+            _SPHINX_RUNNING = previous_running
+            if previous_owner is None:
+                os.environ.pop('REPO_ENV_SPHINX_OWNER', None)
+            else:
+                os.environ['REPO_ENV_SPHINX_OWNER'] = previous_owner
+    group._repo_env_observed = True
+
+    def document(instance, docname, doctree):
+        if nested():
+            return doc_method(instance, docname, doctree)
+        _REPORT.update(adapter='sphinx_doctest_blocks', mode=mode,
+                       python_executable=sys.executable, python_prefix=sys.prefix, report_complete=False)
+        active['document'] = source_file(instance.env.doc2path(docname))
+        try:
+            return doc_method(instance, docname, doctree)
+        finally:
+            active.pop('document', None)
+
+    def finish(instance):
+        if nested():
+            return finish_method(instance)
+        value = finish_method(instance)
+        selected()
+        failed = any(_REPORT[k] for k in ('failed', 'errors'))
+        _REPORT['report_complete'] = not _REPORT.get('infrastructure_error') and (
+            mode == 'collect' or _REPORT['completed'] == len(ids) or failed)
+        if mode == 'collect':
+            _REPORT['execution_adjustments'] = [{'kind': 'deferred_test_execution', 'tool': 'sphinx.ext.doctest',
+                'reason': 'Native group discovery defers runner execution of setup, test and cleanup blocks.'}]
+        _flush_report(force=True)
+        return value
+
+    native.SphinxDocTestRunner.run = run
+    builder.test_group, builder.test_doc, builder.finish = group, _observe_test_imports(document), finish
+
+
+def _install_sphinx_import_hook():
+    import importlib.machinery
+    name = 'sphinx.ext.doctest'
+    if name in sys.modules:
+        _install_sphinx_doctest_hooks(sys.modules[name])
+        return
+    class SphinxFinder:
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname != name:
+                return None
+            spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+            if spec is None or spec.loader is None:
+                return None
+            original = spec.loader
+            class ObservedLoader:
+                def create_module(self, spec):
+                    return original.create_module(spec)
+
+                def exec_module(self, module):
+                    original.exec_module(module)
+                    _install_sphinx_doctest_hooks(module)
+            spec.loader = ObservedLoader()
+            sys.meta_path.remove(self)
+            return spec
+    sys.meta_path.insert(0, SphinxFinder())
+
+
+def _install_nose2_import_hook():
+    """Wait for an actual nose2 import, including coverage and script drivers."""
+    if 'nose2.runner' in sys.modules:
+        _install_nose2_hooks(sys.modules['nose2.runner'])
+        return
+    import importlib.machinery
+    class Nose2Finder:
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname != 'nose2.runner':
+                return None
+            spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+            if spec is None or spec.loader is None:
+                return None
+            original = spec.loader
+            class ObservedLoader:
+                def create_module(self, spec):
+                    return original.create_module(spec)
+
+                def exec_module(self, module):
+                    original.exec_module(module)
+                    _install_nose2_hooks(module)
+            spec.loader = ObservedLoader()
+            sys.meta_path.remove(self)
+            return spec
+    sys.meta_path.insert(0, Nose2Finder())
+
+
+def _install_testflo_hooks():
+    """Observe testflo's own discovery and parent result stream, including MPI.
+
+    L2 uses its dry-run discovery; L3 retains the original options, worker/MPI
+    dispatch, fixtures and outcomes. No conversion to pytest/unittest discovery.
+    """
+    import testflo.main as native
+    from testflo.test import Test
+    from testflo.utresult import UnitTestResult
+    mode = os.environ['REPO_ENV_NATIVE_MODE']
+    owner = os.getpid()
+    os.environ['REPO_ENV_TESTFLO_OWNER'] = str(owner)
+    _REPORT.update(adapter='testflo', mode=mode, parallel=True, python_executable=sys.executable,
+                   python_prefix=sys.prefix, report_complete=False)
+    _start_import_observation(os.environ.get('REPO_ENV_SOURCE_ROOT') or Path.cwd())
+    atexit.register(_stop_import_observation)
+    if mode == 'collect':
+        def collection_options(options):
+            options.dryrun = True
+            options.coverage = options.coveragehtml = False
+            # No MPI subprocesses are needed to enumerate N_PROCS tests.
+            options.nompi = True
+            return options
+        get_options, read_config = native.get_options, native.read_config_file
+        native.get_options = lambda *a, **k: collection_options(get_options(*a, **k))
+        def read_collection_config(path, options):
+            value = read_config(path, options)
+            collection_options(options)
+            return value
+        native.read_config_file = read_collection_config
+        _REPORT['execution_adjustments'] = [{'kind': 'deferred_test_execution', 'tool': 'testflo',
+            'reason': 'L2 uses native dry-run discovery; L3 retains all execution and coverage options.'}]
+    run_pipeline, run_test = native.run_pipeline, Test.run
+    active = []
+    def result_callback(original, outcome):
+        def observed(result, case, *args, **kwargs):
+            value = original(result, case, *args, **kwargs)
+            if active and case.id().endswith('.' + str(active[-1].tcasename) + '.' + str(active[-1].funcname)):
+                active[-1]._repo_env_outcome = outcome
+            return value
+        return observed
+    # testflo folds unittest expected failures into OK. Preserve the callback
+    # distinction as observer metadata without changing the runner's result.
+    for method, outcome in (('addExpectedFailure', 'xfailed'), ('addUnexpectedSuccess', 'xpassed'), ('addError', 'errors')):
+        setattr(UnitTestResult, method, result_callback(getattr(UnitTestResult, method), outcome))
+
+    def active_test(test, *args, **kwargs):
+        global _WORKER
+        _WORKER = os.getpid() != owner
+        _REPORT['report_complete'] = False
+        _start_test(test.spec)
+        active.append(test)
+        try:
+            return run_test(test, *args, **kwargs)
+        finally:
+            active.pop()
+            # Worker files supply deadlines only. The parent result stream is
+            # the sole source of counts, including returned MPI outcomes.
+            _REPORT['active_test'] = None
+            _flush_report(force=True)
+    Test.run = active_test
+
+    def observed_pipeline(source, pipe, *args, **kwargs):
+        ids, seen, finished = [], set(), set()
+        discovery = pipe[0]
+        def discover(values):
+            for group in discovery(values):
+                for test in group:
+                    if test.spec not in seen:
+                        ids.append(test.spec)
+                        seen.add(test.spec)
+                        if mode == 'collect' and test.status == 'FAIL':
+                            _REPORT['errors'] += 1
+                            _record_failure(test.spec, 'collect', 'failed', test.err_msg)
+                _REPORT['collected'] = len(ids)
+                _selection(ids)
+                _flush_report(force=True)
+                yield group
+            _REPORT['collected'] = len(ids)
+            _selection(ids)
+
+        def outcomes(values):
+            for group in values:
+                for test in group:
+                    if mode == 'run' and test.spec not in finished:
+                        finished.add(test.spec)
+                        outcome = getattr(test, '_repo_env_outcome', None) or ({
+                            'OK': 'xpassed' if test.expected_fail else 'passed',
+                            'FAIL': 'xfailed' if test.expected_fail else 'failed',
+                            'SKIP': 'skipped'}).get(test.status)
+                        if outcome is None:
+                            _observation_error(_REPORT, 'Unrecognized testflo outcome for ' + test.spec)
+                        else:
+                            _REPORT[outcome] += 1
+                            _REPORT['completed'] += 1
+                            if outcome in {'failed', 'xpassed', 'errors'}:
+                                _record_failure(test.spec, 'call', 'failed', test.err_msg or str(test.status))
+                            elif outcome in {'skipped', 'xfailed'}:
+                                _record_skip(test.spec, 'call', test.err_msg or str(test.status), outcome=outcome)
+                            _flush_report(force=True)
+                yield group
+        try:
+            result = run_pipeline(source, [discover, pipe[1], outcomes, *pipe[2:]], *args, **kwargs)
+        except BaseException:
+            _REPORT['report_complete'] = False
+            _flush_report(force=True)
+            raise
+        _REPORT['active_test'] = None
+        _REPORT['report_complete'] = not _REPORT.get('infrastructure_error') and (
+            mode == 'collect' or len(finished) == len(ids) or result != 0)
+        _flush_report(force=True)
+        return (2 if _REPORT['errors'] else result) if mode == 'collect' else result
+    native.run_pipeline = observed_pipeline
+
+
+def _record_process_exit(root, pid, parent_pid, returncode, *, scope='subprocess', diagnostic=None):
+    """Join an OS wait result to exactly one child-authored process instance.
+
+    Never infer a child's status from a wrapper's status or replace exit behavior.
+    A missing receipt (isolated Python, exec chains, abrupt termination) stays unknown.
+    """
+    if type(returncode) is not int or type(pid) is not int:
+        return
+    try:
+        paths = list(islice(root.glob('startup-' + str(pid) + '-*.json'), 2))
+        if len(paths) != 1:
+            return
+        path = paths[0]
+        record = json.loads(_bounded_text(path, 262144))
+        if not isinstance(record, dict) or record.get('pid') != pid or record.get('parent_pid') != parent_pid:
+            return
+        receipt = {'pid': pid, 'parent_pid': parent_pid, 'returncode': returncode,
+                   'process_instance': record.get('process_instance'), 'source': 'parent_wait', 'scope': scope}
+        target = path.with_name('exit-' + path.name)
+        if scope == 'manager_command':
+            waited = json.loads(_bounded_text(target, 4096))
+            if not isinstance(waited, dict) or any(waited.get(k) != receipt[k] for k in receipt if k != 'scope'):
+                return
+        if isinstance(diagnostic, str):
+            receipt['diagnostic'] = {'scope': 'process', 'text': _diagnostic_excerpt(diagnostic, 12000),
+                'sha256': hashlib.sha256(diagnostic.encode()).hexdigest(), 'truncated': len(diagnostic) > 12000}
+            diagnostic_id = _archive_failure('<python-command>', 'command', 'failed', diagnostic, [], owner={
+                'python': record.get('python_executable'), 'environment': record.get('python_prefix'),
+                'command': record.get('argv'), 'error_ownership': 'observed_python_process'})
+            if diagnostic_id:
+                receipt['diagnostic']['diagnostic_id'] = diagnostic_id
+            elif os.environ.get('REPO_ENV_DIAGNOSTIC_DIR'):
+                receipt['observation_error'] = 'Command diagnostic archive unavailable'
+        temporary = target.with_suffix('.tmp')
+        temporary.write_text(json.dumps(receipt))
+        temporary.replace(target)
+    except Exception:
+        pass  # Observability cannot change the application's wait result.
+
+
+def _install_process_exit_observer(root):
+    """Observe POSIX subprocess waits, including tools that use poll/communicate."""
+    original = getattr(subprocess.Popen, '_handle_exitstatus', None)
+    if original is None or getattr(original, '_repo_env_exit_observer', False):
+        return
+
+    def observed(process, *args, **kwargs):
+        result = original(process, *args, **kwargs)
+        _record_process_exit(root, process.pid, os.getpid(), process.returncode)
+        return result
+
+    observed._repo_env_exit_observer = True
+    subprocess.Popen._handle_exitstatus = observed
+
+
+def _process_packages():
+    packages, complete = {}, True
+    for index, dist in enumerate(_metadata.distributions()):
+        if index >= 2048:
+            complete = False
+            break
+        name = re.sub(r'[-_.]+', '-', dist.metadata.get('Name', '')).lower()
+        version = str(dist.version)
+        if not name or len(name) > 256 or len(version) > 256:
+            complete = False
+            continue
+        if name in packages and packages[name] != version:
+            complete = False
+        packages[name] = version
+    return packages, complete
+
+
+def _environment_identity(prefix):
+    try:
+        info = Path(prefix).stat()
+        return {'device': info.st_dev, 'inode': info.st_ino}
+    except (OSError, TypeError):
+        return None
+
+
+def _process_activity(pid):
+    """Read bounded Linux process counters, without tracing or signalling it."""
+    if not sys.platform.startswith('linux') or type(pid) is not int or pid <= 0:
+        return None
+    try:
+        root = Path('/proc') / str(pid)
+        fields = _bounded_text(root / 'stat', 8192).rsplit(')', 1)[1].split()
+        return {'parent_pid': int(fields[1]), 'birth_ticks': fields[19],
+                'state': fields[0],
+                'cpu_seconds': (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')}
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
+
+
+class _NativeSetupActivity:
+    """Advisory setup samples; CPU activity is never permission to extend time."""
+    def __init__(self, root):
+        self.root = root
+        self.states = {}
+        self.complete = True
+
+    def poll(self):
+        try:
+            self._poll()
+        except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+            self.complete = False
+
+    def _poll(self):
+        observed = _startup_processes(self.root)
+        self.complete = self.complete and observed['processes_complete']
+        now = time.monotonic()
+        for record in observed['processes']:
+            identity = record.get('process_instance')
+            if not identity or record.get('exited'):
+                continue
+            current = _process_activity(record.get('pid'))
+            if (current is None or not record.get('process_birth_ticks')
+                    or current['birth_ticks'] != record['process_birth_ticks']
+                    or current['parent_pid'] != record.get('parent_pid')):
+                continue  # Never attribute a recycled/reparented PID to a receipt.
+            if identity not in self.states:
+                if len(self.states) >= 64:
+                    self.complete = False
+                    continue
+                self.states[identity] = {
+                    'process_instance': identity, 'pid': record['pid'],
+                    'python_executable': record.get('python_executable'),
+                    'python_prefix': record.get('python_prefix'), 'cwd': record.get('cwd'),
+                    'argv': [_http_redact(str(arg))[:500] for arg in record.get('argv', [])[:16]],
+                    'argv_truncated': len(record.get('argv', [])) > 16 or
+                        any(len(str(arg)) > 500 for arg in record.get('argv', [])[:16]),
+                    'samples': deque(maxlen=3)}
+            self.states[identity]['samples'].append({'at': now, **current})
+
+    def snapshot(self):
+        processes = []
+        for state in self.states.values():
+            samples = list(state['samples'])
+            item = {k: v for k, v in state.items() if k != 'samples'}
+            item.update(samples=samples, alive_at_last_sample=True)
+            if len(samples) > 1:
+                item.update(cpu_delta_seconds=round(samples[-1]['cpu_seconds'] - samples[0]['cpu_seconds'], 6),
+                            wall_delta_seconds=round(samples[-1]['at'] - samples[0]['at'], 6))
+            processes.append(item)
+        return {'scope': 'before_first_observable_test_session', 'sampler': 'parent_procfs',
+                'available': bool(processes), 'complete': self.complete,
+                'processes': processes,
+                'limitation': 'CPU counters do not prove progress, a deadlock, or a particular dependency fault; '
+                              'no test deadline is extended. Missing process samples remain unknown.'}
+
+
+def _observe_python_startup():
+    """Record a real process independently of the test runner's session hooks.
+
+    No imports, test cases or successful initialization are inferred from argv.
+    Exceptions are observed in-process; explicit exits need a matching parent wait.
+    Killed processes and descendants of active tests stay unknown.
+    """
+    root = os.environ.get('REPO_ENV_STARTUP_REPORTS')
+    if not root or any(os.environ.get(key) for key in (
+            'REPO_ENV_PYTEST_OWNER', 'REPO_ENV_UNITTEST_OWNER', 'REPO_ENV_TESTFLO_OWNER',
+            'REPO_ENV_NOSE2_OWNER', 'REPO_ENV_SPHINX_OWNER')):
+        return
+    pid = os.getpid()
+    initial_modules = set(sys.modules)
+    target = Path(root) / ('startup-' + str(pid) + '-' + str(time.monotonic_ns()) + '.json')
+    _install_process_exit_observer(Path(root))
+    original_argv = getattr(sys, 'orig_argv', None)
+    argv = list(original_argv if original_argv is not None else sys.argv)
+    record = {'schema_version': 1, 'source': 'observed_python_process',
+              'pid': pid, 'parent_pid': os.getppid(), 'process_instance': target.stem,
+              'ci_stage': os.environ.get('REPO_ENV_CI_STAGE'), 'python_executable': sys.executable,
+              'python_prefix': sys.prefix, 'python_version': platform.python_version(),
+              'environment_identity': _environment_identity(sys.prefix),
+              'python_base_prefix': sys.base_prefix,
+              'argv': argv[:64], 'argv_source': 'sys.orig_argv' if original_argv is not None else 'sys.argv',
+              'warning_options': list(sys.warnoptions), 'cwd': os.getcwd(), 'exited': False,
+              'identity_complete': bool(argv) and len(argv) <= 64
+                  and all(isinstance(arg, str) and len(arg) <= 4096 for arg in argv)}
+    record['argv'] = [str(arg)[:4096] for arg in record['argv']]
+    record['resolver_policy_environment'] = resolver_policy_observation()
+    activity = _process_activity(pid)
+    if activity is not None:
+        record['process_birth_ticks'] = activity['birth_ticks']
+
+    def save():
+        # A fork inherits callbacks; it must never overwrite its parent's receipt.
+        if os.getpid() != pid:
+            return
+        try:
+            temporary = target.with_suffix('.tmp')
+            temporary.write_text(json.dumps(record, ensure_ascii=True), encoding='utf-8')
+            temporary.replace(target)
+        except Exception:
+            # Observability must not replace the application's exit/exception.
+            # A missing/incomplete receipt is denied by the controller.
+            pass
+
+    def uncaught(kind, value, tb):
+        try:
+            if os.getpid() == pid and not _REPORT.get('python_executable'):
+                runtime_modules_at_failure = list(sys.modules.items())
+                trace = ''.join(traceback.format_exception(kind, value, tb))
+                frames, cursor = [], tb
+                while cursor is not None and len(frames) < 64:
+                    frame = cursor.tb_frame
+                    frames.append({'module': str(frame.f_globals.get('__name__', ''))[:256],
+                                   'function': frame.f_code.co_name[:256],
+                                   'file': frame.f_code.co_filename[:2048], 'line': cursor.tb_lineno})
+                    cursor = cursor.tb_next
+                failure = {'exception_type': kind.__module__ + '.' + kind.__qualname__,
+                           'frames': frames, 'frames_complete': cursor is None,
+                           'traceback_sha256': hashlib.sha256(trace.encode('utf-8', errors='replace')).hexdigest(),
+                           'traceback': _diagnostic_excerpt(trace, 12000),
+                           'traceback_truncated': len(trace) > 12000,
+                           'origin': 'uncaught_exception', 'before_session': True}
+                if isinstance(value, ImportError) and isinstance(getattr(value, 'name', None), str):
+                    failure['import_name'] = value.name[:256]
+                missing, seen, cause = [], set(), value
+                while cause is not None and id(cause) not in seen and len(seen) < 16:
+                    seen.add(id(cause))
+                    if isinstance(cause, ModuleNotFoundError) and isinstance(cause.name, str):
+                        missing.append(cause.name[:256])
+                    cause = cause.__cause__ or (None if cause.__suppress_context__ else cause.__context__)
+                failure['missing_imports'] = sorted(set(missing))
+                failure['exception_chain_complete'] = cause is None
+                diagnostic = _archive_failure('<python-startup>', 'startup', 'failed', trace, [])
+                if diagnostic:
+                    failure['diagnostic_id'] = diagnostic
+                elif os.environ.get('REPO_ENV_DIAGNOSTIC_DIR'):
+                    record['observation_error'] = 'Startup exception archive unavailable'
+                record['failure'] = failure
+                packages, complete = _process_packages()
+                record.update(packages=packages, packages_complete=complete)
+                record['resolver_policy_environment'] = resolver_policy_observation()
+                # A stdlib/runtime component can be installed without creating
+                # distribution metadata. Record completed, file-backed imports
+                # from this interpreter's runtime only, never arbitrary probes.
+                modules, budget = {}, 8 * 1048576
+                runtime_roots = {Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve()}
+                record['runtime_roots'] = sorted(str(path) for path in runtime_roots)
+                for name, module in runtime_modules_at_failure:
+                    if name in initial_modules or not isinstance(module, types.ModuleType):
+                        continue
+                    attributes = vars(module)
+                    spec = attributes.get('__spec__')
+                    filename = attributes.get('__file__')
+                    if (not isinstance(filename, str) or spec is None
+                            or getattr(spec, '_initializing', False)):
+                        continue
+                    path = Path(filename).resolve()
+                    if not any(_is_relative_to(path, root) for root in runtime_roots):
+                        continue
+                    try:
+                        size = path.stat().st_size
+                        if len(modules) >= 512 or size > min(1048576, budget):
+                            continue
+                        with path.open('rb') as stream:
+                            content = stream.read(min(1048576, budget) + 1)
+                        budget -= len(content)
+                        if len(content) != size:
+                            continue
+                        modules[name] = {'file': str(path), 'sha256': hashlib.sha256(content).hexdigest(),
+                                         'initialization_complete': True}
+                    except OSError:
+                        continue
+                record['loaded_runtime_modules'] = modules
+        except Exception as exc:
+            record['observation_error'] = type(exc).__name__ + ': startup evidence unavailable'
+        finally:
+            save()
+            original_hook(kind, value, tb)
+
+    def exited():
+        if os.getpid() == pid:
+            record['exited'] = True
+            record['before_session'] = not bool(_REPORT.get('python_executable'))
+            if record['before_session'] and 'packages' not in record:
+                try:
+                    packages, complete = _process_packages()
+                    record.update(packages=packages, packages_complete=complete)
+                except Exception:
+                    record['observation_error'] = 'Exit inventory unavailable'
+            save()
+
+    original_hook = sys.excepthook
+    sys.excepthook = uncaught
+    atexit.register(exited)
+    save()
+
+
+def _startup_sitecustomize(path, hook=''):
+    """Chain original initialization and retain authored Python flags unchanged."""
+    path.write_text(
+        'import importlib.machinery, importlib.util, os, sys\n'
+        'import _repo_env_probe_plugin as probe\n'
+        'probe._observe_python_startup()\n'
+        'paths = [p for p in sys.path if os.path.realpath(p) != os.path.realpath(os.path.dirname(__file__))]\n'
+        'spec = importlib.machinery.PathFinder.find_spec("sitecustomize", paths)\n'
+        'if spec is not None and spec.loader is not None:\n'
+        '    spec.loader.exec_module(importlib.util.module_from_spec(spec))\n' + hook,
+        encoding='utf-8')
+
+
+def _startup_processes(root, execution=None):
+    """Bounded receipts, separate from native sessions and all test counters."""
+    paths = list(islice(root.glob('startup-*.json'), 65))
+    processes, complete, remaining = [], len(paths) <= 64, 524288
+    for path in sorted(paths[:64]):
+        try:
+            size = path.stat().st_size
+            if path.is_symlink() or size > min(262144, remaining):
+                raise ValueError('Startup receipt exceeds observation limit')
+            remaining -= size
+            record = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(record, dict) or record.get('schema_version') != 1:
+                raise ValueError('Invalid startup receipt')
+            executable = record.get('python_executable')
+            record['interpreter_present'] = isinstance(executable, str) and Path(executable).is_file()
+            if record.get('process_instance'):
+                record['environment_identity_matches'] = bool(record.get('environment_identity')) and (
+                    record['environment_identity'] == _environment_identity(record.get('python_prefix', '')))
+            exit_path = path.with_name('exit-' + path.name)
+            if exit_path.exists():
+                receipt = json.loads(_bounded_text(exit_path, 65536))
+                if (isinstance(receipt, dict) and receipt.get('source') == 'parent_wait' and record.get('process_instance')
+                        and all(receipt.get(k) == record.get(k) for k in ('process_instance', 'pid', 'parent_pid'))
+                        and type(receipt.get('returncode')) is int):
+                    record['exit_observation'] = {k: v for k, v in receipt.items() if k != 'diagnostic'}
+                    if receipt.get('observation_error'):
+                        record['observation_error'] = receipt['observation_error']
+                    record['returncode'] = receipt['returncode']
+                    if (receipt['returncode'] > 0 and record.get('exited') is True
+                            and receipt.get('scope') in {'invocation', 'manager_command'}
+                            and record.get('before_session') is True and not record.get('failure')
+                            and execution is not None):
+                        # This is the complete invocation's diagnostic, explicitly
+                        # scoped to the command tree rather than invented frames.
+                        diagnostic = '\n'.join(str(execution.get(k, '')) for k in ('stdout', 'stderr'))
+                        detail = receipt.get('diagnostic') or {'scope': 'command_tree',
+                            'text': _diagnostic_excerpt(diagnostic, 12000),
+                            'sha256': hashlib.sha256(diagnostic.encode()).hexdigest(), 'truncated': len(diagnostic) > 12000}
+                        # A single invocation's full process archive also
+                        # backs its command-tree preview. Do not borrow an
+                        # archive from another continuation or claim that
+                        # its output belongs to a particular child process.
+                        archives = execution.get('process_output_archives', [])
+                        if (detail.get('scope') == 'command_tree' and not detail.get('diagnostic_id')
+                                and not execution.get('continuation_restarts') and len(archives) == 1
+                                and archives[0].get('complete') is True):
+                            detail = dict(detail, diagnostic_id=archives[0].get('diagnostic_id'))
+                        record['failure'] = {'origin': 'command_exit', 'before_session': True,
+                            'returncode': receipt['returncode'], 'exception_type': None, 'frames': [],
+                            'diagnostic_scope': detail['scope'], 'traceback': detail['text'],
+                            'traceback_sha256': detail['sha256'], 'traceback_truncated': detail['truncated'],
+                            'diagnostic_id': detail.get('diagnostic_id')}
+            processes.append(record)
+        except (ValueError, OSError):
+            complete = False
+    return {'process_observation_version': 1, 'processes': processes, 'processes_complete': complete}
+
+
+def _native_child_bootstrap():
+    """Called by the temporary sitecustomize in each native Python process."""
+    root = os.environ.get('REPO_ENV_NATIVE_REPORTS')
+    if not root:
+        return
+    if (os.environ.get('REPO_ENV_PYTEST_OWNER') or os.environ.get('REPO_ENV_TESTFLO_OWNER')
+            or os.environ.get('REPO_ENV_NOSE2_OWNER') or os.environ.get('REPO_ENV_SPHINX_OWNER')):
+        # True xdist workers are admitted later using their controller receipt.
+        # Other descendants must not publish suites or install unittest hooks.
+        return
+    # Native wrappers may also replace PYTEST_PLUGINS. Register the observer
+    # after their environment edits, retaining every authored plugin in order.
+    plugin = '_repo_env_probe_plugin'
+    plugins = os.environ.get('PYTEST_PLUGINS', '').split(',')
+    os.environ['PYTEST_PLUGINS'] = ','.join([name for name in plugins if name and name != plugin] + [plugin])
+    argv = getattr(sys, 'orig_argv', [])
+    module = python_module_argv(argv)
+    _install_tox_observer()
+    _install_tox_setup_adapter()
+    if (Path(sys.argv[0]).name in {'nox', 'nox.exe'} or
+            (module or [])[:1] == ['nox']):
+        _reuse_staged_nox_environment(sys.argv)
+        _install_nox_setup_adapter()
+    owner = os.environ.get('REPO_ENV_UNITTEST_OWNER')
+    if not owner:
+        folder = Path(tempfile.mkdtemp(prefix='process-', dir=root))
+        os.environ['REPO_ENV_PROBE_REPORT'] = str(folder / 'report.json')
+        os.environ['REPO_ENV_PROBE_COLLECTION'] = str(folder / 'collection.json')
+    _native_session_identity()
+    executable = Path(sys.argv[0]).name
+    if executable == 'testflo' or (module or [])[:1] == ['testflo']:
+        _install_testflo_hooks()
+        return
+    if os.environ['REPO_ENV_NATIVE_MODE'] == 'collect':
+        if _install_coverage_collection_adapter(root):
+            return
+    os.environ['REPO_ENV_UNITTEST_MODE'] = os.environ['REPO_ENV_NATIVE_MODE']
+    os.environ['REPO_ENV_UNITTEST_PARALLEL'] = '0'
+    # Before Python 3.10, site startup exposes script entry points only through
+    # sys.argv. Use that evidence for Django recognition without reconstructing
+    # interpreter flags or guessing which module an ambiguous "-m" will run.
+    django_argv = getattr(sys, 'orig_argv', sys.argv)
+    django_position = _django_command(django_argv)
+    os.environ['REPO_ENV_DJANGO'] = ('1' if django_position is not None
+        and django_argv[django_position:django_position + 1] == ['test'] else '0')
+    _install_unittest_hooks(defer_imports=True)
+    _install_nose2_import_hook()
+    _install_sphinx_import_hook()
+
+
+def _native_session_identity():
+    repo = Path(os.environ['REPO_ENV_NATIVE_REPO'])
+    cwd = Path.cwd()
+    prefix = Path(sys.prefix)
+    _REPORT['session_pid'] = os.getpid()
+    _REPORT['native_session'] = {
+        'cwd': cwd.relative_to(repo).as_posix() if _is_relative_to(cwd, repo) else str(cwd),
+        'environment': prefix.relative_to(repo).as_posix() if _is_relative_to(prefix, repo) else platform.python_version(),
+        'python': platform.python_version(),
+        'name': os.environ.get('NOX_CURRENT_SESSION') or os.environ.get('TOX_ENV_NAME'),
+    }
+    if os.environ.get('REPO_ENV_CI_STAGE'):
+        _REPORT['native_session']['ci_stage'] = os.environ['REPO_ENV_CI_STAGE']
+
+
+def _native_reports(folder, *, snapshots=None):
+    sessions, ids = [], []
+    paths = sorted(islice(folder.glob('process-*/report.json'), 513), key=lambda p: p.stat().st_mtime_ns)
+    complete = len(paths) <= 512
+    latest = {}
+    for path in paths[:512]:
+        report = snapshots[path] if snapshots is not None and path in snapshots else _read_test_report(path)
+        latest[report.get('resume_key') if report and report.get('resume_key') else str(path)] = (path, report)
+    for path, report in latest.values():
+        if report is None:
+            complete = False
+            continue
+        if not report.get('selection_sha256'):
+            complete = False
+        try:
+            selection_path = path.with_name('collection.json')
+            if selection_path.stat().st_size > 16_000_000:
+                raise ValueError('Native collection artifact exceeds limit')
+            nodeids = json.loads(selection_path.read_text())
+            if not isinstance(nodeids, list) or not all(isinstance(n, str) for n in nodeids):
+                raise ValueError('Invalid native selection')
+            if len(nodeids) != report.get('collected'):
+                complete = False
+        except (ValueError, OSError):
+            nodeids, complete = [], False
+        identity = json.dumps(report.get('native_session', {}), sort_keys=True)
+        ids.extend(identity + '::' + nodeid for nodeid in nodeids)
+        sessions.append(_apply_case_ledger(report, folder))
+    keys = ('collected', 'completed', 'passed', 'failed', 'errors', 'skipped', 'xfailed', 'xpassed',
+            'deselected', 'timed_out_tests', 'collection_errors', 'collection_skipped')
+    aggregate = {key: sum(s.get(key, 0) for s in sessions) for key in keys}
+    active_sessions = 0
+    for session in sessions:
+        if session.get('report_complete') is True:
+            continue
+        pid = session.get('session_pid', session.get('test_pid'))
+        if not isinstance(pid, int) or isinstance(pid, bool) or not 0 < pid < 2 ** 31:
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            pass  # The process exists even if another identity owns it.
+        active_sessions += 1
+    aggregate['active_native_sessions'] = active_sessions
+    for key in ('failures', 'skip_reasons', 'timeouts'):
+        records = [{**({'python': s.get('python_executable'),
+                       'python_executable': s.get('python_executable'),
+                       'environment': s.get('python_prefix'),
+                       'session': s.get('native_session')}), **item}
+                   for s in sessions for item in s.get(key, [])]
+        aggregate[key] = (_merge_skip_reasons(records) if key == 'skip_reasons' else
+                          _sample_failures(records) if key == 'failures' else records[:100])
+        aggregate[key + '_truncated'] = (key != 'skip_reasons' and len(records) > 100) or any(
+            s.get(key + '_truncated') for s in sessions)
+    execution_adjustments = [item for s in sessions for item in s.get('execution_adjustments', [])]
+    if execution_adjustments:
+        aggregate['execution_adjustments'] = execution_adjustments[:128]
+    adjustments = [item for s in sessions for item in s.get('collection_adjustments', [])]
+    for path in islice(folder.glob('collection-adjustments-*.jsonl'), 128):
+        with path.open() as stream:
+            for line in islice(stream, 128):
+                try:
+                    adjustments.append(json.loads(line))
+                except ValueError:
+                    # A heartbeat may race an orchestrator writing its final
+                    # line. The final aggregation rereads the completed file.
+                    continue
+    if adjustments:
+        aggregate['collection_adjustments'] = adjustments[:128]
+    ids.sort()
+    digest = hashlib.sha256()
+    for nodeid in ids:
+        digest.update(nodeid.encode() + b'\0')
+    aggregate.update(selection_sha256=digest.hexdigest(), native_sessions=[
+        {k: s[k] for k in ('native_session', 'python_executable', 'python_prefix', 'python_hash_seed', 'import_runtime', 'collected', 'completed', 'selection_sha256', 'report_complete') if k in s}
+        for s in sessions], report_available=bool(sessions),
+        report_complete=bool(sessions) and complete and all(s.get('report_complete') is True for s in sessions))
+    aggregate['per_test_timed_out'] = aggregate['timed_out_tests'] > 0
+    if aggregate['timeouts']:
+        first = aggregate['timeouts'][0]
+        aggregate.update(timeout_test=first['nodeid'], test_timeout_seconds=first['seconds'],
+                         timeout_context=first.get('timeout_context', {}))
+    _merge_report_diagnostics(aggregate, sessions)
+    if aggregate.get('infrastructure_error'):
+        aggregate['report_complete'] = False
+    return json.loads(_serialize_test_report(aggregate)), ids
+
+
+def _ci_stage_expectations(native_command):
+    """Read only the controller's exact, bounded CI sequence marker."""
+    try:
+        argv = shlex.split(native_command)
+    except ValueError:
+        return None
+    if (len(argv) != 5 or argv[0] != 'bash' or argv[1] not in {'-eo', '-euo'}
+            or argv[2:4] != ['pipefail', '-c']):
+        return None
+    prefix = '# repo-env-ci-sequence-v1: '
+    first_line = argv[4].split('\n', 1)[0]
+    if not first_line.startswith(prefix):
+        return None
+    if len(first_line) > 16384:
+        raise ValueError('CI stage observability marker exceeds its size limit')
+    try:
+        expected = json.loads(first_line[len(prefix):])
+    except ValueError as exc:
+        raise ValueError('Invalid CI stage observability marker') from exc
+    if (not isinstance(expected, list) or not 1 <= len(expected) <= 128
+            or any(not isinstance(item, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}', item)
+                   for item in expected)
+            or len(set(expected)) != len(expected)):
+        raise ValueError('CI stage observability marker requires unique bounded stage identifiers')
+    return expected
+
+
+def _native_observer_sites(repo, environment, source_root=None):
+    """Find existing runtime sites without importing or executing repository code."""
+    import site
+    sites = set()
+    for value in site.getsitepackages():
+        path = Path(value)
+        if path.is_dir():
+            sites.add(path.resolve())
+    prefixes = {Path(sys.prefix)}
+    for name in ('VIRTUAL_ENV', 'CONDA_PREFIX'):
+        if environment.get(name):
+            prefixes.add(Path(environment[name]))
+    for value in environment.get('PATH', '').split(os.pathsep)[:128]:
+        path = Path(value)
+        if path.is_absolute() and path.name in {'bin', 'Scripts'}:
+            prefixes.add(path.parent)
+    for base in {Path(repo), Path(source_root or repo)}:
+        prefixes.update(base / name for name in ('.venv', 'venv', 'env'))
+        for name in ('.tox', '.nox', '.pixi/envs'):
+            prefixes.update(islice((base / name).glob('*'), 64))
+    prefixes.update(islice(Path('/opt/tools').glob('*'), 64))
+    for prefix in sorted(prefixes)[:256]:
+        # Only prepared environments qualify; a project lib/ directory does not.
+        if not ((prefix / 'pyvenv.cfg').is_file() or (prefix / 'conda-meta/history').is_file()):
+            continue
+        if not any((prefix / name).is_file() for name in ('bin/python', 'bin/python3', 'Scripts/python.exe')):
+            continue
+        for pattern in ('lib/python*/site-packages', 'lib64/python*/site-packages', 'Lib/site-packages'):
+            for path in islice(prefix.glob(pattern), 8):
+                resolved = path.resolve()
+                if path.is_dir() and _is_relative_to(resolved, prefix.resolve()):
+                    sites.add(resolved)
+    return sorted(sites)[:64]
+
+
+@contextmanager
+def _native_observer_paths(root, repo, environment, source_root=None):
+    """Keep the observer reachable when native wrappers replace PYTHONPATH.
+
+    Each .pth only adds this invocation's temporary directory, and only in a
+    child carrying its exact report-directory identity. Normal site startup
+    still loads/chains sitecustomize after all .pth files; no project environment
+    variable, installed module, or authored interpreter flag is replaced.
+    """
+    folder = str(root)
+    identity = hashlib.sha256(folder.encode()).hexdigest()
+    line = ('import os, sys; ' +
+            'sys.path.insert(0, ' + repr(folder) + ') if ' +
+            'os.environ.get("REPO_ENV_NATIVE_REPORTS") == ' + repr(folder) +
+            ' and ' + repr(folder) + ' not in sys.path else None\n')
+    data = line.encode('utf-8')
+    owned = []
+    receipt = {'transport': 'invocation_scoped_site_path',
+               'scope': 'current_interpreter_and_existing_runtime_environments',
+               'registered': [], 'unavailable': [], 'cleanup_errors': [], 'cleanup_complete': False}
+    try:
+        for site in _native_observer_sites(repo, environment, source_root):
+            path = site / ('zz_repo_env_observer_' + identity + '.pth')
+            try:
+                # Never replace another invocation's or an installed file.
+                fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                             getattr(os, 'O_NOFOLLOW', 0), 0o644)
+            except OSError as exc:
+                receipt['unavailable'].append({'site': str(site), 'error': type(exc).__name__})
+                continue
+            info = os.fstat(fd)
+            owned.append((path, info.st_dev, info.st_ino))
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(data)
+            receipt['registered'].append(str(site))
+        yield receipt
+    finally:
+        for path, device, inode in reversed(owned):
+            try:
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode) or (info.st_dev, info.st_ino) != (device, inode):
+                    raise ValueError('Observer registration was replaced')
+                path.unlink()
+            except FileNotFoundError:
+                pass  # A native environment recreation can remove the old site.
+            except (OSError, ValueError) as exc:
+                receipt['cleanup_errors'].append({'path': str(path), 'error': str(exc)[:300]})
+        receipt['cleanup_complete'] = not receipt['cleanup_errors']
+
+
+def _install_tox_observer():
+    """Register with tox without advertising a fake installed distribution.
+
+    Both supported tox generations load plugins through pluggy. Keep the
+    original discovery intact and add only this invocation's observer to the
+    tox manager; package metadata and other plugin groups are unchanged.
+    """
+    def observe(module):
+        manager_type = module.PluginManager
+        original = manager_type.load_setuptools_entrypoints
+        if getattr(original, '_repo_env_tox_observer', False):
+            return
+
+        def load(manager, group, name=None):
+            count = original(manager, group, name)
+            if (group == 'tox' and manager.project_name == 'tox'
+                    and name in (None, 'repo_env_probe')
+                    and not manager.has_plugin('repo_env_probe')):
+                manager.register(sys.modules[__name__], name='repo_env_probe')
+            return count
+
+        load._repo_env_tox_observer = True
+        manager_type.load_setuptools_entrypoints = load
+
+    loaded = sys.modules.get('pluggy')
+    if loaded is not None:
+        observe(loaded)
+        return
+    # Lazy registration also covers embedded tox and Python versions without
+    # sys.orig_argv. Do not import optional plugins into unrelated programs.
+    class PluggyFinder:
+        _repo_env_tox_observer = True
+
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname != 'pluggy':
+                return None
+            spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+            if spec is None or not hasattr(spec.loader, 'exec_module'):
+                return None
+            original_exec = spec.loader.exec_module
+
+            def execute(module):
+                original_exec(module)
+                observe(module)
+
+            spec.loader.exec_module = execute
+            if self in sys.meta_path:
+                sys.meta_path.remove(self)
+            return spec
+
+    if not any(getattr(finder, '_repo_env_tox_observer', False) for finder in sys.meta_path):
+        sys.meta_path.insert(0, PluggyFinder())
+
+
+def run_native_suite(repo, mode, native_command, timeout, per_test_timeout=0, collection_output=None,
+                     source_root=None):
+    """Run the complete native recipe and aggregate observed Python suites."""
+    expected_ci_stages = _ci_stage_expectations(native_command)
+    with tempfile.TemporaryDirectory(prefix='repo-env-native-') as folder:
+        root = Path(folder)
+        plugin = '_repo_env_probe_plugin'
+        shutil.copyfile(__file__, root / (plugin + '.py'))
+        manifest = Path(__file__).with_name('source-manifest.json')
+        if manifest.is_file() and not manifest.is_symlink():
+            shutil.copyfile(manifest, root / manifest.name)
+        _startup_sitecustomize(root / 'sitecustomize.py', 'probe._native_child_bootstrap()\n')
+        env = test_process_environment()
+        env.pop('REPO_ENV_UNITTEST_OWNER', None)
+        env.update(REPO_ENV_NATIVE_REPORTS=folder, REPO_ENV_NATIVE_MODE=mode,
+                   REPO_ENV_STARTUP_REPORTS=folder,
+                   REPO_ENV_PROBE_MODE=mode,
+                   REPO_ENV_SOURCE_ROOT=str(source_root or repo),
+                   REPO_ENV_NATIVE_REPO=str(repo), REPO_ENV_PER_TEST_TIMEOUT=str(per_test_timeout))
+        if mode == 'run' and per_test_timeout:
+            env['REPO_ENV_PYTEST_LEDGER'] = str(root / 'case-results')
+        env['PYTHONPATH'] = os.pathsep.join([folder, env.get('PYTHONPATH', '')]).rstrip(os.pathsep)
+        env['PYTEST_PLUGINS'] = ','.join(filter(None, [env.get('PYTEST_PLUGINS', ''), plugin]))
+        # The temporary tox plugin preserves both passenv/pass_env, per-env
+        # overrides and inheritance. CLI overrides can shadow those aliases.
+        output = _NativeOutputProgress(mode)
+        test_deadlines = _TestDeadlinePolicy(root, timeout)
+        setup_activity = _NativeSetupActivity(root)
+        def sample_setup():
+            data, _ = _native_reports(root)
+            if not data['report_available']:
+                setup_activity.poll()
+        def observe(elapsed):
+            data, _ = _native_reports(root)
+            if not data['report_available']:
+                setup_activity.poll()
+            output.flush()
+            progress(mode if data['active_native_sessions'] else 'native_setup', requested_mode=mode,
+                     elapsed_seconds=elapsed, collected=data['collected'], completed=data['completed'],
+                     native_sessions=len(data['native_sessions']),
+                     active_native_sessions=data['active_native_sessions'], **output.summary())
+        def deadline():
+            for report in islice(root.glob('process-*/report.json'), 512):
+                expired = _test_deadline(report, test_deadlines)
+                if expired:
+                    # Preserve all sessions at the deadline, before the stack
+                    # signal can let the stalled test resume and update counts.
+                    expired['_aggregate_snapshot'], _ = _native_reports(
+                        root, snapshots={report: expired['_aggregate_snapshot']})
+                    return expired
+            return None
+        execution_command = native_command
+        # Nox defaults to recreating virtualenvs. Reuse environments prepared in
+        # the image; these flags change installation policy, not session scope.
+        if not any(char in native_command for char in '\n$`;|&'):
+            argv = shlex.split(native_command)
+            literal = _literal_test_command(native_command)
+            start = literal[2] + len(argv) - len(literal[0]) if literal else 0
+            python = python_invocation(argv[start:])
+            end = (start + python['end'] if python and python['kind'] == 'module' and python['target'] == 'nox'
+                   else start + 1 if argv[start:start + 1] == ['nox'] else None)
+            if end is not None and (repo / '.nox').is_dir():
+                boundary = argv.index('--', end) if '--' in argv[end:] else len(argv)
+                argv[boundary:boundary] = ['--reuse-existing-virtualenvs', '--no-install']
+                execution_command = _shell_join(argv)
+        observe(0.0)
+        with _native_observer_paths(root, repo, env, source_root) as observer_paths:
+            executed, snapshot = _command_with_test_continuation(['/bin/bash', '-euo', 'pipefail', '-c', execution_command],
+                               root=root,
+                               cwd=str(repo), env=env, timeout=timeout, on_progress=observe,
+                               test_deadlines=test_deadlines,
+                               on_output=output,
+                               on_timeout=sample_setup,
+                               watchdog=deadline if mode == 'run' and per_test_timeout else None)
+        output.finish()
+        aggregate, nodeids = _native_reports(root)
+        if snapshot is not None:
+            aggregate = {**snapshot, 'active_native_sessions': aggregate['active_native_sessions']}
+        result = {'schema_version': 3, 'kind': 'pytest', 'mode': mode, 'native_command': True,
+                  'adapter': 'native_python_sessions', 'command': native_command,
+                  'execution_command': execution_command, 'observer_path_registration': observer_paths,
+                  **aggregate, **executed}
+        result['launch'] = {'argv': ['/bin/bash', '-euo', 'pipefail', '-c', execution_command],
+                            'cwd': str(repo), **_startup_processes(root, executed)}
+        result['report_complete'] = aggregate['report_complete'] and not executed.get('timed_out')
+        if aggregate.get('timed_out_tests') and executed.get('returncode') in (0, 5):
+            result['returncode'] = 1
+        _check_test_counts(result)
+        if not aggregate['report_available'] and executed.get('returncode') == 0 and not executed.get('timed_out'):
+            # A wrapper can exit successfully before launching tests (for
+            # example when runtime prerequisites are absent). Missing sessions
+            # alone do not prove a controller capability gap. Keep the original
+            # exit status/output and let bounded diagnosis inspect the recipe.
+            result.update(test_session_not_observed=True,
+                          reason='Native command exited successfully without an observable Python test session. '
+                                 'Diagnose its output, entry-point guards and runtime prerequisites; '
+                                 'a missing collection adapter has not been established.')
+        elif not aggregate['report_available']:
+            result['reason'] = 'Native command failed before an observable test session; inspect its launch/setup error.'
+            if executed.get('timed_out'):
+                result.update(timeout_phase='native_setup', setup_activity=setup_activity.snapshot(),
+                    reason='Native command timed out before an observable test session. '
+                           'Inspect setup/installer output and observed process activity; '
+                           'no test failure or particular blocked dependency has been established.')
+            text = re.sub(r'\x1b\[[0-9;]*m', '', executed.get('stdout', '') + '\n' + executed.get('stderr', ''))
+            environments = list(dict.fromkeys(re.findall(r'Using virtualenv:\s*([^\s]+)', text)))[:12]
+            failed_setup = re.search(r'Command ([^\n]+) failed with exit code (\d+)', text)
+            if environments and failed_setup and not executed.get('timed_out'):
+                result['setup_failure'] = {'environments': environments, 'command': failed_setup[1],
+                                           'returncode': int(failed_setup[2])}
+                result['reason'] = ('Native session setup failed before test collection: ' + failed_setup[1] +
+                                    ' (exit ' + failed_setup[2] + ') in ' + environments[0] +
+                                    '. Inspect the nested environment preparation and installer output.')
+        if result.get('returncode') not in (None, 0):
+            text = re.sub(r'\x1b\[[0-9;]*m', '', executed.get('stdout', '') + '\n' + executed.get('stderr', ''))
+            if re.search(r"(?m)^(?:ModuleNotFoundError:|(?:ImportError:|ERROR:) Error importing plugin)[^\n]*"
+                         r"(?:No module named ['\"]_repo_env_probe_plugin['\"])", text):
+                message = ('The controller test observer was not importable in the native child environment. '
+                           'Check instrumentation paths and wrapper environment overrides.')
+                result.update(controller_failure=True, infrastructure_error='test_observation_error',
+                              observer_import_error=True, observation_error=message, reason=message,
+                              report_complete=False)
+        if not observer_paths['cleanup_complete']:
+            message = 'Temporary controller observer path registrations could not be cleaned up.'
+            result.update(controller_failure=True, infrastructure_error='test_observation_error',
+                          observation_error=message, reason=message, report_complete=False)
+        if expected_ci_stages is not None:
+            observed = list(dict.fromkeys(session.get('native_session', {}).get('ci_stage')
+                            for session in aggregate['native_sessions']
+                            if session.get('native_session', {}).get('ci_stage')))
+            missing = [stage for stage in expected_ci_stages if stage not in observed]
+            result['ci_stages'] = {'expected': expected_ci_stages, 'observed': observed, 'missing': missing}
+            if missing:
+                result['report_complete'] = False
+                if executed.get('returncode') == 0 and not executed.get('timed_out'):
+                    result.update(test_session_not_observed=True,
+                                  reason='CI test invocations produced no observable Python test session: ' +
+                                         ', '.join(missing) + '. Diagnose stage output and runtime prerequisites; '
+                                         'a successful wrapper exit does not verify those stages.')
+        if collection_output is not None:
+            collection_output.write_text(json.dumps({'schema_version': 2, 'command': native_command,
+                'nodeids': nodeids, 'selection_complete': result['report_complete'] and result['returncode'] == 0,
+                'parameter_identities': {'schema_version': 1,
+                    'selection_sha256': result['selection_sha256'],
+                    'records': list(_native_parameter_identities(root, aggregate['native_sessions'], nodeids).items())},
+                **{key: result[key] for key in ('collected', 'selection_sha256', 'native_sessions', 'report_complete')},
+                **({'ci_stages': result['ci_stages']} if 'ci_stages' in result else {})}))
+        return result
+
+
+def run_pytest(repo: Path, mode: str, roots: list[str], timeout: float,
+               per_test_timeout: float = 0, runner: str = "pytest", native_command: str = '',
+               collection_output: Path | None = None, source_root: Path | None = None) -> dict:
+    if repo.is_symlink() or not repo.is_dir():
+        raise ValueError('repo must be an existing non-symlink directory')
+    repo = repo.absolute()
+    if source_root is not None:
+        if source_root.is_symlink() or not source_root.is_dir() or not _is_relative_to(repo.resolve(), source_root.resolve()):
+            raise ValueError('Working directory must be inside the source root')
+    invocation = parse_test_invocation(native_command) if native_command else None
+    if invocation and invocation.get('orchestrated'):
+        return run_native_suite(repo, mode, native_command, timeout, per_test_timeout, collection_output, source_root)
+    if len(roots) > 32:
+        raise ValueError('at most 32 test roots are supported')
+    checked = []
+    for root in roots:
+        relative = Path(root)
+        if relative.is_absolute() or '..' in relative.parts or root.startswith('-'):
+            raise ValueError('test roots must be relative paths inside the repository')
+        # Roots are relative to the test working directory. source_root only
+        # bounds that directory and identifies the immutable checkout.
+        current = repo
+        for part in relative.parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError('test roots must not traverse symlinks')
+        if not current.exists():
+            raise ValueError(f'test root does not exist: {root}')
+        checked.append(str(current))
+    with tempfile.TemporaryDirectory(prefix='repo-env-probe-') as temp:
+        temp_path = Path(temp)
+        plugin = '_repo_env_probe_plugin'
+        shutil.copyfile(__file__, temp_path / f'{plugin}.py')
+        report_path = temp_path / 'report.json'
+        env = test_process_environment()
+        # Only a direct invocation has this cwd contract. Native orchestrators
+        # legitimately choose different directories for their child sessions.
+        env['REPO_ENV_AGENT_EXPECTED_TEST_CWD'] = str(repo)
+        if native_command and invocation is None:
+            raise ValueError('Not a supported literal test invocation')
+        prefix = [sys.executable, '-m', 'pytest']
+        arguments = checked
+        if invocation:
+            runner = invocation['runner']
+            # Preserve every authored interpreter option, including isolated
+            # mode. Recognition must not replace Python startup semantics.
+            prefix = invocation['prefix']
+            arguments = invocation['args']
+            env.update(invocation['env'])
+        env['REPO_ENV_PROBE_REPORT'] = str(report_path)
+        env['REPO_ENV_PROBE_MODE'] = mode
+        env['REPO_ENV_SOURCE_ROOT'] = str(source_root or repo)
+        env['REPO_ENV_STARTUP_REPORTS'] = temp
+        _startup_sitecustomize(temp_path / 'sitecustomize.py')
+        collection_path = temp_path / 'collection.json'
+        # Keep the full selection out of frequently rewritten progress reports.
+        env.pop('REPO_ENV_PROBE_COLLECTION', None)
+        if runner == 'pytest' or (mode == 'collect' and collection_output is not None):
+            env['REPO_ENV_PROBE_COLLECTION'] = str(collection_path)
+        if mode == 'run' and per_test_timeout and runner == 'pytest':
+            env['REPO_ENV_PYTEST_LEDGER'] = str(temp_path / 'case-results')
+        env['REPO_ENV_PER_TEST_TIMEOUT'] = str(per_test_timeout)
+        env['PYTHONPATH'] = os.pathsep.join([temp, env.get('PYTHONPATH', '')]).rstrip(os.pathsep)
+        argv = prefix + ['-p', plugin, '--color=no', '--tb=short']
+        if mode == 'collect':
+            argv.append('--collect-only')
+        argv.extend(arguments)
+        if invocation and runner == 'unittest':
+            env.pop('REPO_ENV_UNITTEST_OWNER', None)
+            env['REPO_ENV_UNITTEST_MODE'] = mode
+            env['REPO_ENV_UNITTEST_PARALLEL'] = '1' if invocation['parallel'] else '0'
+            env['REPO_ENV_DJANGO'] = '1' if invocation.get('django') else '0'
+            _startup_sitecustomize(temp_path / 'sitecustomize.py', 'probe._install_unittest_hooks()\n')
+            argv = invocation['prefix'] + invocation['args']
+            if invocation.get('commands'):
+                commands = invocation['commands']
+                if mode == 'collect':
+                    commands = commands[:invocation['test_index'] + 1]
+                argv = ['/bin/bash', '-euo', 'pipefail', '-c', ' && '.join(_shell_join(cmd) for cmd in commands)]
+        elif runner == 'unittest':
+            argv = [sys.executable, str(temp_path / f'{plugin}.py'), 'unittest-child',
+                    '--repo', str(repo), '--mode', mode]
+            for root in roots:
+                argv += ['--root', root]
+        def show_progress(elapsed, saved_report=None):
+            saved = saved_report if saved_report is not None else _read_test_report(report_path) or {}
+            active = _active_test_reports(report_path, saved)
+            progress(mode, elapsed_seconds=elapsed,
+                     **{key: saved[key] for key in ('collected', 'completed', 'passed', 'failed',
+                        'errors', 'skipped', 'active_test') if key in saved},
+                     **({'active_tests': [item['active_test'] for item in active[:16]]} if saved.get('parallel') else {}))
+        show_progress(0)
+        # Resolve relative commands/PATH entries in the child's cwd, not in
+        # the controller process that happens to call this function.
+        executable = str(repo / argv[0]) if os.path.dirname(argv[0]) else argv[0]
+        launch_path = os.pathsep.join(str(repo / part) for part in env.get('PATH', os.defpath).split(os.pathsep))
+        launch = {'prefix': list(prefix) if runner == 'pytest' else list(invocation['prefix']) if invocation else argv[:2],
+                  'argv': list(argv), 'cwd': str(repo),
+                  'resolved_executable': shutil.which(executable, path=launch_path),
+                  'console_entry': bool(invocation and Path(invocation['prefix'][0]).name in {'pytest', 'py.test'}),
+                  'arguments': list(arguments)}
+        test_deadlines = _TestDeadlinePolicy(temp_path, timeout)
+        result, snapshot = _command_with_test_continuation(argv, root=temp_path,
+                         cwd=str(repo), timeout=timeout, env=env, on_progress=show_progress,
+                         test_deadlines=test_deadlines,
+                         watchdog=(lambda: _test_deadline(report_path, test_deadlines)) if mode == 'run' and per_test_timeout else None)
+        launch.update(_startup_processes(temp_path, result))
+        report = dict(collected=0, passed=0, failed=0, errors=0, skipped=0, failures=[])
+        # Freeze the aggregate at the deadline. A stack-dump signal may let a
+        # blocked system call return before the following process-group kill;
+        # that race must not turn the timed-out test into a passing result.
+        parsed = snapshot if snapshot is not None else _read_test_report(report_path)
+        available = parsed is not None
+        report.update(_apply_case_ledger(parsed or {}, temp_path))
+        show_progress(result.get('duration_seconds', 0), report)
+        if report.get('timed_out_tests') and result.get('returncode') in (0, 5):
+            result['returncode'] = 1
+        result = {'schema_version': 2, 'kind': runner, 'mode': mode,
+                **({'command': native_command, 'native_command': True} if native_command else {}),
+                **report, **result, 'report_available': available,
+                'report_complete': bool(report.get('report_complete')) and not result['timed_out'],
+                'launch': launch}
+        _check_test_counts(result)
+        if mode == 'collect' and collection_output is not None:
+            nodeids = json.loads(collection_path.read_text(encoding='utf-8')) if collection_path.is_file() else []
+            manifest = {
+                'schema_version': 1, 'runner': runner, 'command': native_command or _shell_join(argv),
+                'roots': roots, 'nodeids': nodeids,
+                'parameter_identities': {'schema_version': 1,
+                    'selection_sha256': result.get('selection_sha256'),
+                    'records': list(_read_parameter_identities(collection_path, nodeids).items())},
+                'selection_complete': (result['report_complete'] and result['returncode'] in (0, 5)
+                                       and len(nodeids) == result['collected']),
+                **{key: result[key] for key in ('collected', 'deselected', 'skipped', 'errors',
+                    'selection_sha256', 'report_available', 'report_complete', 'returncode',
+                    'timed_out', 'failures', 'skip_reasons') if key in result},
+            }
+            collection_output.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        return result
+
+
+def _unittest_child(repo, mode, roots):
+    # The direct adapter must bind passive HTTP receipts and timeout archives
+    # to its interpreter, just like native unittest and pytest sessions.
+    _REPORT.update(python_executable=sys.executable, python_prefix=sys.prefix)
+    sys.path.insert(0, str(repo))
+    _start_import_observation(os.environ.get('REPO_ENV_SOURCE_ROOT') or repo)
+    suite = unittest.TestSuite()
+    discovery_errors = []
+    for root in roots or ['.']:
+        loader = unittest.TestLoader()
+        path = repo / root
+        if path.is_file():
+            module = path.relative_to(repo).with_suffix('').as_posix().replace('/', '.')
+            suite.addTests(loader.loadTestsFromName(module))
+        else:
+            top = str(repo) if path == repo or (path / '__init__.py').exists() else None
+            suite.addTests(loader.discover(str(path), top_level_dir=top))
+        discovery_errors.extend(loader.errors)
+
+    def flatten(tests):
+        for test in tests:
+            if isinstance(test, unittest.TestSuite):
+                yield from flatten(test)
+            else:
+                yield test
+    cases = list(flatten(suite))
+    _UNITTEST_SELECTION[:] = [case.id() for case in cases]
+    _REPORT['collected'] = len(cases)
+    _selection([case.id() for case in cases])
+    _flush_report(force=True)
+    if mode == 'collect':
+        _REPORT['errors'] = _unittest_collection_failures(cases, discovery_errors)
+        code = 2 if _REPORT['errors'] else 0 if cases else 5
+    else:
+        class Result(unittest.TextTestResult):
+            def startTest(self, test):
+                super().startTest(test)
+                _unittest_start(self, test)
+            def stopTest(self, test):
+                _unittest_stop(self, test)
+                super().stopTest(test)
+            def addSuccess(self, test):
+                super().addSuccess(test); _unittest_outcome(self, test, 'passed')
+            def addSkip(self, test, reason):
+                super().addSkip(test, reason); _unittest_outcome(self, test, 'skipped')
+                _record_skip(test.id(), 'call', reason)
+            def addExpectedFailure(self, test, err):
+                super().addExpectedFailure(test, err); _unittest_outcome(self, test, 'xfailed')
+            def addUnexpectedSuccess(self, test):
+                super().addUnexpectedSuccess(test); _unittest_outcome(self, test, 'xpassed')
+            def record_error(self, test, err, category, parent=None):
+                _unittest_outcome(self, parent or test, category)
+                _record_unittest_failure(test, 'call' if category == 'failed' else 'setup',
+                                         self._exc_info_to_string(err, test))
+                _flush_report()
+            def addError(self, test, err):
+                super().addError(test, err); self.record_error(test, err, 'errors')
+            def addFailure(self, test, err):
+                super().addFailure(test, err); self.record_error(test, err, 'failed')
+            def addSubTest(self, test, subtest, err):
+                super().addSubTest(test, subtest, err)
+                if err is not None:
+                    self.record_error(subtest, err, 'failed' if issubclass(err[0], test.failureException) else 'errors', test)
+        result = unittest.TextTestRunner(resultclass=Result, verbosity=1).run(suite)
+        code = 0 if result.wasSuccessful() and cases else 5 if not cases else 1
+    _REPORT['report_complete'] = True
+    _flush_report(force=True)
+    return code
+
+
+def repair_check(targets: list[dict]) -> dict:
+    """Execute bounded probes for failures observed in the previous candidate."""
+    if not isinstance(targets, list) or len(targets) > 256:
+        raise ValueError('repair targets must be a list of at most 256 items')
+    checks, failures = [], []
+    for target in targets:
+        kind, name = target.get('kind'), target.get('name')
+        if kind not in {'executable', 'import', 'library', 'system_package'}:
+            continue
+        if target.get('requires_behavior_review') or target.get('requires_ownership_review'):
+            checks.append({'target': target, 'ok': False, 'status': 'not_run',
+                           'reason': 'Behavior or execution ownership must be established before probing.'})
+            continue
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_./+:-]{1,160}', name):
+            raise ValueError('Invalid repair target name')
+        interpreter = target.get('python') or sys.executable
+        if not isinstance(interpreter, str) or not Path(interpreter).is_absolute():
+            raise ValueError('Repair interpreter must be an absolute path')
+        if kind == 'library':
+            if not re.fullmatch(r'lib[A-Za-z0-9_.+-]+\.so(?:\.[0-9]+)*', name):
+                raise ValueError('Invalid library SONAME')
+            result = command([interpreter, '-c',
+                'import ctypes,sys; ctypes.CDLL(sys.argv[1]); print(sys.argv[1])', name], timeout=20)
+        elif kind == 'system_package':
+            if target.get('manager') != 'apt' or not re.fullmatch(r'[a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?', name):
+                raise ValueError('Invalid system package target')
+            result = command(['dpkg-query', '-W', '-f=${Status}', name], timeout=10)
+            if result.get('returncode') == 0 and result.get('stdout', '').strip() != 'install ok installed':
+                result.update(returncode=1, stderr='Package is not fully installed: ' + name)
+        elif kind == 'executable':
+            # An executable in the controller's main venv does not prove the
+            # tool is present in the failing Nox/tox session.
+            found = shutil.which(name, path=str(Path(interpreter).parent)) if target.get('python') else shutil.which(name)
+            result = {'returncode': 0 if found else 1, 'stderr': '' if found else 'Executable missing: ' + name,
+                      'resolved_path': found}
+            if found and name.rsplit('/', 1)[-1] == 'git':
+                result.update(command([found, '--version'], timeout=10))
+                if result.get('returncode') == 0 and not result.get('stdout', '').startswith('git version '):
+                    result.update(returncode=1, stderr='Git version probe returned unexpected output')
+        else:
+            result = command([interpreter, '-c',
+                'import importlib,sys; importlib.import_module(sys.argv[1])', name], timeout=20)
+        ok = result.get('returncode') == 0 and not result.get('timed_out') and not result.get('infrastructure_error')
+        checks.append({'target': target, 'ok': ok, **result})
+        if not ok:
+            failures.append({'nodeid': target['id'], 'traceback': result.get('stderr', '')[-2500:],
+                             'python': interpreter, 'python_executable': interpreter,
+                             'environment': str(Path(interpreter).parent.parent),
+                             **{key: target[key] for key in ('session', 'command') if key in target}})
+    failed_targets = [item['target'] for item in checks if not item['ok']]
+    return {'kind': 'repair_check', 'ok': not failed_targets, 'returncode': 1 if failed_targets else 0,
+            'checks': checks, 'failed_targets': failed_targets, 'failures': failures}
+
+
+SOURCE_SYMLINK_POLICY = 'preserve-no-follow-v1'
+
+
+class SourceAccessError(OSError):
+    """A source object cannot be accessed without crossing its trust boundary."""
+
+
+class SourceTree:
+    """Descriptor-relative access to a controller-owned source root.
+
+    The root's ancestors belong to the controller. Below that root every
+    directory is opened with O_NOFOLLOW, including after a concurrent rename.
+    Keep this implementation in the standalone probe so host and container
+    integrity checks have exactly the same boundary.
+    """
+    def __init__(self, root):
+        self.root = Path(root)
+        self.fd = None
+
+    def __enter__(self):
+        if not all(hasattr(os, flag) for flag in ('O_DIRECTORY', 'O_NOFOLLOW')):
+            raise SourceAccessError('Safe source access requires descriptor-relative no-follow operations')
+        self.fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        return self
+
+    def __exit__(self, *exc):
+        os.close(self.fd)
+        self.fd = None
+
+    @staticmethod
+    def parts(relative):
+        if (not isinstance(relative, str) or not relative or '\x00' in relative
+                or relative.startswith('/') or '..' in relative.split('/')):
+            raise SourceAccessError('Invalid relative source path: ' + repr(relative))
+        return [part for part in relative.split('/') if part not in ('', '.')]
+
+    @contextmanager
+    def directory(self, relative='.'):
+        parts = self.parts(relative)
+        fd = os.dup(self.fd)
+        try:
+            for part in parts:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            yield fd
+        finally:
+            os.close(fd)
+
+    @contextmanager
+    def parent(self, relative):
+        parts = self.parts(relative)
+        if not parts:
+            raise SourceAccessError('Expected a source entry, not the root')
+        with self.directory('/'.join(parts[:-1]) or '.') as fd:
+            yield fd, parts[-1]
+
+    def stat(self, relative):
+        if relative == '.':
+            return os.fstat(self.fd)
+        with self.parent(relative) as (fd, name):
+            return os.stat(name, dir_fd=fd, follow_symlinks=False)
+
+    def readlink(self, relative):
+        with self.parent(relative) as (fd, name):
+            return os.readlink(name, dir_fd=fd)
+
+    @contextmanager
+    def open_file(self, relative):
+        with self.parent(relative) as (fd, name):
+            opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(opened, 'rb') as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                raise SourceAccessError('Source entry is not a regular file: ' + relative)
+            yield stream
+            after = os.fstat(stream.fileno())
+            if (before.st_ino, before.st_size, before.st_mtime_ns, before.st_mode) != (
+                    after.st_ino, after.st_size, after.st_mtime_ns, after.st_mode):
+                raise SourceAccessError('Source file changed while being read: ' + relative)
+
+    def read_bytes(self, relative, limit=16 * 1024 * 1024):
+        with self.open_file(relative) as stream:
+            if os.fstat(stream.fileno()).st_size > limit:
+                raise SourceAccessError('Source file exceeds read limit: ' + relative)
+            data = stream.read(limit + 1)
+            if len(data) > limit:
+                raise SourceAccessError('Source file exceeds read limit: ' + relative)
+            return data
+
+    def digest(self, relative):
+        with self.open_file(relative) as stream:
+            mode = stat.S_IMODE(os.fstat(stream.fileno()).st_mode)
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(chunk)
+        return {'sha256': digest.hexdigest(), 'mode': mode}
+
+    def entries(self, relative='.', limit=None):
+        with self.directory(relative) as fd:
+            with os.scandir(fd) as entries:
+                if limit is not None:
+                    entries = heapq.nsmallest(limit, entries, key=lambda entry: entry.name)
+                return sorted((entry.name, entry.stat(follow_symlinks=False)) for entry in entries)
+
+    def walk(self, relative='.', onerror=None):
+        pending = [relative]
+        while pending:
+            relative = pending.pop()
+            try:
+                entries = self.entries(relative)
+            except OSError as exc:
+                if onerror is None:
+                    raise
+                onerror(relative, exc)
+                continue
+            dirs = [name for name, info in entries if stat.S_ISDIR(info.st_mode)]
+            files = [name for name, info in entries if not stat.S_ISDIR(info.st_mode)]
+            yield relative, dirs, files
+            prefix = '' if relative == '.' else relative + '/'
+            pending.extend(prefix + name for name in reversed(dirs))
+
+    def resolve_relative(self, relative, *, missing_ok=False):
+        """Resolve internal aliases only; never stat an absolute/escaped target."""
+        pending = deque(self.parts(relative))
+        resolved, followed = [], 0
+        while pending:
+            part = pending.popleft()
+            if part in ('', '.'):
+                continue
+            if part == '..':
+                if not resolved:
+                    raise SourceAccessError('Source link escapes root: ' + relative)
+                resolved.pop()
+                continue
+            candidate = '/'.join(resolved + [part])
+            try:
+                info = self.stat(candidate)
+            except FileNotFoundError:
+                if not missing_ok:
+                    raise
+                info = None
+            if info is not None and stat.S_ISLNK(info.st_mode):
+                followed += 1
+                if followed > 40:
+                    raise SourceAccessError('Source link cycle or depth limit: ' + relative)
+                target = self.readlink(candidate)
+                if target.startswith('/'):
+                    raise SourceAccessError('Absolute source link is not readable on the host: ' + relative)
+                pending.extendleft(reversed(target.split('/')))
+            else:
+                if info is not None and pending and not stat.S_ISDIR(info.st_mode):
+                    raise SourceAccessError('Source path crosses a non-directory: ' + relative)
+                resolved.append(part)
+        return '/'.join(resolved) or '.'
+
+
+def source_text(root, relative, limit=256_000, *, internal_links=False):
+    """Bounded static evidence; external aliases are never materialized."""
+    with SourceTree(root) as tree:
+        if internal_links:
+            relative = tree.resolve_relative(relative)
+        return tree.read_bytes(relative, limit).decode('utf-8', errors='replace')
+
+
+def git_index_stat_digest(data: bytes) -> str | None:
+    """Fingerprint an index excluding *only* entry stat-cache fields.
+
+    Parse v2/v3/v4 directly, without Git, config, gitfiles or environment-based
+    redirects. Keep modes, OIDs, stages, all flags, raw path bytes and extensions.
+    Validate the trailing SHA-1/SHA-256 checksum before considering a refresh.
+    Unsupported/corrupt/split indexes retain the ordinary exact-byte check.
+    """
+    if len(data) > 64_000_000 or len(data) < 32 or data[:4] != b'DIRC':
+        return None
+    version, count = struct.unpack('>II', data[4:12])
+    if version not in (2, 3, 4):
+        return None
+    hash_size = next((size for size, algorithm in ((20, hashlib.sha1), (32, hashlib.sha256))
+                      if len(data) >= 12 + size and algorithm(data[:-size]).digest() == data[-size:]), None)
+    if hash_size is None:
+        return None
+    end, offset, previous = len(data) - hash_size, 12, b''
+    if count > (end - offset) // (42 + hash_size):
+        return None
+    digest = hashlib.sha256(b'git-index-stat-v1\0' + bytes([hash_size]) + data[:12])
+    for _ in range(count):
+        start = offset
+        offset += 42 + hash_size
+        if offset > end:
+            return None
+        flags = int.from_bytes(data[offset - 2:offset], 'big')
+        if flags & 0x4000:
+            if version == 2:
+                return None
+            offset += 2
+            if offset > end:
+                return None
+        remove = 0
+        if version == 4:
+            # OFS_DELTA varint: each continuation adds one before shifting.
+            for _ in range(10):
+                if offset >= end:
+                    return None
+                byte = data[offset]
+                offset += 1
+                remove = (remove << 7) + (byte & 0x7f)
+                if not byte & 0x80:
+                    break
+                remove += 1
+            else:
+                return None
+            if remove > len(previous):
+                return None
+        nul = data.find(b'\0', offset, end)
+        if nul < 0:
+            return None
+        name = (previous[:len(previous) - remove] if version == 4 else b'') + data[offset:nul]
+        if (not name or name.startswith(b'/') or
+                any(part in (b'', b'.', b'..', b'.git') for part in name.split(b'/')) or
+                flags & 0xfff != min(len(name), 0xfff)):
+            return None
+        previous = name
+        offset = nul + 1
+        if version != 4:
+            offset = start + ((offset - start + 7) // 8) * 8
+            if offset > end or any(data[nul:offset]):
+                return None
+        # ctime/mtime/dev/ino/uid/gid/size are cache; mode is staged state.
+        digest.update(data[start + 24:start + 28])
+        digest.update(data[start + 40:offset])
+    while offset < end:
+        if offset + 8 > end:
+            return None
+        signature = data[offset:offset + 4]
+        size = int.from_bytes(data[offset + 4:offset + 8], 'big')
+        finish = offset + 8 + size
+        # Mandatory extensions (e.g. split/sparse indexes) need their own
+        # semantics; never silently omit their referenced data.
+        if not 65 <= signature[0] <= 90 or finish > end:
+            return None
+        digest.update(data[offset:finish])
+        offset = finish
+    return digest.hexdigest()
+
+
+def git_index_entries(root: Path) -> str | None:
+    """Ignore Git's stat-cache refresh while protecting staged paths/modes/OIDs."""
+    if not shutil.which('git'):
+        return None
+    try:
+        # Git consumes its metadata itself; never give it linked metadata.
+        with SourceTree(root) as tree:
+            for directory, _, files in tree.walk('.git'):
+                if any(stat.S_ISLNK(tree.stat(directory + '/' + name).st_mode) for name in files):
+                    return None
+        result = command(['git', '--no-optional-locks', '-c', 'core.hooksPath=/dev/null',
+                          '-c', 'core.fsmonitor=false', 'ls-files', '--stage', '-z'],
+                         cwd=str(root), timeout=20,
+                         output_limit=16_000_000,
+                         env={**os.environ, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull})
+        if result['returncode'] == 0 and not result['timed_out'] and not result['output_truncated']:
+            return hashlib.sha256(result['stdout'].encode()).hexdigest()
+    except OSError:
+        pass
+    return None
+
+
+def _generated_virtualenv(path: Path, *, source_tree=None, relative='.') -> dict | None:
+    """Recognize a newly created Python environment without running its code.
+
+    A directory name or a pyvenv.cfg alone is not sufficient. The caller also
+    excludes every directory containing original source or Git metadata.
+    """
+    config = path / 'pyvenv.cfg'
+    try:
+        info = source_tree.stat(relative + '/pyvenv.cfg') if source_tree else config.lstat()
+        if ((not source_tree and path.is_symlink()) or not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1 or not 0 < info.st_size <= 16384):
+            return None
+        data = source_tree.read_bytes(relative + '/pyvenv.cfg', 16384) if source_tree else config.read_bytes()
+        values = {}
+        for line in data.decode('utf-8').splitlines():
+            key, separator, value = line.partition('=')
+            if separator:
+                key = key.strip().lower()
+                if key in values:
+                    return None
+                values[key] = value.strip()
+        version = re.fullmatch(r'(\d+)\.(\d+)(?:\.[\w.]+)?',
+                               values.get('version', values.get('version_info', '')))
+        if (not version or not Path(values.get('home', '')).is_absolute()
+                or values.get('include-system-site-packages', '').lower() not in {'true', 'false'}):
+            return None
+        layouts = [('bin', 'python', 'lib', 'python' + version[1] + '.' + version[2]),
+                   ('bin', 'python', 'lib', 'python' + version[1] + '.' + version[2] + 't'),
+                   ('Scripts', 'python.exe', 'Lib', '')]
+        for scripts, executable, library, version_dir in layouts:
+            ancestors = [path / scripts, path / library]
+            if version_dir:
+                ancestors.append(path / library / version_dir)
+            packages = ancestors[-1] / 'site-packages'
+            if source_tree:
+                valid_directories = all(stat.S_ISDIR(source_tree.stat(
+                    relative + '/' + p.relative_to(path).as_posix()).st_mode) for p in [*ancestors, packages])
+            else:
+                valid_directories = all(not p.is_symlink() and p.is_dir() for p in [*ancestors, packages])
+            if not valid_directories:
+                continue
+            python = path / scripts / executable
+            # Standard venvs may link their interpreter to the base Python.
+            # This is the existing availability check for a newly generated
+            # runtime environment, not admission of a baseline source link.
+            # A dangling interpreter must not create an artifact exemption.
+            executable_valid = python.is_file() and (os.name == 'nt' or os.access(python, os.X_OK))
+            if executable_valid:
+                return {'kind': 'python_virtualenv',
+                        'configuration_sha256': hashlib.sha256(data).hexdigest()}
+    except (OSError, ValueError, UnicodeError, RuntimeError):
+        pass
+    return None
+
+
+def _ci_digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def ci_artifact_manifest(manifest, contract, ledger):
+    """Overlay a separately attested execution prefix, never replace originals."""
+    if (not isinstance(ledger, dict) or ledger.get('schema_version') != 1
+            or contract.get('schema_version') != 1
+            or contract.get('source_manifest_sha256') != _ci_digest(manifest)
+            or ledger.get('contract_sha256') != _ci_digest(contract)
+            or type(ledger.get('completed_steps')) is not int
+            or not 0 <= ledger['completed_steps'] <= len(contract['steps'])
+            or not isinstance(ledger.get('files'), dict)
+            or not isinstance(ledger.get('directories'), dict)
+            or not isinstance(ledger.get('receipts'), list)
+            or len(ledger['receipts']) != ledger['completed_steps']):
+        raise ValueError('Invalid CI generated-file ledger binding')
+    files = ledger['files']
+    seen = set()
+    for index, receipt in enumerate(ledger['receipts']):
+        paths = receipt.get('paths')
+        if (receipt.get('step') != index or not isinstance(paths, list)
+                or any(not isinstance(p, str) for p in paths)
+                or len(set(paths)) != len(paths) or seen.intersection(paths)
+                or paths and not contract['steps'][index].get('source')):
+            raise ValueError('Invalid CI generated-file step receipt')
+        seen.update(paths)
+    if seen != set(files) or len(files) > 4000:
+        raise ValueError('Incomplete CI generated-file receipts')
+    result = copy.deepcopy(manifest)
+    for path, state in files.items():
+        if (not path or str(PurePosixPath(path)) != path or PurePosixPath(path).is_absolute()
+                or '..' in PurePosixPath(path).parts or '.git' in PurePosixPath(path).parts
+                or path in manifest['files'] or path in manifest.get('directories', {})
+                or not isinstance(state, dict) or set(state) != {'sha256', 'mode'}
+                or not re.fullmatch(r'[a-f0-9]{64}', str(state.get('sha256')))
+                or type(state.get('mode')) is not int or not 0 <= state['mode'] <= 0o777):
+            raise ValueError('CI generated file overlaps protected source or has invalid identity')
+        result['files'][path] = state
+    for path, mode in ledger['directories'].items():
+        if (not isinstance(path, str) or path in manifest.get('directories', {})
+                or path in manifest['files'] or path == '.' or PurePosixPath(path).is_absolute()
+                or '..' in PurePosixPath(path).parts or '.git' in PurePosixPath(path).parts
+                or str(PurePosixPath(path)) != path
+                or type(mode) is not int or not 0 <= mode <= 0o777
+                or not any(path in [p.as_posix() for p in PurePosixPath(f).parents] for f in files)):
+            raise ValueError('Invalid CI generated directory')
+        result.setdefault('directories', {})[path] = mode
+    return result
+
+
+def audit_ci_artifacts(root, manifest, contract, previous, step, *, command_succeeded=True):
+    """Attribute only new ordinary files to a successful exact CI step.
+
+    Existing source and earlier generated files must pass their full original
+    hash/type/mode checks. Partial generation, links and mixed changes fail
+    atomically. The caller owns and retains the ledger outside project control.
+    """
+    if previous is None:
+        previous = {'schema_version': 1, 'contract_sha256': _ci_digest(contract),
+                    'completed_steps': 0, 'files': {}, 'directories': {}, 'receipts': []}
+    expected = ci_artifact_manifest(manifest, contract, previous)
+    if type(step) is not int or step != previous['completed_steps'] or step >= len(contract['steps']):
+        raise ValueError('CI generated-file audit is out of execution order')
+    result = verify_tree(root, expected)
+    additions = result.get('added', [])
+    if result.get('error') or set(result.get('changed', [])) != set(additions):
+        return {**result, 'ci_generated_files': {'status': 'rejected', 'step': step}}
+    allowed = command_succeeded and bool(contract['steps'][step].get('source'))
+    if additions and not allowed:
+        return {**result, 'ci_generated_files': {'status': 'rejected', 'step': step}}
+    ledger = copy.deepcopy(previous)
+    try:
+        if len(ledger['files']) + len(additions) > 4000:
+            raise ValueError('CI generated-file count exceeds observation limit')
+        total_bytes = 0
+        with SourceTree(root) as tree:
+            for path in additions:
+                info = tree.stat(path)
+                total_bytes += info.st_size
+                if ('.git' in PurePosixPath(path).parts or not stat.S_ISREG(info.st_mode)
+                        or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) & 0o7000
+                        or total_bytes > 64 * 1024 * 1024):
+                    raise ValueError('CI generated file is linked, special, privileged or exceeds observation limit: ' + path)
+                ledger['files'][path] = tree.digest(path)
+                for parent in PurePosixPath(path).parents:
+                    name = parent.as_posix()
+                    if name == '.' or name in expected.get('directories', {}):
+                        continue
+                    info = tree.stat(name)
+                    if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o7000:
+                        raise ValueError('Unsafe CI generated directory: ' + name)
+                    ledger['directories'][name] = stat.S_IMODE(info.st_mode)
+        ledger['completed_steps'] += 1
+        ledger['receipts'].append({'step': step, 'paths': sorted(additions)})
+        checked = verify_tree(root, ci_artifact_manifest(manifest, contract, ledger))
+        if not checked['ok']:
+            return checked
+    except (OSError, ValueError) as exc:
+        return {**result, 'ok': False, 'error': str(exc)}
+    return {**checked, 'ci_generated_files': {'status': 'recorded', 'step': step,
+            'added': sorted(additions), 'source': contract['steps'][step].get('source')}, 'ledger': ledger}
+
+
+def verify_tree(root: Path, manifest: dict, *, allow_generated: bool = True,
+                require_generated_copies: bool = False) -> dict:
+    try:
+        with SourceTree(root) as tree:
+            return _verify_source_tree(tree, Path(os.path.abspath(root)), manifest,
+                                       allow_generated=allow_generated,
+                                       require_generated_copies=require_generated_copies)
+    except OSError as exc:
+        return {'kind': 'integrity', 'ok': False, 'checked': 0, 'changed': ['.'],
+                'added': [], 'error': 'Unsafe or unavailable source tree: ' + str(exc)}
+
+
+def _verify_source_tree(tree, root, manifest, *, allow_generated, require_generated_copies):
+    if not isinstance(manifest, dict):
+        raise ValueError('Source manifest must be an object')
+    policy = manifest.get('symlink_policy') if 'schema_version' in manifest else None
+    if policy not in (None, SOURCE_SYMLINK_POLICY):
+        raise ValueError('Unsupported source symlink policy')
+    version = manifest.get('schema_version')
+    generated = []
+    build_dirs, extensions = [], []
+    directories = {}
+    git_index = manifest.get('git_index') if version == 3 else None
+    git_indices = dict(manifest.get('git_indices', {})) if version == 3 else {}
+    index_stat_caches = manifest.get('git_index_stat_caches', {}) if version == 3 else {}
+    if git_index is not None:
+        git_indices['.'] = git_index
+    optional_copies = manifest.get('generated_copies', {}) if version == 3 else {}
+    declared_hooks = manifest.get('declared_git_hooks', {}) if version == 3 else {}
+    if not isinstance(declared_hooks, dict) or len(declared_hooks) > 64:
+        raise ValueError('Invalid declared Git hooks')
+    for path, hook in declared_hooks.items():
+        if (not isinstance(path, str) or not re.fullmatch(r'\.git/hooks/[A-Za-z0-9][A-Za-z0-9_-]*', path)
+                or not isinstance(hook, dict) or set(hook) != {'link', 'target', 'declaration'}
+                or any(not isinstance(value, str) for value in hook.values())
+                or not re.fullmatch(r'[A-Za-z0-9_./-]+', hook['link']) or hook['link'].startswith('/')
+                or posixpath.normpath(posixpath.join('.git/hooks', hook['link'])) != hook['target']
+                or hook['target'].startswith('../') or hook['target'] == '..'
+                or '.git' in PurePosixPath(hook['target']).parts
+                or hook['declaration'] not in {'GNUmakefile', 'makefile', 'Makefile'}
+                or path in manifest.get('files', {}) or '.git/hooks' not in manifest.get('directories', {})
+                or set(manifest.get('files', {}).get(hook['target'], {})) != {'sha256', 'mode'}
+                or set(manifest.get('files', {}).get(hook['declaration'], {})) != {'sha256', 'mode'}):
+            raise ValueError('Invalid declared Git hook binding')
+        mode = manifest['files'][hook['target']]['mode']
+        if type(mode) is not int or not mode & 0o111 or mode & 0o7000:
+            raise ValueError('Declared Git hook target is not an ordinary executable')
+    if isinstance(version, int):
+        if version not in (2, 3) or not isinstance(manifest.get('files'), dict):
+            raise ValueError('Unsupported source manifest schema')
+        directories = manifest.get('directories', {}) if version == 3 else {}
+        if not isinstance(directories, dict):
+            raise ValueError('Invalid source directories')
+        generated = manifest.get('generated_paths', [])
+        if not isinstance(generated, list) or any(not isinstance(p, str) or Path(p).is_absolute() or '..' in Path(p).parts for p in generated):
+            raise ValueError('Invalid generated source paths')
+        build_dirs, extensions = manifest.get('generated_directories', []), manifest.get('native_extensions', [])
+        for paths in (build_dirs, extensions):
+            if (not isinstance(paths, list) or any(not isinstance(p, str) or not p or p == '.'
+                    or Path(p).is_absolute() or '..' in Path(p).parts or '.git' in Path(p).parts for p in paths)):
+                raise ValueError('Invalid native build output paths')
+        manifest = dict(manifest['files'])
+        if (not isinstance(index_stat_caches, dict) or any(
+                not isinstance(path, str) or Path(path).name != 'index' or '.git' not in Path(path).parts
+                or path not in manifest or set(manifest[path]) != {'sha256', 'mode'}
+                or not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{64}', value)
+                for path, value in index_stat_caches.items())):
+            raise ValueError('Invalid Git index stat-cache contract')
+        if not isinstance(optional_copies, dict):
+            raise ValueError('Invalid generated source copies')
+        for relative, expected in optional_copies.items():
+            if (not isinstance(relative, str) or Path(relative).is_absolute() or '..' in Path(relative).parts
+                    or not isinstance(expected, dict) or set(expected) != {'sha256'}):
+                raise ValueError('Invalid generated source copy')
+            if relative in manifest:
+                raise ValueError('Generated copy overlaps immutable source')
+            try:
+                tree.stat(relative)
+                exists = True
+            except FileNotFoundError:
+                exists = False
+            except OSError:
+                exists = True  # Unsafe ancestors must be checked, not ignored.
+            if require_generated_copies or exists:
+                manifest[relative] = expected
+    changed = []
+    for relative, mode in directories.items():
+        if (not isinstance(relative, str) or Path(relative).is_absolute() or '..' in Path(relative).parts
+                or not isinstance(mode, int) or not 0 <= mode <= 0o7777):
+            raise ValueError('Invalid source directory entry')
+        try:
+            info = tree.stat(relative)
+            match = stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == mode
+        except OSError:
+            match = False
+        if not match:
+            changed.append(relative + '/')
+    for relative, expected in manifest.items():
+        if (not isinstance(relative, str) or Path(relative).is_absolute() or
+                '..' in Path(relative).parts or not isinstance(expected, dict) or
+                set(expected) not in ({'link'}, {'sha256'}, {'sha256', 'mode'})):
+            raise ValueError('Invalid source manifest entry')
+        try:
+            if "link" in expected:
+                if not isinstance(expected['link'], str):
+                    raise ValueError('Invalid source link target')
+                match = stat.S_ISLNK(tree.stat(relative).st_mode) and tree.readlink(relative) == expected['link']
+                if match and policy is None:
+                    tree.resolve_relative(relative, missing_ok=True)
+            else:
+                actual = tree.digest(relative)
+                match = actual['sha256'] == expected['sha256']
+                if not match and allow_generated and relative in index_stat_caches:
+                    match = git_index_stat_digest(tree.read_bytes(relative, 64_000_000)) == index_stat_caches[relative]
+                if 'mode' in expected:
+                    match = match and actual['mode'] == expected['mode']
+            if not match:
+                changed.append(relative)
+        except (OSError, RuntimeError):
+            changed.append(relative)
+    added = []
+    present_hooks = []
+    for path in declared_hooks:
+        try:
+            if stat.S_ISDIR(tree.stat(path).st_mode):
+                changed.append(path + '/')
+        except FileNotFoundError:
+            pass
+    environments = []
+    original_directories = set(directories)
+    for relative in manifest:
+        original_directories.update(parent.as_posix() for parent in Path(relative).parents)
+    for git_root, git_index in git_indices.items():
+        if not isinstance(git_root, str) or Path(git_root).is_absolute() or '..' in Path(git_root).parts:
+            raise ValueError('Invalid Git metadata root')
+        git_directory = root / git_root
+        relative_index = (Path(git_root) / '.git/index').as_posix()
+        relative_config = (Path(git_root) / '.git/config').as_posix()
+        try:
+            actual = hashlib.sha256(tree.read_bytes(relative_index, 64_000_000)).hexdigest()
+            mode = stat.S_IMODE(tree.stat(relative_index).st_mode)
+            same = actual == git_index['sha256'] and mode == git_index['mode']
+            if not same and allow_generated and not any(
+                    p.startswith((Path(git_root) / '.git').as_posix() + '/') for p in changed):
+                if 'stat_cache_sha256' in git_index:
+                    same = bool(git_index['stat_cache_sha256'] and
+                                git_index_stat_digest(tree.read_bytes(relative_index, 64_000_000)) == git_index['stat_cache_sha256']
+                                and mode == git_index['mode'])
+                else:
+                    # Old manifests retain their original contract, including
+                    # exact-byte protection for their submodule indexes.
+                    same = bool(git_index.get('entries_sha256') and git_index_entries(git_directory) == git_index['entries_sha256']
+                                and mode == git_index['mode'])
+            if not same:
+                changed.append(relative_index)
+        except (ValueError, OSError, KeyError, TypeError):
+            changed.append(relative_index)
+    if version in (2, 3):
+        artifacts = {'__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.git',
+                     '.venv', 'venv', '.tox', '.nox', '.pixi', 'build', 'dist', '.eggs', 'node_modules'}
+        protected = {'.py', '.pyi', '.pyx', '.pxd', '.so', '.pyd', '.dylib', '.dll', '.rs', '.c', '.cpp', '.h', '.sh', '.toml', '.cfg', '.ini', '.lock', '.yaml', '.yml'}
+        for relative_directory, dirs, files in tree.walk(onerror=lambda path, exc: changed.append(path + '/')):
+            directory = root / relative_directory
+            git_dirs = [root / prefix / '.git' for prefix in git_indices] or [root / '.git']
+            in_git = any(_is_relative_to(Path(directory), git) for git in git_dirs)
+            if (allow_generated and not in_git and relative_directory != '.'
+                    and relative_directory not in original_directories):
+                environment = _generated_virtualenv(Path(directory), source_tree=tree, relative=relative_directory)
+                if environment:
+                    environments.append({'path': relative_directory, **environment})
+                    dirs[:] = []
+                    continue
+            dirs[:] = [d for d in dirs if (d != '.git' or version == 3) and
+                       not (Path(directory) in git_dirs and d == 'logs') and
+                       (in_git or (d == '.git' and version == 3) or not allow_generated or
+                        d not in artifacts and not d.endswith(('.egg-info', '.dist-info')))]
+            if allow_generated and not in_git:
+                dirs[:] = [d for d in dirs if (Path(directory) / d).relative_to(root).as_posix() not in build_dirs]
+            for name in files:
+                path = Path(directory) / name
+                relative = path.relative_to(root).as_posix()
+                if relative in manifest:
+                    continue
+                try:
+                    info = tree.stat(relative)
+                except OSError:
+                    added.append(relative)
+                    continue
+                regular = stat.S_ISREG(info.st_mode)
+                link = stat.S_ISLNK(info.st_mode)
+                if (allow_generated and relative in declared_hooks and link
+                        and tree.readlink(relative) == declared_hooks[relative]['link']):
+                    # The target and declaring Makefile still undergo their
+                    # original hash/mode checks above. No other Git entry is
+                    # exempt, and an existing hook can never be overwritten.
+                    present_hooks.append(relative)
+                    continue
+                if (version == 3 and regular and (any(path == git / 'index' for git in git_dirs)
+                                                   or in_git and name.endswith('.lock'))):
+                    continue
+                if allow_generated and relative in generated and regular:
+                    continue
+                if (allow_generated and not in_git and regular and any(
+                            re.fullmatch(re.escape(stem) + r'(?:\.[A-Za-z0-9_-]+)?\.(?:so|pyd|dylib)', relative)
+                            for stem in extensions)):
+                    continue
+                if (in_git or not allow_generated or link or not regular or path.suffix in protected or
+                        re.search(r'\.so(?:\.\d+)+$', name) or
+                        info.st_mode & 0o111 or name in {
+                            'Makefile', 'Pipfile', '.coveragerc', '.gitattributes', '.gitmodules'}):
+                    added.append(relative)
+        changed.extend(sorted(added))
+    return {"kind": "integrity", "ok": not changed, "checked": len(manifest), "changed": changed,
+            'schema_version': version or 1, 'git_metadata_protected': version == 3,
+            'symlink_policy': policy or 'legacy-internal-only',
+            "added": sorted(added),
+            **({'declared_git_hooks': sorted(present_hooks)} if present_hooks else {}),
+            **({'generated_environments': environments} if environments else {})}
+
+
+def _artifact_file(root, relative, limit=64 * 1024 * 1024):
+    """Read only regular, unlinked data files; never follow a directory link."""
+    path = root / relative
+    if (Path(relative).is_absolute() or '..' in Path(relative).parts
+            or any(p.is_symlink() for p in [path, *path.parents])
+            or not _is_relative_to(path.resolve(), root)):
+        raise ValueError('Artifact path is not an ordinary repository file')
+    before = path.stat()
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+            or before.st_mode & 0o7111 or before.st_size > limit):
+        raise ValueError('Artifact is linked, executable, special, or exceeds the size limit')
+    with path.open('rb') as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('Artifact exceeds the size limit')
+    after = path.stat()
+    if (before.st_ino, before.st_size, before.st_mtime_ns, before.st_mode) != (
+            after.st_ino, after.st_size, after.st_mtime_ns, after.st_mode):
+        raise ValueError('Artifact changed while being inspected')
+    return data, {'sha256': hashlib.sha256(data).hexdigest(),
+                  'mode': stat.S_IMODE(after.st_mode)}
+
+
+def _artifact_media(relative, data):
+    """Recognize binary image containers, not source files with an image suffix."""
+    suffix = Path(relative).suffix.lower()
+    if suffix == '.png' and data.startswith(b'\x89PNG\r\n\x1a\n') and data.endswith(b'IEND\xaeB`\x82'):
+        return 'png'
+    if suffix in {'.jpg', '.jpeg'} and data.startswith(b'\xff\xd8\xff') and data.endswith(b'\xff\xd9'):
+        return 'jpeg'
+    if suffix == '.gif' and data[:6] in (b'GIF87a', b'GIF89a') and data.endswith(b';'):
+        return 'gif'
+    if (suffix == '.webp' and data[:4] == b'RIFF' and data[8:12] == b'WEBP'
+            and len(data) >= 12 and int.from_bytes(data[4:8], 'little') + 8 == len(data)):
+        return 'webp'
+    return None
+
+
+_ARTIFACT_COMPRESSION_FORMATS = {'.gz': 'gzip', '.bz2': 'bzip2', '.xz': 'xz'}
+_ARTIFACT_DECODE_LIMIT = 64 * 1024 * 1024
+_ARTIFACT_MEMBER_LIMIT = 128
+
+
+def _artifact_decode_budget():
+    # Shared by all compressed fixtures in one pre/post audit. Reaching a bound
+    # leaves affected paths unproven; it never makes the raw manifest pass.
+    return {'bytes': 256 * 1024 * 1024, 'deadline': time.monotonic() + 10}
+
+
+def _artifact_decode_charge(budget, size=0):
+    budget['bytes'] -= size
+    if budget['bytes'] < 0 or time.monotonic() >= budget['deadline']:
+        raise ValueError('Compressed artifact audit resource limit exceeded')
+
+
+def _artifact_compressed_payload(relative, data, budget):
+    """Hash bounded decoded streams, checking EOF/checksums for every member.
+
+    Never extract archives or execute decoded data. Member boundaries are part
+    of the proof, so equal concatenated bytes alone cannot hide a changed first
+    member. Unlike convenience readers, trailing garbage is rejected.
+    """
+    import zlib
+
+    kind = _ARTIFACT_COMPRESSION_FORMATS.get(Path(relative).suffix.lower())
+    if kind is None or not data:
+        raise ValueError('Unsupported or empty compressed stream')
+    _artifact_decode_charge(budget, len(data))
+    digest, total, members = hashlib.sha256(), 0, []
+    decode_errors = (OSError, EOFError, zlib.error)
+    try:
+        if kind == 'gzip':
+            make_decoder = lambda: zlib.decompressobj(16 + zlib.MAX_WBITS)
+        elif kind == 'bzip2':
+            import bz2
+            make_decoder = bz2.BZ2Decompressor
+        else:
+            import lzma
+            make_decoder = lambda: lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=64 * 1024 * 1024)
+            decode_errors += (lzma.LZMAError,)
+    except ImportError as exc:
+        raise ValueError('Compressed artifact decoder unavailable: ' + kind) from exc
+    try:
+        while data:
+            _artifact_decode_charge(budget)
+            if len(members) >= _ARTIFACT_MEMBER_LIMIT:
+                raise ValueError('Compressed artifact member limit exceeded')
+            decoder = make_decoder()
+            member_hash, member_size = hashlib.sha256(), 0
+            pending, offset = b'', 0
+            while True:
+                _artifact_decode_charge(budget)
+                if not pending and (kind == 'gzip' or decoder.needs_input):
+                    pending = data[offset:offset + 65536]
+                    offset += len(pending)
+                chunk = decoder.decompress(pending, min(65536, _ARTIFACT_DECODE_LIMIT - total + 1))
+                _artifact_decode_charge(budget, len(chunk))
+                total += len(chunk)
+                if total > _ARTIFACT_DECODE_LIMIT:
+                    raise ValueError('Compressed artifact decoded size limit exceeded')
+                digest.update(chunk)
+                member_hash.update(chunk)
+                member_size += len(chunk)
+                if decoder.eof:
+                    data = decoder.unused_data + data[offset:]
+                    break
+                if kind == 'gzip':
+                    pending = decoder.unconsumed_tail
+                    exhausted = not pending and offset == len(data) and not chunk
+                else:
+                    pending = b''
+                    exhausted = decoder.needs_input and offset == len(data)
+                if exhausted:
+                    raise ValueError('Incomplete compressed stream')
+            members.append({'sha256': member_hash.hexdigest(), 'bytes': member_size})
+    except decode_errors as exc:
+        raise ValueError('Compressed stream could not be verified: ' + str(exc)[:160]) from exc
+    return {'sha256': digest.hexdigest(), 'bytes': total, 'members': members}
+
+
+def _artifact_compressed_file(root, relative, budget):
+    _artifact_decode_charge(budget)
+    data, state = _artifact_file(root, relative, min(64 * 1024 * 1024, budget['bytes']))
+    return state, _artifact_compressed_payload(relative, data, budget)
+
+
+def test_artifact_baseline(root, manifest):
+    """Capture output evidence before the original test command, never at install.
+
+    Existing code/configuration is immutable. Recognized media and compressed
+    streams with identical decoded content can qualify as rewritten fixtures.
+    New serialized data also needs a scoped, repository-owned ignore declaration;
+    global ignores are not authorization.
+    """
+    root = root.resolve()
+    baseline = {'media': {}, 'compressed': {}, 'compressed_rejected': {},
+                'ignore_files': {}, 'git_roots': [], 'complete': True}
+    decode_budget = _artifact_decode_budget()
+    files = manifest.get('files', {})
+    baseline['git_roots'] = sorted(manifest.get('git_indices', {}), key=len, reverse=True)
+    if manifest.get('git_index'):
+        baseline['git_roots'].append('.')
+    for relative, expected in files.items():
+        if Path(relative).name == '.gitignore' and 'sha256' in expected:
+            baseline['ignore_files'][relative] = expected['sha256']
+        if Path(relative).suffix.lower() in _ARTIFACT_COMPRESSION_FORMATS and '.git' not in Path(relative).parts:
+            try:
+                observed, payload = _artifact_compressed_file(root, relative, decode_budget)
+                if observed != expected:
+                    raise ValueError('Compressed baseline does not match the source manifest')
+                baseline['compressed'][relative] = {
+                    **observed, 'payload': payload,
+                    'format': _ARTIFACT_COMPRESSION_FORMATS[Path(relative).suffix.lower()]}
+            except (OSError, ValueError, RuntimeError) as exc:
+                baseline['compressed_rejected'][relative] = str(exc)[:200]
+        if Path(relative).suffix.lower() not in {'.png', '.jpg', '.jpeg', '.gif', '.webp'}:
+            continue
+        try:
+            data, observed = _artifact_file(root, relative)
+            kind = _artifact_media(relative, data)
+            if kind and observed == expected:
+                baseline['media'][relative] = {**observed, 'format': kind}
+        except (OSError, ValueError, RuntimeError):
+            continue  # Unproven media stays protected by the ordinary manifest.
+    return baseline
+
+
+def _artifact_ignore_matches(root, paths, baseline):
+    matches = {}
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS='0')
+    for prefix in baseline['git_roots']:
+        repository = root / prefix
+        selected = {str((root / p).relative_to(repository)): p for p in paths
+                    if _is_relative_to(root / p, repository)
+                    and not any(part.startswith('.') for part in (root / p).relative_to(repository).parts)}
+        # Newly written nested ignore files cannot authorize their own data.
+        # Do not globally ban cache tools' generated .gitignore metadata: it
+        # cannot affect immutable hashes and is unrelated to these candidates.
+        selected = {path: relative for path, relative in selected.items()
+                    if not any((parent / '.gitignore').exists()
+                               and (parent / '.gitignore').relative_to(root).as_posix()
+                               not in baseline['ignore_files']
+                               for parent in (root / relative).parents
+                               if _is_relative_to(parent, repository))}
+        if not selected:
+            continue
+        result = subprocess.run(['git', '-c', 'core.excludesFile=' + os.devnull,
+                                 'check-ignore', '--no-index', '-z', '-v', '--stdin'],
+                                input=('\0'.join(selected) + '\0').encode(), cwd=str(repository),
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+        if result.returncode not in (0, 1):
+            continue
+        fields = result.stdout.decode('utf-8').split('\0')
+        for i in range(0, len(fields) - 1, 4):
+            source, line, pattern, path = fields[i:i + 4]
+            if path not in selected or pattern.startswith('!'):
+                continue
+            rule = (Path(prefix) / source).as_posix()
+            expected_hash = baseline['ignore_files'].get(rule)
+            # A blanket *.yml or * ignore is not an output-directory contract.
+            scope = pattern.lstrip('/').split('/')[0]
+            if ('/' not in pattern.lstrip('/') or not scope or scope.startswith('.')
+                    or re.search(r'[*?\[\\]', scope) or not expected_hash):
+                continue
+            data, observed = _artifact_file(root, rule, 1024 * 1024)
+            lines = data.decode('utf-8').splitlines()
+            if (observed['sha256'] != expected_hash or not line.isdigit()
+                    or not 0 < int(line) <= len(lines) or lines[int(line) - 1] != pattern):
+                continue
+            matches[selected[path]] = {'file': rule, 'sha256': expected_hash,
+                                       'line': int(line), 'pattern': pattern}
+    return matches
+
+
+def classify_test_artifacts(root, manifest, baseline, post):
+    """Annotate raw integrity failures without restoring or excluding any file."""
+    audit = {'schema_version': 1, 'phase': 'test_execution',
+             'manifest_sha256': post.get('manifest_sha256'),
+             'artifacts': [], 'rejected': [], 'complete': False}
+    changes, added = post.get('changed', []), set(post.get('added', []))
+    if not baseline or not baseline.get('complete') or len(changes) > 4000:
+        return audit
+    root = root.resolve()
+    files = manifest.get('files', {})
+    decode_budget = _artifact_decode_budget()
+    candidates = [p for p in changes if p in added and Path(p).suffix.lower() in {'.yaml', '.yml', '.json'}]
+    try:
+        # Any Git or ignore-rule change invalidates repository-owned evidence.
+        rules_changed = any('.git' in Path(p).parts or Path(p).name in {
+            '.gitignore', '.gitattributes', '.gitmodules'} for p in changes)
+        ignored = {} if rules_changed else _artifact_ignore_matches(root, candidates, baseline)
+        for relative in changes:
+            try:
+                before = baseline['media'].get(relative)
+                if before and relative not in added:
+                    data, after = _artifact_file(root, relative)
+                    if (after['mode'] != before['mode'] or _artifact_media(relative, data) != before['format']
+                            or after['sha256'] == before['sha256']):
+                        raise ValueError('Media type/permissions changed or the recorded difference is no longer present')
+                    audit['artifacts'].append({'path': relative, 'kind': 'tracked_media',
+                        'format': before['format'], 'before': {k: before[k] for k in ('sha256', 'mode')},
+                        'after': after})
+                elif relative in baseline.get('compressed', {}) and relative not in added:
+                    before = baseline['compressed'][relative]
+                    after, payload = _artifact_compressed_file(root, relative, decode_budget)
+                    if (after['mode'] != before['mode'] or after['sha256'] == before['sha256']
+                            or payload != before['payload']):
+                        raise ValueError('Decoded compressed content/members or permissions changed, or difference is absent')
+                    audit['artifacts'].append({'path': relative, 'kind': 'tracked_compressed_data',
+                        'format': before['format'], 'before': {k: before[k] for k in ('sha256', 'mode')},
+                        'after': after, 'payload_before': before['payload'], 'payload_after': payload})
+                elif relative in ignored and relative not in files:
+                    name = Path(relative).name.lower()
+                    if (name in {'action.yml', 'action.yaml', 'mkdocs.yml', 'mkdocs.yaml',
+                                 'codecov.yml', 'codecov.yaml', 'tox.yml', 'tox.yaml'}
+                            or re.match(r'^(?:environment|conda|compose|docker-compose)(?:[.-]|$)', name)):
+                        raise ValueError('Build, dependency or runner configuration')
+                    data, after = _artifact_file(root, relative, 1024 * 1024)
+                    text = data.decode('utf-8')
+                    if (not text.strip() or text.startswith('#!')
+                            or any(ord(c) < 32 and c not in '\t\r\n' for c in text)
+                            or re.search(r'(?:^|[\s:[{,])!|(?m:^%)', text)):
+                        raise ValueError('Not plain serialized data')
+                    if Path(relative).suffix.lower() == '.json':
+                        json.loads(text)
+                    audit['artifacts'].append({'path': relative, 'kind': 'ignored_generated_data',
+                                              'after': after, 'ignore_rule': ignored[relative]})
+                else:
+                    raise ValueError(baseline.get('compressed_rejected', {}).get(
+                        relative, 'No supported runtime-artifact evidence'))
+            except (OSError, ValueError, RuntimeError) as exc:
+                audit['rejected'].append({'path': relative, 'reason': str(exc)[:200]})
+        audit['complete'] = True
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        audit['error'] = str(exc)[:300]
+    return audit
+
+
+SETUP_EVIDENCE_LIMIT = 8_000_000
+
+
+def _runtime_setup_command(step: dict, cwd: Path, timeout: float) -> dict:
+    """Keep a bounded original stream separately from the small setup summary."""
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        streams = {'stdout': stdout, 'stderr': stderr}
+        captured = 0
+        truncated = False
+        capture_error = None
+
+        def capture(name, data):
+            nonlocal captured, truncated, capture_error
+            if capture_error is not None:
+                return
+            retained = data[:max(0, SETUP_EVIDENCE_LIMIT - captured)]
+            truncated = truncated or len(retained) != len(data)
+            try:
+                streams[name].write(retained)
+                captured += len(retained)
+            except OSError as exc:
+                capture_error = type(exc).__name__ + ': ' + str(exc)[:300]
+
+        outcome = command(['/bin/bash', '-euo', 'pipefail', '-c', step['command']],
+            cwd=str(cwd), env={**os.environ, **step.get('env', {})}, timeout=timeout,
+            output_limit=16384, on_output=capture,
+            on_progress=lambda elapsed: progress('runtime_setup', step=step['id'], elapsed_seconds=elapsed))
+        failed = outcome.get('returncode') != 0 or outcome.get('timed_out') or outcome.get('infrastructure_error')
+        if failed:
+            sections = []
+            for name, stream in streams.items():
+                stream.seek(0)
+                text = stream.read().decode('utf-8', 'replace')
+                # Process creation can fail before there is a stream to capture.
+                sections.append((name, text or outcome.get(name, '')))
+            complete = not (truncated or capture_error or outcome.get('drain_truncated'))
+            trace = 'Runtime setup failed: ' + step['id']
+            diagnostic = _archive_failure(step['id'], 'setup', 'failed', trace, sections,
+                                          source_complete=complete)
+            outcome['diagnostic_archive_complete'] = bool(diagnostic) and complete
+            if diagnostic:
+                outcome['diagnostic_id'] = diagnostic
+            else:
+                outcome['diagnostic_archive_error'] = (capture_error or _REPORT.get('diagnostic_archive_error')
+                    or 'Original diagnostic archive unavailable')
+            outcome['traceback_truncated'] = bool(outcome.get('output_truncated'))
+        return outcome
+
+
+def run_runtime_setup(steps: list[dict], root: Path, timeout: float) -> dict:
+    """Run repository prerequisites in the current disposable service session."""
+    started = time.monotonic()
+    results = []
+    for step in steps:
+        cwd = (root / step['cwd']).resolve()
+        if not _is_relative_to(cwd, root.resolve()):
+            raise ValueError('Runtime setup cwd must stay inside the source root')
+        remaining = timeout - (time.monotonic() - started)
+        if remaining <= 0:
+            outcome = {'returncode': None, 'timed_out': True, 'stderr': 'Runtime setup deadline exceeded.'}
+        else:
+            progress('runtime_setup', step=step['id'])
+            outcome = _runtime_setup_command(step, cwd, remaining)
+        results.append({'id': step['id'], **outcome})
+        if outcome.get('returncode') != 0 or outcome.get('timed_out') or outcome.get('infrastructure_error'):
+            return {'ok': False, 'failed_step': step['id'], 'steps': results,
+                    'duration_seconds': time.monotonic() - started}
+    return {'ok': True, 'steps': results, 'duration_seconds': time.monotonic() - started}
+
+
+def _controller_error(probe, exc):
+    trace = traceback.format_exc()
+    excerpt = (trace if len(trace) <= OUTPUT_LIMIT else
+               trace[:OUTPUT_LIMIT // 2 - 40] + '\n[controller traceback middle truncated]\n' + trace[-OUTPUT_LIMIT // 2:])
+    detail = _exception_message(exc)
+    result = {'schema_version': 1, 'kind': probe,
+              'infrastructure_error': type(exc).__name__, 'controller_failure': True,
+              'error': detail[:2000], 'traceback': excerpt,
+              'traceback_truncated': len(trace) > OUTPUT_LIMIT, 'traceback_chars': len(trace)}
+    if isinstance(exc, ValueError) and re.search(r'test root|source root|repo must', detail):
+        result['capability_error'] = 'invalid_test_entry'
+    return result
+
+
+def runtime_location(expected_cwd):
+    """Observe startup cwd without correcting it or trusting the PWD variable."""
+    expected = str(Path(expected_cwd).resolve())
+    actual = str(Path.cwd().resolve())
+    result = {'ok': actual == expected, 'expected_cwd': expected, 'actual_cwd': actual,
+              'python': sys.executable, 'scope': 'process_startup'}
+    if actual != expected:
+        result['reason'] = ('Python startup changed the declared working directory: '
+            + expected + ' -> ' + actual + '. Keep checkout, test entry and imports in '
+            'the same declared workspace; changing PWD or chdir in a startup hook is not a layout repair.')
+    return result
+
+
+def is_test_control_env(key: str, hatch_runtime: bool = False) -> bool:
+    """Shared controller policy for variables that change test selection/semantics."""
+    key = key.upper()
+    return (key.startswith('PYTEST_') or key in {
+        'PYTHONWARNINGS', 'PYTHONOPTIMIZE', 'TOXENV', 'TOX_SKIP_ENV', 'TOX_OVERRIDE',
+        'TOX_SKIP_MISSING_INTERPRETERS',
+        'NOXSESSION', 'NOX_SESSION', 'NOX_SESSIONS',
+        'PDM_PROJECT', 'PDM_SKIP_HOOKS', 'PDM_RUN_CWD',
+        'MAKEFLAGS', 'GNUMAKEFLAGS', 'MFLAGS', 'MAKEFILES', 'MAKEOVERRIDES'} or
+        bool(re.search(r'(^|_)(SKIP_TESTS?|DESELECT_TESTS?|DISABLE_TESTS?|TESTS?_DISABLED?|TEST_ACROSS|TEST_FILTER)(_|$)', key)) or
+        (hatch_runtime and key == 'HATCH_ENV'))
+
+
+def _persisted_export(line: str, environment: dict) -> tuple[str, str]:
+    """Read one scalar export, preserving Bash quoting without executing code.
+
+    Support $NAME and ${NAME} references to the incoming environment and prior
+    exports. Like installation's bash -u, an unset reference is an error. More
+    complex shell expressions must be persisted as concrete, quoted values by
+    the installation step, rather than silently becoming literal runtime data.
+    """
+    match = re.fullmatch(r'\s*export\s+([A-Za-z_][A-Za-z0-9_]*)=(.*)', line)
+    if not match:
+        raise ValueError('Invalid persisted runtime environment')
+    key, word = match.groups()
+    result, quote, i = [], None, 0
+    while i < len(word):
+        char = word[i]
+        if quote == "'":
+            if char == "'":
+                quote = None
+            else:
+                result.append(char)
+        elif char == '\\':
+            if i + 1 == len(word):
+                raise ValueError('Incomplete escape in persisted environment: ' + key)
+            following = word[i + 1]
+            # Double quotes only remove backslashes before $, `, ", and \\.
+            if quote == '"' and following not in '$`"\\':
+                result.append('\\')
+            else:
+                result.append(following)
+                i += 1
+        elif char in {'"', "'"}:
+            if quote is None:
+                quote = char
+            elif quote == char:
+                quote = None
+            else:
+                result.append(char)
+        elif char == '$':
+            reference = re.match(r'\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))', word[i:])
+            if not reference:
+                raise ValueError('Unsupported expansion in persisted environment: ' + key)
+            name = reference[1] or reference[2]
+            if name not in environment:
+                raise ValueError('Unset variable in persisted environment: ' + name)
+            # Expanded data is never parsed again (no recursive expansion,
+            # splitting, command substitution, or globbing in assignments).
+            result.append(environment[name])
+            i += len(reference[0]) - 1
+        elif char == '`' or quote is None and char in ';&|<>(){}~':
+            raise ValueError('Unsupported shell syntax in persisted environment: ' + key)
+        elif quote is None and char.isspace():
+            if word[i:].strip():
+                raise ValueError('Expected one persisted export per line: ' + key)
+            break
+        else:
+            result.append(char)
+        i += 1
+    if quote:
+        raise ValueError('Unclosed quote in persisted environment: ' + key)
+    value = ''.join(result)
+    if any(c in value for c in '\r\n\0'):
+        raise ValueError('Invalid persisted environment value: ' + key)
+    return key, value
+
+
+def load_persisted_environment(path: Path, overrides: dict | None = None,
+                               expected_protected: dict | None = None) -> None:
+    """Same precedence as fresh installation shells, without evaluating code."""
+    pending = {}
+    incoming = dict(os.environ)
+    if path.is_file():
+        for line in path.read_text().splitlines():
+            key, value = _persisted_export(line, {**incoming, **pending})
+            pending[key] = value
+    explicit = overrides or {}
+    if not isinstance(explicit, dict) or not all(isinstance(k, str) and re.fullmatch(r'[A-Za-z_]\w*', k)
+            and isinstance(v, str) and not any(c in v for c in '\r\n\0') for k, v in explicit.items()):
+        raise ValueError('Invalid explicit runtime environment')
+    effective = {**os.environ, **pending, **explicit}
+    github_netrc = incoming.get('REPO_ENV_GITHUB_NETRC')
+    if github_netrc and (effective.get('NETRC') != github_netrc or
+                         effective.get('REPO_ENV_GITHUB_NETRC') != github_netrc):
+        raise ValueError('Persisted NETRC conflicts with configured GitHub authentication; use --no-github-auth')
+    if expected_protected is not None:
+        if (not isinstance(expected_protected, dict) or set(expected_protected) != {'values', 'hatch_runtime'}
+                or type(expected_protected.get('hatch_runtime')) is not bool
+                or not isinstance(expected_protected.get('values'), dict)):
+            raise ValueError('Invalid controller test-environment policy')
+        expected = expected_protected['values']
+        hatch_runtime = expected_protected['hatch_runtime']
+        if not all(isinstance(k, str) and is_test_control_env(k, hatch_runtime)
+                   and isinstance(v, str) for k, v in expected.items()):
+            raise ValueError('Invalid expected test-environment values')
+        observed = {k: v for k, v in effective.items() if is_test_control_env(k, hatch_runtime)}
+        changed = sorted(k for k in set(expected) | set(observed) if expected.get(k) != observed.get(k))
+        if changed:
+            raise ValueError('Persisted runtime environment changed protected test controls: ' + ', '.join(changed))
+        for key in ('REPO_ENV_AGENT_EXPECTED_TEST_ENV', 'REPO_ENV_AGENT_RUNTIME_OVERRIDES',
+                    'REPO_ENV_AGENT_NETWORK_POLICY', 'REPO_ENV_REPAIR_PACKAGES'):
+            if effective.get(key) != os.environ.get(key):
+                raise ValueError('Persisted runtime environment changed controller policy: ' + key)
+    os.environ.update({**pending, **explicit})
+
+
+def normalize_process_session(value: object) -> dict:
+    """Runtime support may establish the existing OS user's login identity."""
+    if (not isinstance(value, dict) or set(value) - {'login_identity'}
+            or ('login_identity' in value and value['login_identity'] != 'current_user')):
+        raise ValueError('test.process_session accepts only login_identity="current_user"')
+    return dict(value)
+
+
+def configure_process_session(value: object) -> dict | None:
+    """Create a real Linux login session without replacing application APIs.
+
+    Containers normally inherit an unset audit login UID. glibc getlogin uses
+    this kernel session identity before falling back to a terminal/utmp lookup.
+    An unset identity can be initialized to the actual process UID even when
+    Docker drops capabilities; descendants then inherit it. An existing foreign
+    identity is never overwritten and unsupported runtimes fail visibly.
+    """
+    settings = normalize_process_session(value)
+    if not settings:
+        return None
+    if not sys.platform.startswith('linux'):
+        raise RuntimeError('Login-session initialization requires Linux /proc/self/loginuid')
+    import pwd
+    uid = os.getuid()
+    account = pwd.getpwuid(uid).pw_name
+    path = Path('/proc/self/loginuid')
+    before = path.read_text().strip()
+    if before not in {'4294967295', '-1', str(uid)}:
+        raise RuntimeError('Refusing to replace an existing login identity different from the current OS user')
+    if before != str(uid):
+        path.write_text(str(uid))
+    after = path.read_text().strip()
+    observed = os.getlogin()
+    if after != str(uid) or observed != account:
+        raise RuntimeError('Kernel login identity did not resolve to the current OS account')
+    return {'login_identity': 'current_user', 'uid': uid, 'username': observed,
+            'loginuid_before': before, 'loginuid_after': after,
+            'mechanism': 'linux_audit_loginuid', 'verified': True}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='probe', required=True)
+    sub.add_parser('inventory')
+    integrity_parser = sub.add_parser('integrity')
+    integrity_parser.add_argument('--require-generated-copies', action='store_true')
+    ci_artifacts = sub.add_parser('ci-artifacts')
+    ci_artifacts.add_argument('--step', required=True, type=int)
+    ci_artifacts.add_argument('--previous', type=Path)
+    ci_artifacts.add_argument('--output', type=Path)
+    ci_artifacts.add_argument('--command-failed', action='store_true')
+    dns = sub.add_parser('dns')
+    dns.add_argument('--hostname', action='append', required=True)
+    dns.add_argument('--preflight', action='store_true')
+    dns.add_argument('--budget', type=float, default=6)
+    native = sub.add_parser('command')
+    native.add_argument('--command', required=True)
+    native.add_argument('--repo', type=Path, required=True)
+    native.add_argument('--timeout', type=float, default=300)
+    repair = sub.add_parser('repair-check')
+    repair.add_argument('--targets', required=True)
+    imp = sub.add_parser('imports')
+    imp.add_argument('--repo', type=Path, required=True)
+    imp.add_argument('--module', action='append', default=[])
+    imp.add_argument('--root', action='append', default=[])
+    imp.add_argument('--command', default='')
+    imp.add_argument('--test-cwd', default='.')
+    imp.add_argument('--source-discovery', default='{}')
+    imp.add_argument('--timeout', type=float, default=20)
+    test = sub.add_parser('pytest')
+    test.add_argument('--repo', type=Path, required=True)
+    test.add_argument('--source-root', type=Path)
+    test.add_argument('--mode', choices=['collect', 'run'], required=True)
+    test.add_argument('--root', action='append', default=[])
+    test.add_argument('--timeout', type=float, default=300)
+    test.add_argument('--per-test-timeout', type=float, default=0)
+    test.add_argument('--runner', choices=['pytest', 'unittest'], default='pytest')
+    test.add_argument('--command', default='')
+    test.add_argument('--collection-output', type=Path)
+    for target in (native, repair, imp, test):
+        target.add_argument('--setup', default='[]')
+        target.add_argument('--setup-timeout', type=float, default=300)
+        target.add_argument('--process-session', default='{}')
+    child = sub.add_parser('unittest-child')
+    child.add_argument('--repo', type=Path, required=True)
+    child.add_argument('--mode', choices=['collect', 'run'], required=True)
+    child.add_argument('--root', action='append', default=[])
+    args = parser.parse_args(argv)
+    process_session = None
+    try:
+        expected_cwd = os.environ.get('REPO_ENV_AGENT_EXPECTED_CWD')
+        if expected_cwd:
+            location = runtime_location(expected_cwd)
+            if not location['ok']:
+                print(_json_text({'kind': args.probe, 'status': 'blocked', 'returncode': 1,
+                    'report_available': False, 'report_complete': False, 'errors': 1,
+                    'runtime_location': location, 'reason': location['reason'],
+                    'failures': [{'nodeid': '<runtime-location>', 'phase': 'setup',
+                                  'traceback': location['reason'], 'python': sys.executable}]}))
+                return 0
+        manifest_path = Path(__file__).with_name('source-manifest.json')
+        manifest_bytes = manifest_path.read_bytes() if manifest_path.is_file() else None
+        manifest = json.loads(manifest_bytes) if manifest_bytes is not None else None
+
+        if args.probe == 'ci-artifacts':
+            contract = json.loads(Path(__file__).with_name('contract.json').read_text())
+            previous = json.loads(args.previous.read_text()) if args.previous else None
+            result = audit_ci_artifacts(Path('/workspace'), manifest, contract, previous, args.step,
+                                        command_succeeded=not args.command_failed)
+            if result.get('ok') is True and args.output:
+                args.output.write_text(_json_text(result['ledger']))
+            print(_json_text(result))
+            return 0 if result.get('ok') is True else 97
+
+        def check_source():
+            # Hold the original manifest across setup and test execution, rather
+            # than trusting a file re-read after repository code has executed.
+            return {**verify_tree(Path('/workspace'), manifest, require_generated_copies=True),
+                    'manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest()}
+
+        # Read the controller policy before applying any persisted values. The
+        # installation file must not be able to rewrite its own expected values.
+        expected_policy = os.environ.get('REPO_ENV_AGENT_EXPECTED_TEST_ENV')
+        load_persisted_environment(Path('/opt/env-agent-runtime.env'),
+            json.loads(os.environ.get('REPO_ENV_AGENT_RUNTIME_OVERRIDES', '{}')),
+            json.loads(expected_policy) if expected_policy is not None else None)
+        if args.probe == 'unittest-child':
+            return _unittest_child(args.repo, args.mode, args.root)
+        if hasattr(args, 'per_test_timeout') and not 0 <= args.per_test_timeout <= 7200:
+            raise ValueError('per-test-timeout must be 0..7200')
+        if hasattr(args, 'timeout') and not 0 < args.timeout <= 10800:
+            raise ValueError('timeout must be positive and at most 7200 seconds')
+        process_session = configure_process_session(json.loads(getattr(args, 'process_session', '{}')))
+        setup_steps = json.loads(getattr(args, 'setup', '[]'))
+        setup = None
+        if setup_steps:
+            if not 0 < args.setup_timeout <= 7200:
+                raise ValueError('setup-timeout must be positive and at most 7200 seconds')
+            setup = run_runtime_setup(setup_steps, Path('/workspace'), args.setup_timeout)
+            if hasattr(args, 'timeout') and args.probe in {'pytest', 'command'}:
+                args.timeout = max(0.001, args.timeout - setup['duration_seconds'])
+        # Setup is not allowed to modify protected source before tests start.
+        test_execution = args.probe == 'command' or (
+            args.probe == 'pytest' and args.mode == 'run')
+        setup_integrity = check_source() if manifest is not None and (setup or test_execution) else None
+        artifact_baseline = (test_artifact_baseline(Path('/workspace'), manifest)
+                             if test_execution and setup_integrity and setup_integrity['ok'] else None)
+        if setup and not setup['ok']:
+            failure = setup['steps'][-1]
+            result = {'kind': args.probe, 'status': 'blocked', 'report_available': False,
+                      'report_complete': False, 'errors': 1, **failure,
+                      'reason': 'Runtime setup failed before validation: ' + setup['failed_step'],
+                      'failures': [{'phase': 'setup', 'nodeid': setup['failed_step'],
+                                    **{key: failure[key] for key in ('diagnostic_id', 'traceback_truncated') if key in failure},
+                                    'traceback': failure.get('stdout', '') + '\n' + failure.get('stderr', '')}]}
+        elif setup_integrity and not setup_integrity['ok']:
+            result = {'kind': args.probe, 'status': 'blocked', 'returncode': 1,
+                      'report_available': False, 'report_complete': False,
+                      'reason': 'Runtime setup changed protected repository files.'}
+        elif args.probe == 'dns':
+            if not 0 < args.budget <= 10:
+                raise ValueError('DNS probe budget must be positive and at most 10 seconds')
+            result = runtime_dns_diagnostics({}, hostnames=args.hostname, budget=args.budget,
+                                             query_attempts=3 if args.preflight else 1)
+            result['scope'] = 'test_container_dns_preflight'
+        elif args.probe == 'repair-check':
+            result = repair_check(json.loads(args.targets))
+        elif args.probe == 'integrity':
+            result = verify_tree(Path('/workspace'), manifest, require_generated_copies=args.require_generated_copies)
+        elif args.probe == 'inventory':
+            result = inventory()
+        elif args.probe == 'imports':
+            result = imports(args.repo, args.module, args.timeout, args.root, args.command, args.test_cwd,
+                             json.loads(args.source_discovery))
+        elif args.probe == 'command':
+            result = {'kind': 'command', 'mode': 'run', 'native_command': True,
+                      'command': args.command,
+                      **command(['/bin/bash', '-euo', 'pipefail', '-c', args.command],
+                                cwd=str(args.repo), timeout=args.timeout,
+                                on_progress=lambda elapsed: progress('run', elapsed_seconds=elapsed))}
+        else:
+            result = run_pytest(args.repo, args.mode, args.root, args.timeout, args.per_test_timeout,
+                                args.runner, args.command, args.collection_output, args.source_root)
+        if args.probe == 'pytest' and (result.get('failed') or result.get('errors')
+                                     or result.get('timed_out_tests') or result.get('timed_out')):
+            network = runtime_dns_diagnostics(result)
+            if network is not None:
+                result['network_diagnostics'] = network
+        if setup is not None:
+            result['runtime_setup'] = setup
+        if test_execution and setup_integrity is not None:
+            result['pre_integrity'] = {**setup_integrity, 'phase': 'before_test_command'}
+        if args.probe != 'integrity' and manifest is not None:
+            result['post_integrity'] = check_source()
+            if artifact_baseline is not None and result['post_integrity'].get('ok') is False:
+                result['test_artifact_audit'] = classify_test_artifacts(
+                    Path('/workspace'), manifest, artifact_baseline, result['post_integrity'])
+    except Exception as exc:
+        result = _controller_error(args.probe, exc)
+    if process_session is not None:
+        result['process_session'] = process_session
+    try:
+        serialized = _json_text(result)
+    except Exception as exc:
+        serialized = _json_text(_controller_error(args.probe, exc))
+    print(serialized)
+    return 97 if args.probe == 'ci-artifacts' else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

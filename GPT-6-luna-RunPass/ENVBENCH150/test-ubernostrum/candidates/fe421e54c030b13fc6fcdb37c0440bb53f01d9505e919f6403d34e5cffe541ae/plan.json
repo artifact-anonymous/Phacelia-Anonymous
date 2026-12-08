@@ -1,0 +1,153 @@
+{
+  "python_version": "3.8",
+  "manager": "pip",
+  "rationale": "The selected Django test suite uses an in-memory SQLite database, so it does not require a database service: tests/settings.py declares `DATABASES = {\"default\": {\"ENGINE\": \"django.db.backends.sqlite3\", \"NAME\": \":memory:\"}}`. The selected workflow therefore needs no added test service.",
+  "tool_versions": {
+    "pip": "25.0.1",
+    "uv": "0.6.17",
+    "poetry": "1.8.5",
+    "pdm": "2.20.1",
+    "pipenv": "2024.4.1",
+    "hatch": "1.13.0",
+    "micromamba": "2.0.5",
+    "pytest": "8.3.5",
+    "tox": "4.23.2",
+    "nox": "2024.10.9"
+  },
+  "environment_mode": "phase_scoped_v1",
+  "env": {
+    "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "POETRY_VERSION": "1.8.5",
+    "SHELL": "/bin/bash",
+    "VIRTUAL_ENV": "/opt/venv"
+  },
+  "steps": [
+    {
+      "id": "prepare-build-wheel-directory",
+      "command": "mkdir -p /opt/env-agent-wheels",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.0.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "create-project-env",
+      "command": "/usr/local/bin/python -m venv /opt/venv",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "recipe-harden-runner-install-download-tools",
+      "command": "apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tar xz-utils",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "ci-step:1"
+      ]
+    },
+    {
+      "id": "recipe-harden-runner-download-node20",
+      "command": "mkdir -p /tmp/recipe-node20 && cd /tmp/recipe-node20 && curl --fail --location --silent --show-error --output SHASUMS256.txt https://nodejs.org/dist/v20.19.5/SHASUMS256.txt && curl --fail --location --silent --show-error --output node-v20.19.5-linux-x64.tar.xz https://nodejs.org/dist/v20.19.5/node-v20.19.5-linux-x64.tar.xz",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "ci-step:1"
+      ]
+    },
+    {
+      "id": "recipe-harden-runner-verify-install-node20",
+      "command": "cd /tmp/recipe-node20 && grep -E '^[0-9a-fA-F]{64}  node-v20[.]19[.]5-linux-x64[.]tar[.]xz$' SHASUMS256.txt > node.sha256 && sha256sum -c node.sha256 && install -d /opt/tools/node-v20.19.5-linux-x64 /opt/env-agent-tools/bin && tar -xJf node-v20.19.5-linux-x64.tar.xz --strip-components=1 -C /opt/tools/node-v20.19.5-linux-x64 && ln -sf /opt/tools/node-v20.19.5-linux-x64/bin/node /opt/env-agent-tools/bin/node && ln -sf /opt/tools/node-v20.19.5-linux-x64/bin/npm /opt/env-agent-tools/bin/npm",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "ci-step:1"
+      ]
+    },
+    {
+      "id": "ci-test-prereq-01",
+      "command": "python -VV\npython -Im site\npython -Im pip install --upgrade pip setuptools wheel\npython -Im pip install --upgrade nox\npython -Im nox --version\n",
+      "cwd": ".",
+      "env": {
+        "FORCE_COLOR": "1",
+        "PIP_DISABLE_VERSION_CHECK": "1"
+      },
+      "provides": [
+        "ci-step:4"
+      ]
+    },
+    {
+      "id": "install-project",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[tests]'",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '8']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.8']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "ensure-native-tool-1",
+      "command": "python -I -c 'import nox' || ( /opt/tools/pip/bin/python -m pip --python python install --no-input nox==2024.10.9 )",
+      "cwd": ".",
+      "env": {
+        "FORCE_COLOR": "1",
+        "PIP_DISABLE_VERSION_CHECK": "1"
+      },
+      "provides": [
+        "native-runner-tool:1"
+      ]
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=61.0'",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-native-tests-1",
+      "command": "/usr/local/bin/python - <<'REA_NOX_LAUNCH'\n# argv: [\"python\", \"-Im\", \"nox\", \"--non-interactive\", \"--error-on-external-run\", \"--python\", \"3.8\", \"--install-only\", \"--reuse-existing-virtualenvs\"]\nimport re\nfrom pathlib import PurePosixPath\ndef python_invocation(argv):\n    \"\"\"Parse CPython's interface boundary without changing execution argv.\n\n    Short options can be clustered; -W/-X consume the rest of a cluster or\n    the next word, and -m/-c end interpreter option parsing. Unknown options\n    stay unknown. In particular, module-looking operands are never scanned\n    as commands. Kept here so the standalone target probe shares this parser.\n    \"\"\"\n    if not argv or not re.fullmatch(r'python(?:[23](?:\\.\\d+)?)?', PurePosixPath(argv[0]).name):\n        return None\n    options, flags = [], []\n\n    def result(kind, target, end):\n        return {'kind': kind, 'target': target, 'end': end, 'args': list(argv[end:]),\n                'options': list(options), 'flags': list(flags)}\n\n    index = 1\n    while index < len(argv):\n        word = argv[index]\n        if word == '--':\n            if index + 1 >= len(argv):\n                return None\n            target = argv[index + 1]\n            return result('stdin' if target == '-' else 'script', target, index + 2)\n        if word == '-':\n            return result('stdin', '-', index + 1)\n        if not word.startswith('-'):\n            return result('script', word, index + 1)\n        if word in {'--help', '--help-env', '--help-xoptions', '--help-all', '--version'}:\n            return result('inspect', word, index + 1)\n        if word == '--check-hash-based-pycs':\n            if index + 1 >= len(argv) or argv[index + 1] not in {'default', 'always', 'never'}:\n                return None\n            options.extend(argv[index:index + 2])\n            index += 2\n            continue\n        if word.startswith('--'):\n            return None\n        position = 1\n        while position < len(word):\n            flag = word[position]\n            if flag in 'mcWX':\n                value = word[position + 1:]\n                if not value:\n                    index += 1\n                    if index >= len(argv):\n                        return None\n                    value = argv[index]\n                if flag in 'mc':\n                    return result('module' if flag == 'm' else 'command', value, index + 1)\n                options.extend(['-' + flag, value])\n                break\n            if flag in 'hV?':\n                return result('inspect', '-' + flag, index + 1)\n            if flag not in 'bBdEiIOPqRsSuvx':\n                return None\n            flags.append(flag)\n            options.append('-' + flag)\n            position += 1\n        index += 1\n    return None\n\ndef run_nox_preparation(command, adapter_source):\n    \"\"\"Resolve a Python console script or an explicit python -m nox launch.\n\n    Self-contained for embedding in container recipes (Python 3.7+). Do not\n    realpath the Python executable: venv symlinks carry interpreter ownership.\n    Unknown launchers fail visibly instead of borrowing another installation.\n    \"\"\"\n    import json\n    import os\n    from pathlib import Path\n    import re\n    import shlex\n    import shutil\n    import subprocess\n\n    args = list(command)\n    env = dict(os.environ)\n    if args[:1] == ['env']:\n        args.pop(0)\n        while args and re.fullmatch(r'[A-Za-z_]\\w*=.*', args[0], re.S):\n            key, value = args.pop(0).split('=', 1)\n            env[key] = value\n    if not args:\n        raise ValueError('Missing Nox launcher')\n    launcher = shutil.which(args[0], path=env.get('PATH'))\n    if not launcher:\n        raise FileNotFoundError('Nox preparation launcher is not executable on PATH: ' + args[0])\n    launcher = os.path.abspath(launcher)\n    invocation = python_invocation(args)\n    module = bool(invocation and invocation['kind'] == 'module' and invocation['target'] == 'nox')\n    if module:\n        interpreter, options, tail = launcher, invocation['options'], invocation['args']\n    else:\n        with open(launcher, 'rb') as stream:\n            header = stream.readline(4096)\n        if not header.startswith(b'#!') or not header.endswith(b'\\n'):\n            raise ValueError('Nox launcher has no supported Python shebang: ' + launcher)\n        words = shlex.split(header[2:].decode('utf-8').strip())\n        split_env = words[:2] == ['/usr/bin/env', '-S']\n        if len(words) > 2 and not split_env:\n            raise ValueError('Unsupported multi-argument Nox shebang: ' + launcher)\n        if words[:1] == ['/usr/bin/env']:\n            words.pop(0)\n            if words[:1] == ['-S']:\n                words.pop(0)\n        if (not words or not re.fullmatch(r'python(?:\\d+(?:\\.\\d+)*)?', Path(words[0]).name)\n                or any(option not in {'-s', '-E', '-I', '-B', '-u'} for option in words[1:])):\n            raise ValueError('Nox preparation requires an evidenced Python launcher: ' + launcher)\n        interpreter = shutil.which(words[0], path=env.get('PATH'))\n        if not interpreter:\n            raise FileNotFoundError('Nox launcher interpreter is unavailable: ' + words[0])\n        options, tail = words[1:], args[1:]\n    # Run the actual console script, preserving custom entrypoint behavior.\n    # Module invocations keep their explicitly selected Python and cwd imports.\n    source = ('import runpy, sys\\n'\n              + ('' if module or '-I' in options else 'sys.path[0] = ' + repr(str(Path(launcher).resolve().parent)) + '\\n')\n              + adapter_source + '\\n'\n              + 'sys.argv = ' + repr(['nox' if module else launcher, *tail]) + '\\n'\n              + '_verify = _install_nox_setup_adapter(preparing=True)\\n'\n              + 'try:\\n    ' + ('runpy.run_module(\"nox\", run_name=\"__main__\")' if module else\n                                 'runpy.run_path(' + repr(launcher) + ', run_name=\"__main__\")') + '\\n'\n              + 'except SystemExit as exc:\\n    if exc.code not in (None, 0):\\n        raise\\n'\n              + '_verify()\\n')\n    print('[repo-env-setup] Nox launcher: ' + json.dumps(\n        {'launcher': launcher, 'python': interpreter, 'module': module}), flush=True)\n    result = subprocess.run([interpreter, *options, '-c', source], env=env)\n    if result.returncode:\n        raise SystemExit(result.returncode if result.returncode > 0 else 128 - result.returncode)\n\nrun_nox_preparation(['python', '-Im', 'nox', '--non-interactive', '--error-on-external-run', '--python', '3.8', '--install-only', '--reuse-existing-virtualenvs'], 'import re\\nfrom pathlib import PurePosixPath\\ndef python_invocation(argv):\\n    \"\"\"Parse CPython\\'s interface boundary without changing execution argv.\\n\\n    Short options can be clustered; -W/-X consume the rest of a cluster or\\n    the next word, and -m/-c end interpreter option parsing. Unknown options\\n    stay unknown. In particular, module-looking operands are never scanned\\n    as commands. Kept here so the standalone target probe shares this parser.\\n    \"\"\"\\n    if not argv or not re.fullmatch(r\\'python(?:[23](?:\\\\.\\\\d+)?)?\\', PurePosixPath(argv[0]).name):\\n        return None\\n    options, flags = [], []\\n\\n    def result(kind, target, end):\\n        return {\\'kind\\': kind, \\'target\\': target, \\'end\\': end, \\'args\\': list(argv[end:]),\\n                \\'options\\': list(options), \\'flags\\': list(flags)}\\n\\n    index = 1\\n    while index < len(argv):\\n        word = argv[index]\\n        if word == \\'--\\':\\n            if index + 1 >= len(argv):\\n                return None\\n            target = argv[index + 1]\\n            return result(\\'stdin\\' if target == \\'-\\' else \\'script\\', target, index + 2)\\n        if word == \\'-\\':\\n            return result(\\'stdin\\', \\'-\\', index + 1)\\n        if not word.startswith(\\'-\\'):\\n            return result(\\'script\\', word, index + 1)\\n        if word in {\\'--help\\', \\'--help-env\\', \\'--help-xoptions\\', \\'--help-all\\', \\'--version\\'}:\\n            return result(\\'inspect\\', word, index + 1)\\n        if word == \\'--check-hash-based-pycs\\':\\n            if index + 1 >= len(argv) or argv[index + 1] not in {\\'default\\', \\'always\\', \\'never\\'}:\\n                return None\\n            options.extend(argv[index:index + 2])\\n            index += 2\\n            continue\\n        if word.startswith(\\'--\\'):\\n            return None\\n        position = 1\\n        while position < len(word):\\n            flag = word[position]\\n            if flag in \\'mcWX\\':\\n                value = word[position + 1:]\\n                if not value:\\n                    index += 1\\n                    if index >= len(argv):\\n                        return None\\n                    value = argv[index]\\n                if flag in \\'mc\\':\\n                    return result(\\'module\\' if flag == \\'m\\' else \\'command\\', value, index + 1)\\n                options.extend([\\'-\\' + flag, value])\\n                break\\n            if flag in \\'hV?\\':\\n                return result(\\'inspect\\', \\'-\\' + flag, index + 1)\\n            if flag not in \\'bBdEiIOPqRsSuvx\\':\\n                return None\\n            flags.append(flag)\\n            options.append(\\'-\\' + flag)\\n            position += 1\\n        index += 1\\n    return None\\n\\ndef _install_nox_setup_adapter(*, preparing=False):\\n    \"\"\"Prepare literal installer runs in their Nox venv; reuse only recorded runs.\\n\\n    This self-contained function is also embedded in the online preparation\\n    command. Repository files and test commands are never rewritten.\\n    \"\"\"\\n    import hashlib\\n    import json\\n    import os\\n    from pathlib import Path\\n    import re\\n    import sys\\n    from nox.sessions import Session\\n\\n    if getattr(Session.run, \\'_repo_env_setup_adapter\\', False):\\n        return getattr(Session.run, \\'_repo_env_verify_preparation\\', None)\\n    original = Session.run\\n    reset = set()\\n\\n    verify_preparation = None\\n    if preparing:\\n        from nox import tasks\\n        original_manifest = tasks.run_manifest\\n        observed = {\\'complete\\': False, \\'sessions\\': [], \\'problem\\': \\'No Nox session manifest was executed.\\'}\\n\\n        def run_manifest(manifest, global_config):\\n            # Snapshot the selected sessions before Nox consumes its iterator.\\n            # Notifications/dependencies may add more, but cannot replace any\\n            # originally selected session. Skips are not completed preparation.\\n            selected = {id(session) for session, enabled in manifest.list_all_sessions() if enabled}\\n            observed[\\'problem\\'] = \\'Nox stopped before the selected session preparation completed.\\'\\n            results = original_manifest(manifest, global_config)\\n            finished = set()\\n            for result in results:\\n                status = getattr(getattr(result, \\'status\\', None), \\'name\\', \\'\\')\\n                session = getattr(result, \\'session\\', None)\\n                observed[\\'sessions\\'].append({\\'name\\': str(getattr(session, \\'name\\', \\'?\\')), \\'status\\': status})\\n                if status == \\'SUCCESS\\':\\n                    finished.add(id(session))\\n            observed[\\'complete\\'] = (bool(selected) and selected <= finished and bool(results)\\n                                    and all(item[\\'status\\'] == \\'SUCCESS\\' for item in observed[\\'sessions\\']))\\n            observed[\\'problem\\'] = \\'One or more selected Nox sessions were absent, skipped or unsuccessful.\\'\\n            return results\\n\\n        def verify_preparation():\\n            if not observed[\\'complete\\']:\\n                raise RuntimeError(\\'[repo-env-setup] Nox preparation incomplete: \\' + observed[\\'problem\\']\\n                                   + \\' Sessions: \\' + json.dumps(observed[\\'sessions\\'], sort_keys=True)\\n                                   + \\' Inspect the original output, entry guards and runtime prerequisites.\\')\\n            print(\\'[repo-env-setup] Nox preparation verified: \\' + json.dumps(observed[\\'sessions\\'], sort_keys=True),\\n                  file=sys.stderr, flush=True)\\n\\n        tasks.run_manifest = run_manifest\\n\\n    def installer(args):\\n        if not args or not all(isinstance(arg, (str, os.PathLike)) for arg in args):\\n            return False\\n        argv = [os.fspath(arg) for arg in args]\\n        parsed = python_invocation(argv)\\n        if parsed:\\n            if parsed[\\'kind\\'] != \\'module\\':\\n                return False\\n            argv = [parsed[\\'target\\'], *parsed[\\'args\\']]\\n        if not argv:\\n            return False\\n        tool, tail = Path(argv[0]).name, argv[1:]\\n        return (tool in {\\'poetry\\', \\'pdm\\'} and tail[:1] in ([\\'install\\'], [\\'sync\\']) or\\n                tool in {\\'pip\\', \\'pip3\\'} and tail[:1] == [\\'install\\'] or\\n                tool == \\'uv\\' and (tail[:1] == [\\'sync\\'] or tail[:2] == [\\'pip\\', \\'install\\']))\\n\\n    def version_query(args):\\n        # A literal version query is setup input even when its output is used\\n        # by Python control flow. Never infer this from silent=True: tests and\\n        # arbitrary scripts may also capture output. Module/-c/script operands\\n        # must not be mistaken for interpreter options.\\n        if not args or not all(isinstance(arg, (str, os.PathLike)) for arg in args):\\n            return False\\n        argv = [os.fspath(arg) for arg in args]\\n        parsed = python_invocation(argv)\\n        if parsed:\\n            return ((parsed[\\'kind\\'] == \\'inspect\\' and parsed[\\'target\\'] in {\\'--version\\', \\'-V\\'}\\n                     and not parsed[\\'args\\']) or\\n                    (parsed[\\'kind\\'] == \\'module\\' and parsed[\\'args\\'] == [\\'--version\\']))\\n        return len(argv) == 2 and argv[1] == \\'--version\\'\\n\\n    def run(session, *args, **kwargs):\\n        if preparing and version_query(args):\\n            # Use Nox\\'s native execution and error handling, without caching\\n            # query results or temporarily mutating its global install mode.\\n            return session.run_install(*args, **kwargs)\\n        if not installer(args) or not getattr(session.virtualenv, \\'is_sandboxed\\', False):\\n            return original(session, *args, **kwargs)\\n        location = getattr(session.virtualenv, \\'location\\', None)\\n        if not location:\\n            return original(session, *args, **kwargs)\\n        receipt = Path(location) / \\'.repo-env-setup.json\\'\\n        try:\\n            # Streams/callables cannot be replayed. Keep their native behavior.\\n            call = json.dumps([session.name, str(Path.cwd()), [os.fspath(a) for a in args], kwargs],\\n                              sort_keys=True)\\n        except (TypeError, ValueError):\\n            return original(session, *args, **kwargs)\\n        key = hashlib.sha256(call.encode()).hexdigest()\\n        if preparing and receipt not in reset:\\n            try:\\n                receipt.unlink()\\n            except FileNotFoundError:\\n                pass\\n            reset.add(receipt)\\n        try:\\n            saved = json.loads(receipt.read_text())\\n            records = saved[\\'calls\\'] if saved.get(\\'schema_version\\') == 1 else {}\\n            if not isinstance(records, dict):\\n                records = {}\\n        except (OSError, ValueError, KeyError, AttributeError):\\n            records = {}\\n        if preparing:\\n            # run_install honors all native run arguments, but is deliberately\\n            # executed during --install-only, unlike Session.run.\\n            if session._runner.global_config.no_install and session.virtualenv._reused:\\n                raise RuntimeError(\\'Cannot prepare Nox installer with --no-install: \\' + str(location))\\n            value = session.run_install(*args, **kwargs)\\n            if value is None or isinstance(value, (str, bool)):\\n                records[key] = {\\'call\\': call, \\'result\\': value}\\n                receipt.write_text(json.dumps({\\'schema_version\\': 1, \\'calls\\': records}))\\n            return value\\n        record = records.get(key)\\n        if (session._runner.global_config.no_install and session.virtualenv._reused\\n                and isinstance(record, dict) and record.get(\\'call\\') == call):\\n            print(\\'[repo-env-setup] Reusing prepared installer in \\' + str(location) + \\': \\' + str(args[0]),\\n                  file=sys.stderr, flush=True)\\n            return record.get(\\'result\\')\\n        # Old images, changed commands and missing receipts must still expose\\n        # their real setup failures, never manufacture a successful install.\\n        return original(session, *args, **kwargs)\\n\\n    run._repo_env_setup_adapter = True\\n    run._repo_env_verify_preparation = verify_preparation\\n    Session.run = run\\n    return verify_preparation\\n')\nREA_NOX_LAUNCH",
+      "cwd": ".",
+      "env": {
+        "FORCE_COLOR": "1",
+        "PIP_DISABLE_VERSION_CHECK": "1"
+      },
+      "requires": [
+        "native-runner-tool:1"
+      ]
+    },
+    {
+      "id": "controller-ensure-pytest",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+      "cwd": ".",
+      "env": {}
+    }
+  ],
+  "test": {
+    "python": "/opt/venv/bin/python",
+    "cwd": ".",
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "runner": "command",
+    "command": "python -Im nox --non-interactive --error-on-external-run --python 3.8",
+    "per_test_timeout": 300,
+    "env": {
+      "FORCE_COLOR": "1",
+      "PIP_DISABLE_VERSION_CHECK": "1"
+    },
+    "services": []
+  },
+  "warnings": [
+    "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+    "Using repository test entry .github/workflows/ci.yml: python -Im nox --non-interactive --error-on-external-run --python 3.8"
+  ]
+}
