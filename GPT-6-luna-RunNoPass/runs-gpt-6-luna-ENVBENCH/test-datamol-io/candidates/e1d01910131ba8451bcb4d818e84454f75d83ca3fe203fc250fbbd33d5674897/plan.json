@@ -1,0 +1,141 @@
+{
+  "python_version": "3.10",
+  "manager": "pip",
+  "rationale": "The documentation environment covers the project and pytest prerequisites, and the selected pytest workflow’s fixtures do not establish a need for an external service. However, the applicable CI matrix row selects RDKit 2023.09, whereas env.yml leaves RDKit unpinned. Add that real Conda package constraint after creating the documented environment and before activating it. This retains the selected Python, documented setup, and unchanged pytest scope; it does not claim test execution success.",
+  "tool_versions": {
+    "pip": "25.1.1",
+    "uv": "0.6.17",
+    "poetry": "2.1.2",
+    "pdm": "2.24.0",
+    "pipenv": "2024.4.1",
+    "hatch": "1.14.0",
+    "micromamba": "2.10.0",
+    "pytest": "8.3.5",
+    "tox": "4.25.0",
+    "nox": "2025.2.9",
+    "pipx": "1.7.1"
+  },
+  "environment_mode": "phase_scoped_v1",
+  "env": {
+    "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "SHELL": "/bin/bash",
+    "VIRTUAL_ENV": "/opt/venv"
+  },
+  "steps": [
+    {
+      "id": "prepare-build-wheel-directory",
+      "command": "mkdir -p /opt/env-agent-wheels",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "install-evidence-system-tools",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends git) || (sleep 2 && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends git))",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "version-source-git"
+      ]
+    },
+    {
+      "id": "controller-version-source",
+      "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': '18eda838e564d094f2e68c418f7d00f32b62b50f7ede2218f2a252f8ab6bd78c', 'commit': '0312388b956e2b4eeb72d791167cfdb873c7beab'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+      "cwd": ".",
+      "env": {},
+      "requires": [
+        "version-source-git"
+      ],
+      "provides": [
+        "version-source-ready"
+      ]
+    },
+    {
+      "id": "prepare-native-build-prerequisites",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends build-essential patch pkg-config) || (sleep 2 && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-missing --no-install-recommends build-essential patch pkg-config))",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "bootstrap-micromamba",
+      "command": "/usr/local/bin/python -c 'version = '\"'\"'2.10.0'\"'\"'\nrelease = {'\"'\"'build'\"'\"': '\"'\"'2.10.0-0'\"'\"', '\"'\"'sha256'\"'\"': {'\"'\"'linux-64'\"'\"': '\"'\"'701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd'\"'\"', '\"'\"'linux-aarch64'\"'\"': '\"'\"'3bb56786e21b9b24024f599fe9185b4a59dc3f9f59937a42311ee583adbbb23c'\"'\"'}}\n\nimport hashlib\nimport json\nimport os\nimport platform\nfrom pathlib import Path\nimport shutil\nimport subprocess\nimport urllib.request\n\narch = {'\"'\"'x86_64'\"'\"': '\"'\"'linux-64'\"'\"', '\"'\"'aarch64'\"'\"': '\"'\"'linux-aarch64'\"'\"'}.get(platform.machine())\nif platform.system() != '\"'\"'Linux'\"'\"' or arch not in release['\"'\"'sha256'\"'\"']:\n    raise RuntimeError('\"'\"'Micromamba adapter supports Linux amd64/arm64 only'\"'\"')\nurl = ('\"'\"'https://github.com/mamba-org/micromamba-releases/releases/download/'\"'\"'\n       + release['\"'\"'build'\"'\"'] + '\"'\"'/micromamba-'\"'\"' + arch)\nwith urllib.request.urlopen(url, timeout=120) as response:\n    raw = response.read(32000001)\n    expected_size = response.headers.get('\"'\"'Content-Length'\"'\"')\nif len(raw) > 32000000:\n    raise RuntimeError('\"'\"'Micromamba binary exceeds limit'\"'\"')\nif expected_size is not None and len(raw) != int(expected_size):\n    raise RuntimeError('\"'\"'incomplete-download: Micromamba Content-Length mismatch'\"'\"')\nsha256 = hashlib.sha256(raw).hexdigest()\nif sha256 != release['\"'\"'sha256'\"'\"'][arch]:\n    raise RuntimeError('\"'\"'Micromamba SHA256 mismatch (hash check failed): expected '\"'\"'\n                       + release['\"'\"'sha256'\"'\"'][arch] + '\"'\"', received '\"'\"' + sha256)\ntarget = Path('\"'\"'/opt/tools/micromamba'\"'\"')\ntarget.mkdir(parents=True, exist_ok=True)\nstaging = target / '\"'\"'.bootstrap'\"'\"'\nbinary = staging / '\"'\"'micromamba'\"'\"'\nreceipt_path = staging / '\"'\"'bootstrap-receipt.json'\"'\"'\n# Installation steps are serial. Exclusive creation also rejects concurrent\n# bootstraps, while literal paths remain auditable by the source-write guard.\nstaging.mkdir(mode=0o700)\ntry:\n    binary.write_bytes(raw)\n    binary.chmod(0o755)\n    actual_version = subprocess.check_output(\n        [str(binary), '\"'\"'--version'\"'\"'], text=True, stderr=subprocess.STDOUT, timeout=30).strip()\n    if actual_version != version:\n        raise RuntimeError('\"'\"'Micromamba version mismatch: '\"'\"' + actual_version)\n    info = json.loads(subprocess.check_output(\n        [str(binary), '\"'\"'info'\"'\"', '\"'\"'--json'\"'\"'], text=True, stderr=subprocess.STDOUT, timeout=30))\n    if info.get('\"'\"'libmamba version'\"'\"') != version or not info.get('\"'\"'curl version'\"'\"'):\n        raise RuntimeError('\"'\"'Micromamba runtime identity is incomplete or inconsistent'\"'\"')\n    # Keep library identity, not config paths, channels or credentials.\n    runtime = {key: info[key] for key in (\n        '\"'\"'libmamba version'\"'\"', '\"'\"'curl version'\"'\"', '\"'\"'libarchive version'\"'\"', '\"'\"'platform'\"'\"', '\"'\"'virtual packages'\"'\"')\n        if key in info}\n    receipt = {'\"'\"'tool'\"'\"': '\"'\"'micromamba'\"'\"', '\"'\"'version'\"'\"': actual_version, '\"'\"'build'\"'\"': release['\"'\"'build'\"'\"'],\n               '\"'\"'platform'\"'\"': arch, '\"'\"'url'\"'\"': url, '\"'\"'sha256'\"'\"': sha256, '\"'\"'bytes'\"'\"': len(raw), '\"'\"'runtime'\"'\"': runtime}\n    receipt_text = json.dumps(receipt, sort_keys=True)\n    receipt_path.write_text(receipt_text + '\"'\"'\\n'\"'\"')\n    os.replace(binary, target / '\"'\"'micromamba'\"'\"')\n    os.replace(receipt_path, target / '\"'\"'bootstrap-receipt.json'\"'\"')\nfinally:\n    shutil.rmtree(staging)\nprint('\"'\"'[native-tool-bootstrap] '\"'\"' + receipt_text, flush=True)\n'",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "create-project-env",
+      "command": "/usr/local/bin/python -c 'import hashlib,pathlib\np=pathlib.Path('\"'\"'env.yml'\"'\"')\nif hashlib.sha256(p.read_bytes()).hexdigest()!='\"'\"'2d2c9c625449475d7824be61d94e932dcefb2dd1a4eb88be8632e613dab162a7'\"'\"': raise RuntimeError(\"Conda environment input changed after evidence collection\")'\n/opt/tools/micromamba/micromamba create --yes --prefix /opt/venv --file env.yml python=3.10 pip",
+      "cwd": ".",
+      "env": {
+        "MAMBA_ROOT_PREFIX": "/opt/mamba",
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "ci-rdkit-matrix-pin",
+      "command": "/opt/tools/micromamba/micromamba install --yes --prefix /opt/venv rdkit=2023.09",
+      "cwd": ".",
+      "env": {
+        "MAMBA_ROOT_PREFIX": "/opt/mamba"
+      }
+    },
+    {
+      "id": "activate-project-conda",
+      "command": "/usr/local/bin/python -c 'import json, os, re, shlex, subprocess, tempfile\nfrom pathlib import Path\nbefore = dict(os.environ)\nwith tempfile.TemporaryDirectory(prefix='\"'\"'env-agent-activation-'\"'\"') as temporary:\n    snapshot = Path(temporary) / '\"'\"'environment.json'\"'\"'\n    subprocess.run(['\"'\"'/bin/bash'\"'\"', '\"'\"'--noprofile'\"'\"', '\"'\"'--norc'\"'\"', '\"'\"'-e'\"'\"', '\"'\"'-o'\"'\"', '\"'\"'pipefail'\"'\"', '\"'\"'-c'\"'\"',\n                    '\"'\"'unset VIRTUAL_ENV\\nhook=\"$(/opt/tools/micromamba/micromamba shell hook --shell bash)\"\\neval \"$hook\"\\nmicromamba activate /opt/venv\\n/usr/local/bin/python -c \\'\"'\"'import json,os,subprocess; expected=json.loads(subprocess.check_output([\\'\"'\"'\"\\'\"'\"'\"\\'\"'\"'/opt/venv/bin/python\\'\"'\"'\"\\'\"'\"'\"\\'\"'\"',\"-c\",\\'\"'\"'\"\\'\"'\"'\"\\'\"'\"'import json,sys; print(json.dumps(sys.prefix))\\'\"'\"'\"\\'\"'\"'\"\\'\"'\"'],text=True)); actual=json.loads(subprocess.check_output([\"python\",\"-c\",\\'\"'\"'\"\\'\"'\"'\"\\'\"'\"'import json,sys; print(json.dumps(sys.prefix))\\'\"'\"'\"\\'\"'\"'\"\\'\"'\"'],text=True)); active=os.environ.get(\"CONDA_PREFIX\",\"\"); assert active and os.path.realpath(active)==os.path.realpath(expected) and os.path.realpath(actual)==os.path.realpath(expected) and os.path.isdir(os.path.join(expected,\"conda-meta\")), (\"ci_conda_environment_mismatch\",{\"expected\":expected,\"python\":actual,\"active\":active})\\'\"'\"'\\n/usr/local/bin/python -c \\'\"'\"'import json,os,sys; open(sys.argv[1],\"w\").write(json.dumps(dict(os.environ)))\\'\"'\"' \"$1\"'\"'\"', '\"'\"'conda-activation'\"'\"', str(snapshot)], check=True)\n    after = json.loads(snapshot.read_text())\nignored = {'\"'\"'PWD'\"'\"', '\"'\"'OLDPWD'\"'\"', '\"'\"'SHLVL'\"'\"', '\"'\"'_'\"'\"'}\nupdates = []\nfor key in sorted(before.keys() | after.keys()):\n    if key in ignored or before.get(key) == after.get(key):\n        continue\n    if (not re.fullmatch(r'\"'\"'[A-Za-z_][A-Za-z0-9_]*'\"'\"', key)\n            or key in {'\"'\"'BASH_ENV'\"'\"', '\"'\"'ENV'\"'\"', '\"'\"'SHELLOPTS'\"'\"', '\"'\"'BASHOPTS'\"'\"'}\n            or key.startswith('\"'\"'REPO_ENV_AGENT_'\"'\"')):\n        raise ValueError('\"'\"'Unsupported activation environment key: '\"'\"' + key)\n    if key not in after:\n        updates.append('\"'\"'unset '\"'\"' + key)\n    else:\n        value = after[key]\n        if any(c in value for c in '\"'\"'\\r\\n\\0'\"'\"'):\n            raise ValueError('\"'\"'Unsupported multiline activation environment: '\"'\"' + key)\n        updates.append('\"'\"'export '\"'\"' + key + '\"'\"'='\"'\"' + shlex.quote(value))\nwith open('\"'\"'/opt/env-agent-runtime.env'\"'\"', '\"'\"'a'\"'\"') as output:\n    if updates:\n        output.write('\"'\"'\\n'\"'\"'.join(updates) + '\"'\"'\\n'\"'\"')\n'",
+      "cwd": ".",
+      "env": {
+        "MAMBA_ROOT_PREFIX": "/opt/mamba"
+      }
+    },
+    {
+      "id": "ci-test-prereq-01",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.8']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-ensure-pytest",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools-scm",
+      "cwd": ".",
+      "env": {}
+    }
+  ],
+  "test": {
+    "python": "/opt/venv/bin/python",
+    "cwd": ".",
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "runner": "command",
+    "command": "pytest",
+    "per_test_timeout": 300,
+    "env": {},
+    "services": []
+  },
+  "warnings": [
+    "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+    "Using repository test entry docs/contribute.md: pytest"
+  ]
+}

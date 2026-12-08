@@ -1,0 +1,42 @@
+{
+  "scope": "repository_source_not_execution_evidence",
+  "source": {
+    "repository": "https://github.com/datamol-io/datamol.git",
+    "commit": "0312388b956e2b4eeb72d791167cfdb873c7beab",
+    "requested_version": "0312388b956e2b4eeb72d791167cfdb873c7beab",
+    "source_manifest_sha256": "6ce5fe10d8893ff858a8588cb5bd76f5a3993f10c6b21c789dd07be1d7f0249d"
+  },
+  "path": "datamol/align.py",
+  "page": {
+    "status": "preloaded_excerpt",
+    "source_complete": false,
+    "absence_not_proven": true
+  },
+  "retrieval": {
+    "kind": "log",
+    "name": "evidence-9e7c97f73e5043ffa411d95bdd43d7fa"
+  },
+  "runtime_reachability": "not_established_by_source_presence",
+  "texts": [
+    "from typing import Optional\nfrom typing import Union\nfrom typing import Sequence\nfrom typing import Any\n\nfrom packaging import version\nfrom collections import defaultdict as ddict\n\nimport rdkit\nfrom rdkit.Chem import rdDepictor\nfrom rdkit.Chem import rdMolAlign\n\nimport pandas as pd\nimport datamol as dm\n\n\nfrom .types import Mol\n\n\ndef compute_2d_coords(mol: Mol, copy: bool = True, verbose: bool = False) -> Mol:\n    \"\"\"Compute 2D coordinates for a molecule.\n\n    Args:\n        mol: A molecule.\n        copy: Whether to copy the molecule.\n    \"\"\"\n    if copy:\n        mol = dm.copy_mol(mol)\n\n    with dm.without_rdkit_log(enable=not verbose):\n        rdDepictor.Compute2DCoords(mol)\n\n    return mol\n\n\ndef template_align(\n    mol: Union[str, Mol],\n    template: Optional[Union[str, Mol]] = None,\n    copy: bool = True,\n    use_depiction: bool = True,\n    remove_confs: bool = True,\n    auto_select_coord_gen: bool = False,\n) -> Optional[Mol]:\n    \"\"\"Align an input molecule to a template. If the template is not provided then the input molecule is\n    returned.\n\n    Args:\n        mol: A molecule.\n        template: Template to align to.\n        copy: whether to copy the molecule before aligning it.\n        use_depiction: Whether to use the depiction API or use MolAlign\n            The main difference is around how 3D information is handled, but also, because the depiction API\n            will emphasize the atoms that do not match, whereas AlignMol will not.\n        remove_confs: Whether to remove all conformation in the input molecule first.\n            You can set this to true when not using depiction\n        auto_select_coord_gen: Whether to automatically select the coordinate generation method.\n\n    Returns:\n        mol: aligned molecule (dm.Mol). None if initial mol argument is undefined or invalid.\n    \"\"\"\n\n    if isinstance(mol, str):\n        _mol = dm.to_mol(mol)\n    elif copy:\n        _mol = dm.copy_mol(mol)\n    else:\n        _mol = mol\n\n    if _mol is None:\n        return None\n\n    if isinstance(template, str):\n        _template = dm.to_mol(template)\n    elif copy:\n        _template = dm.copy_mol(template)\n    else:\n        _template = template\n\n    if _template is None:\n        return _mol\n\n    if remove_confs:\n        _mol.RemoveAllConformers()\n\n    # EN: to make this more general and robust, we need to first check whether the template\n    # has 2D coordinates or not. If it does not, we need to compute them.\n    # This is a very rare edge case if requests are comming from the UI, but better to check than not xD\n    if _template.GetNumConformers() == 0:\n        _template = compute_2d_coords(_template)\n\n    # EN: now we can align the molecule to the template\n    # but first, we should avoid MCS as much as possible, because it's expensive\n    # so if the template is a subgraph of the molecule, no need to perform any MCS\n    # Another reason for this, is to avoid inconsistency in alignment between molecules that are\n    # supergraph of the template vs molec",
+    "ate is a subgraph of the molecule, no need to perform any MCS\n    # Another reason for this, is to avoid inconsistency in alignment between molecules that are\n    # supergraph of the template vs molecules that are subgraph of the template.\n    pattern = _template\n    if not _mol.HasSubstructMatch(_template):\n        pattern = None\n        mcs_smarts = dm.find_mcs([_mol, _template])\n\n        if mcs_smarts is not None:\n            pattern = dm.from_smarts(mcs_smarts)\n\n    if pattern is not None:\n        if auto_select_coord_gen:\n            rdDepictor.SetPreferCoordGen(use_depiction)\n\n        # we would need to compute 2d coordinates for the molecules if it doesn't have any\n        if _mol.GetNumConformers() == 0:\n            _mol = compute_2d_coords(_mol)\n\n        if use_depiction:\n            rdDepictor.GenerateDepictionMatching2DStructure(\n                _mol,\n                reference=_template,\n                refPatt=pattern,\n                acceptFailure=True,\n                allowRGroups=True,\n            )\n        else:\n            query_match = _mol.GetSubstructMatch(pattern)\n            template_match = _template.GetSubstructMatch(pattern)\n            rdMolAlign.AlignMol(_mol, _template, atomMap=list(zip(query_match, template_match)))\n\n    return _mol\n\n\ndef auto_align_many(\n    mols: Union[Sequence[Mol], pd.Series],\n    partition_method: str = \"anon-scaffold\",\n    copy: bool = True,\n    cluster_cutoff: float = 0.7,\n    allow_r_groups: bool = True,\n    **kwargs: Any,\n):\n    \"\"\"Partition a list of molecules into clusters sharing common scaffold of common core,\n    then align the molecules to that common core. This function will compute the list of\n    smiles/smarts representative of each cluster first.\n\n    The returned molecules will have two properties associated to them:\n\n    - `dm.auto_align_many.cluster_id`: the cluster id of the molecule.\n    - `dm.auto_align_many.core`: the smiles/smarts of the core of the cluster.\n\n    Args:\n        mols: A list of molecules to auto align.\n        partition_method: Partition method to use:\n\n            - 'scaffold': Cluster molecules by Murcko scaffold.\n            - 'strip-scaffold': Cluster molecules by Murcko scaffold, but remove all atoms not\n                in the core.\n            - 'anon-scaffold': Cluster molecules by Murcko scaffold, but making it\n                generic including the bonds.\n            - 'anongraph-scaffold': Cluster molecules by Murcko scaffold, but making it\n                generic but keeping the bond order informations.\n            - 'cluster': Cluster the molecules using Butina frm RDKit with `dm.cluster_mols`.\n            Cautious as the method 'cluster' is very sensitive to the cutoff.\n\n        copy: Whether to copy the molecules before aligning them.\n        cluster_cutoff: Optional cluster cutoff.\n        allow_r_groups: Optional, if True, terminal dummy atoms in the\n                        reference are ignored if they match an implicit hydrogen in the\n        ",
+    "cutoff: Optional cluster cutoff.\n        allow_r_groups: Optional, if True, terminal dummy atoms in the\n                        reference are ignored if they match an implicit hydrogen in the\n                        molecule, and a constrained depiction is still attempted\n        **kwargs: Additional arguments to pass to clustering method\n    \"\"\"\n\n    if copy:\n        mols = [dm.copy_mol(mol) for "
+  ],
+  "roles": {
+    "consumer": [
+      0,
+      1,
+      2
+    ],
+    "provider": [
+      0,
+      1,
+      2
+    ],
+    "intervention": [
+      0,
+      1,
+      2
+    ]
+  }
+}
