@@ -1,0 +1,1460 @@
+{
+  "schema_version": 1,
+  "files": {
+    "requirements.txt": "reka-api>=1.0.6,<2.0.0\nrequests>=2.0.0\ntqdm>=4.0.0\n",
+    "tests/test_requirements.txt": "pytest\n",
+    ".github/workflows/actions.yml": "# Run this job on pushes to `main`, and for pull requests.\nname: main\n\non:\n  push:\n    branches: [main]\n  pull_request:\n\nconcurrency:\n  # Only run one at a time per PR or branch, cancelling old jobs.\n  group: ${{ github.workflow }}-${{ github.ref || github.event.pull_request.number }}\n  cancel-in-progress: true\n\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v3\n\n      - uses: actions/setup-python@v4\n        with:\n          python-version: 3.9\n          cache: \"pip\"\n          cache-dependency-path: |\n            requirements.txt\n            tests/test_requirements.txt\n\n      - run: pip install -r requirements.txt -r tests/test_requirements.txt\n\n      - name: Run tests\n        run: PYTHONPATH=. pytest -vvv tests\n",
+    "README.md": "# Vibe-Eval\n\n[![main](https://github.com/reka-ai/reka-vibe-eval/actions/workflows/actions.yml/badge.svg)](https://github.com/reka-ai/reka-vibe-eval/actions/workflows/actions.yml)\n\nA benchmark for evaluating multimodal chat models, including especially challenging examples.\n\n[[Link to paper]](https://publications.reka.ai/reka-vibe-eval.pdf) [[Blogpost]](https://www.reka.ai/news/vibe-eval) [[🤗 Dataset]](https://huggingface.co/datasets/RekaAI/VibeEval)\n\n![Example from the dataset](figure.png)\n\n## Dataset\n\nThe dataset including all images can be downloaded [in the Releases page of this repo](https://github.com/reka-ai/reka-vibe-eval/releases/tag/v1.0.0).\n\nThe dataset is stored as a JSONL file: [data/vibe-eval.v1.jsonl](data/vibe-eval.v1.jsonl).\nEach example has the following fields:\n\n- **example_id**: a unique ID for the example\n- **category**: the category that this example belongs to, either `difficulty-normal` or `difficulty-hard`\n- **prompt**: the user prompt\n- **reference**: a golden reference answer for the prompt\n- **media_filename**: the name of the file in the dataset\n- **media_url**: a URL where the file is hosted publicly\n\n## Running the evaluation\n\nTo run the evaluation, use [evaluate.py](evaluate.py) as follows:\n\n```bash\npython evaluate.py generations.jsonl -o out.jsonl\n```\n\n(you will have to install a couple of requirements, including the Reka API package with `pip install -r requirements.txt`)\n\nThe `generations.jsonl` is expected to contain model generations. It should be a JSONL file where each line is a JSON object with keys `\"generation\"` and `\"example_id\"` (matching the dataset).\n\nThis will output detailed results to `out.jsonl` and will also print a table of final results to stdout.\n\n## Leaderboard 🏆\nVibe-Eval Score (%)\n| Model           | all         | hard       | normal     |\n|-----------------|---------------------|--------|--------|\n| GPT-4o          | 63.1               | 54.1  | 68.1  |\n| Gemini Pro 1.5  | 60.4               | 53.0  | 64.8  |\n| GPT-4V          | 57.9               | 46.0  | 64.9  |\n| Reka Core       | 53.7               | 38.2† | 62.8  |\n| Claude Opus     | 52.8               | 41.8  | 59.2  |\n| Reka Flash      | 52.2               | 39.2  | 59.9  |\n| Claude Sonnet   | 52.1               | 39.7  | 59.5  |\n| Claude Haiku    | 49.8               | 38.5  | 56.4  |\n| Llava-1.6-34b   | 48.6               | 39.9  | 53.7  |\n| Reka Edge       | 45.4               | 32.2  | 53.1  |\n| Llava-1.6-7b    | 43.7               | 35.3  | 48.6  |\n| Idefics-2-8b    | 40.0               | 32.2  | 44.6  |\n| Idefics-1-80b   | 36.0               | 32.1  | 38.3  |\n| Fuyu-8b         | 30.8               | 23.4  | 35.2  |\n\n† Note we expect the results of Reka Core to be worse on the hard-set, as these are, by their very definition, prompts that Core cannot solve.\n\n## Citation\n\n```bibtex\n@article{padlewski2024vibeeval,\n  title={Vibe-Eval: A hard evaluation suite for measuring progress of multimodal language models},\n  author={Piotr Padlewski and Max Bain and Matthew Henderson and Zhongkai Zhu and Nishant Relan and Hai Pham and Donovan Ong and Kaloyan Aleksiev and Aitor Ormazabal and Samuel Phua and Ethan Yeo and Eugenie Lamprecht and Qi Liu and Yuqi Wang and Eric Chen and Deyu Fu and Lei Li and Che Zheng and Cyprien de Masson d'Autume and Dani Yogatama and Mikel Artetxe and Yi Tay},\n  journal={arXiv preprint arXiv:2405.02287},\n  year={2024}\n}\n```\n",
+    "data/generations/README.md": "The files [known-bad.jsonl](known-bad.jsonl) and [known-good.jsonl](known-good.jsonl) contain 34 generations that are known to be incorrect and correct respectively.\n",
+    "tests/test_data.py": "\"\"\"Test that the vibe eval dataset is in the right format and check the examples.\"\"\"\n\nimport json\nfrom pathlib import Path\n\nfrom evaluate import Example\n\n_REPO_DIR = Path(__file__).parents[1]\n\n\ndef _check_example(example: Example):\n    assert isinstance(example.example_id, str)\n    assert isinstance(example.category, str)\n    assert isinstance(example.prompt, str)\n    assert isinstance(example.reference, str)\n    assert isinstance(example.media_filename, str)\n    assert isinstance(example.media_url, str)\n    assert example.media_url.startswith(\"http\")\n\n\ndef test__vibe_eval_format():\n    jsonl_path = _REPO_DIR / \"data\" / \"vibe-eval.v1.jsonl\"\n    seen_ids = set()\n    with open(jsonl_path) as fh:\n        for i, line in enumerate(fh):\n            example_dict = json.loads(line)\n            example = Example(**example_dict)\n            assert (\n                example.example_id not in seen_ids\n            ), f\"Duplicate ID on line {i}: {example.example_id}\"\n            _check_example(example)\n",
+    "tests/test_evaluate.py": "from evaluate import Example, make_evaluator_prompt\n\n\ndef test__make_evaluator_prompt__no_include_image():\n    example = Example(\n        example_id=\"test\",\n        category=\"test\",\n        prompt=\"User prompt.\",\n        reference=\"Reference answer.\",\n        media_filename=\"not-used\",\n        media_url=\"not-used\",\n        generation=\"Model generation\",\n    )\n    assert (\n        make_evaluator_prompt(example, include_image=False)\n        == \"\"\"\\\n[Question]\nUser prompt.\n\n[Assistant Response]\nModel generation\n\n[Ground Truth Response]\nReference answer.\n\n[System]\nRate whether the assistant response correctly matches the ground truth, it's about an image shared by the user.\nThe rating should be 1-5, where 1 is incorrect and 5 is correct.\nYour response should be in the format:\nExplanation: (your explanation)\nRating: (int)\\\n\"\"\"\n    )\n\n\ndef test__make_evaluator_prompt__include_image():\n    example = Example(\n        example_id=\"test\",\n        category=\"test\",\n        prompt=\"User prompt.\",\n        reference=\"Reference answer.\",\n        media_filename=\"not-used\",\n        media_url=\"not-used\",\n        generation=\"Model generation\",\n    )\n    assert (\n        make_evaluator_prompt(example, include_image=True)\n        == \"\"\"\\\n[Question]\nUser prompt.\n\n[Assistant Response]\nModel generation\n\n[Ground Truth Response]\nReference answer.\n\n[System]\nRate whether the assistant response correctly matches the ground truth, in regards to the image above.\nThe rating should be 1-5, where 1 is incorrect and 5 is correct.\nYour response should be in the format:\nExplanation: (your explanation)\nRating: (int)\\\n\"\"\"\n    )\n"
+  },
+  "file_inventory": [
+    ".gitignore",
+    "LICENSE",
+    "README.md",
+    "evaluate.py",
+    "figure.png",
+    "requirements.txt",
+    ".github/workflows/actions.yml",
+    "data/.gitignore",
+    "data/vibe-eval.v1.jsonl",
+    "data/generations/README.md",
+    "data/generations/known-bad.jsonl",
+    "data/generations/known-good.jsonl",
+    "tests/test_data.py",
+    "tests/test_evaluate.py",
+    "tests/test_requirements.txt"
+  ],
+  "manifests": {
+    "pyproject.toml": false,
+    "setup.py": false,
+    "setup.cfg": false,
+    "uv.lock": false,
+    "poetry.lock": false,
+    "pdm.lock": false,
+    "Pipfile": false,
+    "Pipfile.lock": false,
+    "hatch.toml": false,
+    "environment.yml": false,
+    "environment.yaml": false,
+    "conda-lock.yml": false,
+    "conda-lock.yaml": false,
+    "pylock.toml": false,
+    "pixi.toml": false,
+    "pixi.lock": false
+  },
+  "pixi_locks": {},
+  "dependency_profiles": {
+    "torch_lock": false
+  },
+  "dependency_inputs": {
+    "files": {
+      "requirements.txt": "reka-api>=1.0.6,<2.0.0\nrequests>=2.0.0\ntqdm>=4.0.0\n",
+      "tests/test_requirements.txt": "pytest\n"
+    },
+    "unavailable": []
+  },
+  "project": {
+    "name": null,
+    "build_backend": null,
+    "has_build_system": false,
+    "build_requires": [],
+    "native_build_files": {},
+    "native_build_evidence": [],
+    "packaging_test_evidence": [],
+    "native_build_requirements": [],
+    "build_commands": {
+      "requirements": [],
+      "files": {},
+      "gaps": []
+    },
+    "dynamic_version": false,
+    "scm_version": false,
+    "version_source": {
+      "status": "static_or_undeclared",
+      "requires_git": false,
+      "requires_history": false,
+      "requires_tags": false,
+      "declared_scm": false,
+      "consumers": [],
+      "evidence": [],
+      "providers": [],
+      "diagnostics": []
+    },
+    "installable": false,
+    "optional_dependencies": [],
+    "dependency_groups": [],
+    "dependency_group_requirements": {},
+    "poetry_groups": [],
+    "pdm_dev_groups": [],
+    "hatch_envs": {},
+    "requirements_files": [
+      "requirements.txt",
+      "tests/test_requirements.txt"
+    ],
+    "uv_workspace": false,
+    "dependencies": []
+  },
+  "python": {
+    "requires_python": null,
+    "requires_python_source": null,
+    "version_hint": null,
+    "ci_versions": [
+      "3.9"
+    ],
+    "recipe_constraints": [],
+    "selected_version": "3.9"
+  },
+  "managers": {
+    "uv": false,
+    "poetry": false,
+    "pdm": false,
+    "pipenv": false,
+    "hatch": false,
+    "pixi": false,
+    "conda": false,
+    "pip": true
+  },
+  "tests": {
+    "ci_reporting_environment": {
+      "complete": true,
+      "scan_complete": true,
+      "inventory_complete": true,
+      "incomplete_files": [],
+      "streamed_data_files": [],
+      "python_invocation_files": [
+        "evaluate.py"
+      ],
+      "budgets": {
+        "source_bytes": 24276,
+        "source_limit_bytes": 16000000,
+        "source_file_limit_bytes": 1000000,
+        "resource_bytes": 0,
+        "resource_limit_bytes": 64000000,
+        "classification_bytes": 3622
+      },
+      "parse_diagnostics": [],
+      "dynamic_environment_files": [],
+      "references": {
+        "COVERALLS_REPO_TOKEN": [],
+        "GITHUB_TOKEN": []
+      },
+      "python_imports": [
+        {
+          "file": "evaluate.py",
+          "line": 13,
+          "module": "concurrent.futures",
+          "names": []
+        },
+        {
+          "file": "evaluate.py",
+          "line": 14,
+          "module": "json",
+          "names": []
+        },
+        {
+          "file": "evaluate.py",
+          "line": 15,
+          "module": "os",
+          "names": []
+        },
+        {
+          "file": "evaluate.py",
+          "line": 16,
+          "module": "re",
+          "names": []
+        },
+        {
+          "file": "evaluate.py",
+          "line": 17,
+          "module": "sys",
+          "names": []
+        },
+        {
+          "file": "evaluate.py",
+          "line": 18,
+          "module": "time",
+          "names": []
+        },
+        {
+          "file": "evaluate.py",
+          "line": 19,
+          "module": "argparse",
+          "names": [
+            "ArgumentParser"
+          ]
+        },
+        {
+          "file": "evaluate.py",
+          "line": 20,
+          "module": "collections",
+          "names": [
+            "defaultdict"
+          ]
+        },
+        {
+          "file": "evaluate.py",
+          "line": 21,
+          "module": "dataclasses",
+          "names": [
+            "asdict",
+            "dataclass"
+          ]
+        },
+        {
+          "file": "evaluate.py",
+          "line": 22,
+          "module": "enum",
+          "names": [
+            "Enum"
+          ]
+        },
+        {
+          "file": "evaluate.py",
+          "line": 23,
+          "module": "pathlib",
+          "names": [
+            "Path"
+          ]
+        },
+        {
+          "file": "evaluate.py",
+          "line": 24,
+          "module": "typing",
+          "names": [
+            "List",
+            "Optional"
+          ]
+        },
+        {
+          "file": "evaluate.py",
+          "line": 26,
+          "module": "reka",
+          "names": []
+        },
+        {
+          "file": "evaluate.py",
+          "line": 27,
+          "module": "requests",
+          "names": []
+        },
+        {
+          "file": "evaluate.py",
+          "line": 28,
+          "module": "tqdm",
+          "names": []
+        },
+        {
+          "file": "tests/test_data.py",
+          "line": 3,
+          "module": "json",
+          "names": []
+        },
+        {
+          "file": "tests/test_data.py",
+          "line": 4,
+          "module": "pathlib",
+          "names": [
+            "Path"
+          ]
+        },
+        {
+          "file": "tests/test_data.py",
+          "line": 6,
+          "module": "evaluate",
+          "names": [
+            "Example"
+          ]
+        },
+        {
+          "file": "tests/test_evaluate.py",
+          "line": 1,
+          "module": "evaluate",
+          "names": [
+            "Example",
+            "make_evaluator_prompt"
+          ]
+        }
+      ],
+      "dynamic_import_files": [],
+      "import_scope": "static_repository_imports_not_execution_or_installed_state",
+      "omission_vetoes": {
+        "COVERALLS_REPO_TOKEN": [],
+        "GITHUB_TOKEN": []
+      },
+      "value_usage": {},
+      "implicit_github_consumers": []
+    },
+    "ci_environment_usage": {},
+    "runner": "pytest",
+    "runner_evidence": [
+      {
+        "file": ".github/workflows/actions.yml",
+        "line": 31,
+        "runner": "pytest"
+      }
+    ],
+    "runner_ambiguous": false,
+    "service_evidence": [
+      {
+        "file": "README.md",
+        "line": 3,
+        "text": "[![main](https://github.com/reka-ai/reka-vibe-eval/actions/workflows/actions.yml/badge.svg)](https://github.com/reka-ai/reka-vibe-eval/actions/workflows/actions.yml)"
+      },
+      {
+        "file": "README.md",
+        "line": 7,
+        "text": "[[Link to paper]](https://publications.reka.ai/reka-vibe-eval.pdf) [[Blogpost]](https://www.reka.ai/news/vibe-eval) [[🤗 Dataset]](https://huggingface.co/datasets/RekaAI/VibeEval)"
+      },
+      {
+        "file": "README.md",
+        "line": 13,
+        "text": "The dataset including all images can be downloaded [in the Releases page of this repo](https://github.com/reka-ai/reka-vibe-eval/releases/tag/v1.0.0)."
+      }
+    ],
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "local_import_candidates": [
+      "evaluate"
+    ],
+    "service_files": {
+      "evaluate.py": "\"\"\"Evaluate model generations.\n\nUsage:\n    python evaluate.py generations.jsonl -o out.jsonl\n\nThe generations.jsonl file is expected to contain generations in the format\n{\"example_id\": \"xyz\", \"generation\": \"abc\"}\n(one per line)\n\nThis will output a copy of the dataset to out.jsonl with added \"generation\", \"score\" and \"evaluator_explanation\" fields.\n\"\"\"\n\nimport concurrent.futures\nimport json\nimport os\nimport re\nimport sys\nimport time\nfrom argparse import ArgumentParser\nfrom collections import defaultdict\nfrom dataclasses import asdict, dataclass\nfrom enum import Enum\nfrom pathlib import Path\nfrom typing import List, Optional\n\nimport reka\nimport requests\nimport tqdm\n\n_REPO_DIR = Path(__file__).parent\n\n\ndef _parse_args():\n    parser = ArgumentParser(description=\"Vibe-eval evaluation.\")\n    parser.add_argument(\n        \"--data\",\n        type=Path,\n        help=\"Path of the .jsonl file containing the dataset examples.\",\n        default=_REPO_DIR / \"data/vibe-eval.v1.jsonl\",\n    )\n    parser.add_argument(\n        \"--evaluator\",\n        type=str,\n        default=Evaluator.REKA_CORE_TEXT.value,\n        choices=[e.value for e in Evaluator],\n        help=\"The evaluator to use.\",\n    )\n    parser.add_argument(\n        \"--parallelism\",\n        type=int,\n        default=8,\n        help=\"Number of concurrent parallel requests to the Reka API to make.\",\n    )\n    parser.add_argument(\n        \"--output\",\n        \"-o\",\n        type=Path,\n        help=\"Location to save JSONL file of evaluation results.\",\n        required=True,\n    )\n    parser.add_argument(\n        \"--output_summary\",\n        type=Path,\n        help=(\n            \"Location to save JSON summarizing evaluation results, if not specified defaults to --output path with \"\n            \"'_summary' suffix added to filename.\"\n        ),\n        default=None,\n    )\n    parser.add_argument(\n        \"generations\",\n        type=Path,\n        help=\"JSONL file containing generations, with keys 'example_id' and 'generation'.\",\n    )\n    args = parser.parse_args()\n    args.evaluator = Evaluator(args.evaluator)\n    return args\n\n\nclass Evaluator(Enum):\n    # Use Reka Core (including image input).\n    REKA_CORE = \"reka-core\"\n\n    # Use Reka Core, only using text input.\n    REKA_CORE_TEXT = \"reka-core-text\"\n\n\n@dataclass\nclass Example:\n    \"\"\"An example loaded from vibe-eval, stored as jsonl in the repo.\"\"\"\n\n    example_id: str\n    category: str\n    prompt: str\n    reference: str\n    media_filename: str\n    media_url: str\n\n    # The fields below are not stored in the dataset, but are populated by this script.\n    generation: Optional[str] = None\n    score: Optional[int] = None\n    evaluator_explanation: Optional[str] = None\n\n\n_PROMPT_WITH_IMAGE = \"\"\"\\\n[Question]\n{prompt}\n\n[Assistant Response]\n{generation}\n\n[Ground Truth Response]\n{reference}\n\n[System]\nRate whether the assistant response correctly matches the ground truth, in regards to the image above.\nThe rating should be 1-5, where 1 is incorrect and 5 is correct.\nYour response should be in the format:\nExplanation: (your explanation)\nRating: (int)\"\"\"\n\n_PROMPT_WITH_NO_IMAGE = \"\"\"\\\n[Question]\n{prompt}\n\n[Assistant Response]\n{generation}\n\n[Ground Truth Response]\n{reference}\n\n[System]\nRate whether the assistant response correctly matches the ground truth, it's about an image shared by the user.\nThe rating should be 1-5, where 1 is incorrect and 5 is correct.\nYour response should be in the format:\nExplanation: (your explanation)\nRating: (int)\"\"\"\n\n\ndef make_evaluator_prompt(example: Example, include_image: bool) -> str:\n    return (_PROMPT_WITH_IMAGE if include_image else _PROMPT_WITH_NO_IMAGE).format(\n        prompt=example.prompt,\n        reference=example.reference,\n        generation=example.generation,\n    )\n\n\ndef evaluate(example: Example, evaluator: Evaluator) -> Example:\n    \"\"\"Evaluates the generation and populates the score and explanation fields.\"\"\"\n    include_image = evaluator == Evaluator.REKA_CORE\n    evaluator_prompt = make_evaluator_prompt(example, include_image=include_image)\n    evaluator_response = reka.chat(\n        human=evaluator_prompt,\n        media_url=example.media_url if include_image else None,\n        temperature=0.4,\n        model_name=\"reka-core-20240415\",\n        request_output_len=1024,\n    )[\"text\"]\n    re_match = re.search(r\"Rating:\\s*([1-5])\", evaluator_response)\n    if re_match is None:\n        raise ValueError(\n            f\"Evaluator generation did not contain Rating: ([1-5]): {evaluator_response}\"\n        )\n    example.score = int(re_match.group(1))\n    example.evaluator_explanation = evaluator_response\n    return example\n\n\ndef evaluate_in_parallel_with_retries(\n    examples: List[Example],\n    evaluator: Evaluator,\n    max_retries: int = 10,\n    parallelism: int = 8,\n    rate_limit_delay: int = 10,  # in seconds\n) -> List[Example]:\n    \"\"\"Runs evaluation in parallel, retrying common exceptions.\"\"\"\n\n    def _evaluate_with_retry(example: Example) -> Example:\n        latest_error: BaseException = RuntimeError()\n        for i in range(max_retries):\n            try:\n                return evaluate(example, evaluator=evaluator)\n            except Exception as e:\n                if (\n                    isinstance(e, requests.exceptions.HTTPError)\n                    and e.response.status_code == 429\n                ):\n                    print(\n                        f\"Hit rate limit error {_exception_debug_str(e)}. Sleeping for {rate_limit_delay}s. Attempt {i + 1} of {max_retries}.\",\n                        file=sys.stderr,\n                    )\n                    time.sleep(rate_limit_delay)\n                else:\n                    print(\n                        f\"Hit error {_exception_debug_str(e)}. Attempt {i + 1} of {max_retries}.\",\n                        file=sys.stderr,\n                    )\n                latest_error = e\n        raise latest_error\n\n    out = []\n    with concurrent.futures.ThreadPoolExecutor(max_workers=parallelism) as executor:\n        futures = {\n   "
+    },
+    "runtime_files": {
+      ".github/workflows/actions.yml": "# Run this job on pushes to `main`, and for pull requests.\nname: main\n\non:\n  push:\n    branches: [main]\n  pull_request:\n\nconcurrency:\n  # Only run one at a time per PR or branch, cancelling old jobs.\n  group: ${{ github.workflow }}-${{ github.ref || github.event.pull_request.number }}\n  cancel-in-progress: true\n\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v3\n\n      - uses: actions/setup-python@v4\n        with:\n          python-version: 3.9\n          cache: \"pip\"\n          cache-dependency-path: |\n            requirements.txt\n            tests/test_requirements.txt\n\n      - run: pip install -r requirements.txt -r tests/test_requirements.txt\n\n      - name: Run tests\n        run: PYTHONPATH=. pytest -vvv tests\n",
+      "evaluate.py": "\"\"\"Evaluate model generations.\n\nUsage:\n    python evaluate.py generations.jsonl -o out.jsonl\n\nThe generations.jsonl file is expected to contain generations in the format\n{\"example_id\": \"xyz\", \"generation\": \"abc\"}\n(one per line)\n\nThis will output a copy of the dataset to out.jsonl with added \"generation\", \"score\" and \"evaluator_explanation\" fields.\n\"\"\"\n\nimport concurrent.futures\nimport json\nimport os\nimport re\nimport sys\nimport time\nfrom argparse import ArgumentParser\nfrom collections import defaultdict\nfrom dataclasses import asdict, dataclass\nfrom enum import Enum\nfrom pathlib import Path\nfrom typing import List, Optional\n\nimport reka\nimport requests\nimport tqdm\n\n_REPO_DIR = Path(__file__).parent\n\n\ndef _parse_args():\n    parser = ArgumentParser(description=\"Vibe-eval evaluation.\")\n    parser.add_argument(\n        \"--data\",\n        type=Path,\n        help=\"Path of the .jsonl file containing the dataset examples.\",\n        default=_REPO_DIR / \"data/vibe-eval.v1.jsonl\",\n    )\n    parser.add_argument(\n        \"--evaluator\",\n        type=str,\n        default=Evaluator.REKA_CORE_TEXT.value,\n        choices=[e.value for e in Evaluator],\n        help=\"The evaluator to use.\",\n    )\n    parser.add_argument(\n        \"--parallelism\",\n        type=int,\n        default=8,\n        help=\"Number of concurrent parallel requests to the Reka API to make.\",\n    )\n    parser.add_argument(\n        \"--output\",\n        \"-o\",\n        type=Path,\n        help=\"Location to save JSONL file of evaluation results.\",\n        required=True,\n    )\n    parser.add_argument(\n        \"--output_summary\",\n        type=Path,\n        help=(\n            \"Location to save JSON summarizing evaluation results, if not specified defaults to --output path with \"\n            \"'_summary' suffix added to filename.\"\n        ),\n        default=None,\n    )\n    parser.add_argument(\n        \"generations\",\n        type=Path,\n        help=\"JSONL file containing generations, with keys 'example_id' and 'generation'.\",\n    )\n    args = parser.parse_args()\n    args.evaluator = Evaluator(args.evaluator)\n    return args\n\n\nclass Evaluator(Enum):\n    # Use Reka Core (including image input).\n    REKA_CORE = \"reka-core\"\n\n    # Use Reka Core, only using text input.\n    REKA_CORE_TEXT = \"reka-core-text\"\n\n\n@dataclass\nclass Example:\n    \"\"\"An example loaded from vibe-eval, stored as jsonl in the repo.\"\"\"\n\n    example_id: str\n    category: str\n    prompt: str\n    reference: str\n    media_filename: str\n    media_url: str\n\n    # The fields below are not stored in the dataset, but are populated by this script.\n    generation: Optional[str] = None\n    score: Optional[int] = None\n    evaluator_explanation: Optional[str] = None\n\n\n_PROMPT_WITH_IMAGE = \"\"\"\\\n[Question]\n{prompt}\n\n[Assistant Response]\n{generation}\n\n[Ground Truth Response]\n{reference}\n\n[System]\nRate whether the assistant response correctly matches the ground truth, in regards to the image above.\nThe rating should be 1-5, where 1 is incorrect and 5 is correct.\nYour response should be in the format:\nExplanation: (your explanation)\nRating: (int)\"\"\"\n\n_PROMPT_WITH_NO_IMAGE = \"\"\"\\\n[Question]\n{prompt}\n\n[Assistant Response]\n{generation}\n\n[Ground Truth Response]\n{reference}\n\n[System]\nRate whether the assistant response correctly matches the ground truth, it's about an image shared by the user.\nThe rating should be 1-5, where 1 is incorrect and 5 is correct.\nYour response should be in the format:\nExplanation: (your explanation)\nRating: (int)\"\"\"\n\n\ndef make_evaluator_prompt(example: Example, include_image: bool) -> str:\n    return (_PROMPT_WITH_IMAGE if include_image else _PROMPT_WITH_NO_IMAGE).format(\n        prompt=example.prompt,\n        reference=example.reference,\n        generation=example.generation,\n    )\n\n\ndef evaluate(example: Example, evaluator: Evaluator) -> Example:\n    \"\"\"Evaluates the generation and populates the score and explanation fields.\"\"\"\n    include_image = evaluator == Evaluator.REKA_CORE\n    evaluator_prompt = make_evaluator_prompt(example, include_image=include_image)\n    evaluator_response = reka.chat(\n        human=evaluator_prompt,\n        media_url=example.media_url if include_image else None,\n        temperature=0.4,\n        model_name=\"reka-core-20240415\",\n        request_output_len=1024,\n    )[\"text\"]\n    re_match = re.search(r\"Rating:\\s*([1-5])\", evaluator_response)\n    if re_match is None:\n        raise ValueError(\n            f\"Evaluator generation did not contain Rating: ([1-5]): {evaluator_response}\"\n        )\n    example.score = int(re_match.group(1))\n    example.evaluator_explanation = evaluator_response\n    return example\n\n\ndef evaluate_in_parallel_with_retries(\n    examples: List[Example],\n    evaluator: Evaluator,\n    max_retries: int = 10,\n    parallelism: int = 8,\n    rate_limit_delay: int = 10,  # in seconds\n) -> List[Example]:\n    \"\"\"Runs evaluation in parallel, retrying common exceptions.\"\"\"\n\n    def _evaluate_with_retry(example: Example) -> Example:\n        latest_error: BaseException = RuntimeError()\n        for i in range(max_retries):\n            try:\n                return evaluate(example, evaluator=evaluator)\n            except Exception as e:\n                if (\n                    isinstance(e, requests.exceptions.HTTPError)\n                    and e.response.status_code == 429\n                ):\n                    print(\n                        f\"Hit rate limit error {_exception_debug_str(e)}. Sleeping for {rate_limit_delay}s. Attempt {i + 1} of {max_retries}.\",\n                        file=sys.stderr,\n                    )\n                    time.sleep(rate_limit_delay)\n                else:\n                    print(\n                        f\"Hit error {_exception_debug_str(e)}. Attempt {i + 1} of {max_retries}.\",\n                        file=sys.stderr,\n                    )\n                latest_error = e\n        raise latest_error\n\n    out = []\n    with concurrent.futures.ThreadPoolExecutor(max_workers=parallelism) as executor:\n        futures = {\n            executor.submit(_evaluate_with_retry, example) for example in examples\n        }\n        for future in tqdm.tqdm(\n            concurrent.futures.as_completed(futures), total=len(examples)\n        ):\n            try:\n                out.append(future.result())\n            except Exception as e:\n                for future in futures:\n                    future.cancel()\n                raise RuntimeError from e\n\n    return out\n\n\ndef _exception_debug_str(e: BaseException) -> str:\n    \"\"\"Generates a string representation of the exception chain.\"\"\"\n    exception_chain = [e]\n    while e.__cause__ is not None:\n        exception_chain.append(e.__cause__)\n        e = e.__cause__\n    return \" <- \".join(repr(exc) for exc in exception_chain)\n\n\ndef _read_examples(data_fname: Path, generations_fname: Path) -> List[Example]:\n    \"\"\"Create initial Example objects with blank evaluator scores.\"\"\"\n    id_to_example = {}\n    id_to_generation = {}\n\n    with data_fname.open() as fh:\n        for line in fh:\n            example = Example(**json.loads(line))\n            id_to_example[example.example_id] = example\n    print(\n        f\"Read {len(id_to_example)} examples from {data_fname}.\",\n        file=sys.stderr,\n    )\n\n    with generations_fname.open() as fh:\n        for line in fh:\n            obj = json.loads(line)\n            id_to_generation[obj[\"example_id\"]] = obj[\"generation\"]\n    print(\n        f\"Read {len(id_to_generation)} examples from {generations_fname}.\",\n        file=sys.stderr,\n    )\n\n    if len(id_to_generation) < len(id_to_example):\n        print(f\"❗️ Warning: Missing generations for some examples in dataset.\")\n\n    examples = []\n    for example_id, generation in id_to_generation.items():\n        kwargs = asdict(id_to_example[example_id])\n        kwargs[\"generation\"] = generation\n        examples.append(Example(**kwargs))\n\n    return examples\n\n\ndef _write_examples(examples: List[Example], output_path: Path) -> None:\n    output_path.parent.mkdir(exist_ok=True, parents=True)\n    with open(output_path, \"w\") as fh:\n        for example in examples:\n            fh.write(json.dumps(asdict(example), ensure_ascii=False) + \"\\n\")\n    print(f\"Output {len(examples)} examples to {output_path}.\")\n\n\ndef _mean(scores: List[int]) -> float:\n    \"\"\"Scale from 1-5 to 0-100 and compute means.\"\"\"\n    return sum(25 * (score - 1) for score in scores) / len(scores)\n\n\ndef _summarise_metrics(examples: List[Example]) -> None:\n    category_to_scores = defaultdict(list)\n    for example in examples:\n        category_to_scores[example.category].append(example.score)\n    print(\"\\n| Category           |  Score       |\")\n    print(\"|--------------------|--------------|\")\n\n    results = {}\n    for category, scores in sorted(category_to_scores.items()):\n        score_str = f\"{_mean(scores):.2f}\"\n        print(f\"| {category.ljust(18)} | {score_str.ljust(12)} |\")\n        results[category] = float(score_str)\n\n    overall_score = _mean([example.score for example in examples])\n    score_str = f\"{overall_score:.2f}\"\n    print(f\"| ALL                | {score_str.ljust(12)} |\\n\")\n    results[\"overall\"] = float(score_str)\n    return results\n\n\nif __name__ == \"__main__\":\n    args = _parse_args()\n    if args.output.exists():\n        print(\n            f\"❗️ Warning: --output {args.output} already exists. Will overwrite.\",\n            file=sys.stderr,\n        )\n    examples = _read_examples(args.data, args.generations)\n    examples = evaluate_in_parallel_with_retries(\n        examples=examples,\n        evaluator=args.evaluator,\n        parallelism=args.parallelism,\n    )\n    _write_examples(examples, args.output)\n    summary = _summarise_metrics(examples)\n\n    # Write summary of metrics to file.\n    out_summary = args.output_summary\n    if out_summary is None:\n        out_base, out_ext = os.path.splitext(args.output)\n        out_summary = out_base + \"_summary\" + out_ext\n\n    with open(out_summary, \"w\") as fid:\n        json.dump(summary, fid)\n"
+    },
+    "documentation_files": {
+      "README.md": "# Vibe-Eval\n\n[![main](https://github.com/reka-ai/reka-vibe-eval/actions/workflows/actions.yml/badge.svg)](https://github.com/reka-ai/reka-vibe-eval/actions/workflows/actions.yml)\n\nA benchmark for evaluating multimodal chat models, including especially challenging examples.\n\n[[Link to paper]](https://publications.reka.ai/reka-vibe-eval.pdf) [[Blogpost]](https://www.reka.ai/news/vibe-eval) [[🤗 Dataset]](https://huggingface.co/datasets/RekaAI/VibeEval)\n\n![Example from the dataset](figure.png)\n\n## Dataset\n\nThe dataset including all images can be downloaded [in the Releases page of this repo](https://github.com/reka-ai/reka-vibe-eval/releases/tag/v1.0.0).\n\nThe dataset is stored as a JSONL file: [data/vibe-eval.v1.jsonl](data/vibe-eval.v1.jsonl).\nEach example has the following fields:\n\n- **example_id**: a unique ID for the example\n- **category**: the category that this example belongs to, either `difficulty-normal` or `difficulty-hard`\n- **prompt**: the user prompt\n- **reference**: a golden reference answer for the prompt\n- **media_filename**: the name of the file in the dataset\n- **media_url**: a URL where the file is hosted publicly\n\n## Running the evaluation\n\nTo run the evaluation, use [evaluate.py](evaluate.py) as follows:\n\n```bash\npython evaluate.py generations.jsonl -o out.jsonl\n```\n\n(you will have to install a couple of requirements, including the Reka API package with `pip install -r requirements.txt`)\n\nThe `generations.jsonl` is expected to contain model generations. It should be a JSONL file where each line is a JSON object with keys `\"generation\"` and `\"example_id\"` (matching the dataset).\n\nThis will output detailed results to `out.jsonl` and will also print a table of final results to stdout.\n\n## Leaderboard 🏆\nVibe-Eval Score (%)\n| Model           | all         | hard       | normal     |\n|-----------------|---------------------|--------|--------|\n| GPT-4o          | 63.1               | 54.1  | 68.1  |\n| Gemini Pro 1.5  | 60.4               | 53.0  | 64.8  |\n| GPT-4V          | 57.9               | 46.0  | 64.9  |\n| Reka Core       | 53.7               | 38.2† | 62.8  |\n| Claude Opus     | 52.8               | 41.8  | 59.2  |\n| Reka Flash      | 52.2               | 39.2  | 59.9  |\n| Claude Sonnet   | 52.1               | 39.7  | 59.5  |\n| Claude Haiku    | 49.8               | 38.5  | 56.4  |\n| Llava-1.6-34b   | 48.6               | 39.9  | 53.7  |\n| Reka Edge       | 45.4               | 32.2  | 53.1  |\n| Llava-1.6-7b    | 43.7               | 35.3  | 48.6  |\n| Idefics-2-8b    | 40.0               | 32.2  | 44.6  |\n| Idefics-1-80b   | 36.0               | 32.1  | 38.3  |\n| Fuyu-8b         | 30.8               | 23.4  | 35.2  |\n\n† Note we expect the results of Reka Core to be worse on the hard-set, as these are, by their very definition, prompts that Core cannot solve.\n\n## Citation\n\n```bibtex\n@article{padlewski2024vibeeval,\n  title={Vibe-Eval: A hard evaluation suite for measuring progress of multimodal language models},\n  author={Piotr Padlewski and Max Bain and Matthew Henderson and Zhongkai Zhu and Nishant Relan and Hai Pham and Donovan Ong and Kaloyan Aleksiev and Aitor Ormazabal and Samuel Phua and Ethan Yeo and Eugenie Lamprecht and Qi Liu and Yuqi Wang and Eric Chen and Deyu Fu and Lei Li and Che Zheng and Cyprien de Masson d'Autume and Dani Yogatama and Mikel Artetxe and Yi Tay},\n  journal={arXiv preprint arXiv:2405.02287},\n  year={2024}\n}\n```\n"
+    },
+    "local_service_urls": [],
+    "service_requirements": [],
+    "static_imports": {
+      "json": 2,
+      "pathlib": 2,
+      "evaluate": 2,
+      "concurrent": 1,
+      "os": 1,
+      "re": 1,
+      "sys": 1,
+      "time": 1,
+      "argparse": 1,
+      "collections": 1,
+      "dataclasses": 1,
+      "enum": 1,
+      "typing": 1,
+      "reka": 1,
+      "requests": 1,
+      "tqdm": 1
+    },
+    "external_commands": {},
+    "sampled_source_files": 3,
+    "total_source_files": 3,
+    "limitations": "Static import hints are sampled; optional, conditional, dynamic and platform imports require runtime interpretation.",
+    "remote_workflows": {},
+    "remote_actions": {},
+    "entry_candidate_discovery": {
+      "discovered": 1,
+      "returned": 1,
+      "truncated": false,
+      "discovery_truncated": false,
+      "omitted_candidates": [],
+      "continuation": "Call test_entry_recipes with a larger limit to inspect further discovered candidates."
+    },
+    "selected_entry": {
+      "source": "github_actions",
+      "provider_context": {},
+      "invocation_scope": {
+        "kind": "ordinary_changes",
+        "source_file": ".github/workflows/actions.yml",
+        "triggers": {
+          "push": {
+            "branches": [
+              "main"
+            ]
+          },
+          "pull_request": null
+        },
+        "job_condition": null,
+        "condition_resolved": true,
+        "ordinary_events": [
+          "push",
+          "pull_request"
+        ],
+        "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+      },
+      "event_context": {
+        "file": ".github/workflows/actions.yml",
+        "possible_events": [
+          "pull_request",
+          "push"
+        ],
+        "binding": "declared_root_triggers"
+      },
+      "file": ".github/workflows/actions.yml",
+      "job": "test",
+      "runs_on": "ubuntu-latest",
+      "container": null,
+      "post_validation": [],
+      "post_validation_evidence": [],
+      "discovered_test_steps": [
+        {
+          "ci_step_index": 4,
+          "name": "Run tests",
+          "command": "PYTHONPATH=. pytest -vvv tests",
+          "validation_command": "PYTHONPATH=. pytest -vvv tests",
+          "cwd": ".",
+          "source": {
+            "file": ".github/workflows/actions.yml",
+            "definition_step_index": 4,
+            "call_chain": [],
+            "original_run": "PYTHONPATH=. pytest -vvv tests",
+            "original_uses": ""
+          },
+          "execution": {
+            "kind": "native_python",
+            "blockers": []
+          }
+        }
+      ],
+      "runs_on_candidates": [],
+      "runner": "pytest",
+      "command": "PYTHONPATH=. pytest -vvv tests",
+      "required_setup_gaps": [],
+      "original_command": "PYTHONPATH=. pytest -vvv tests",
+      "citation_file": ".github/workflows/actions.yml",
+      "citation_commands": [
+        "PYTHONPATH=. pytest -vvv tests"
+      ],
+      "command_source": {
+        "file": ".github/workflows/actions.yml",
+        "definition_step_index": 4,
+        "call_chain": [],
+        "original_run": "PYTHONPATH=. pytest -vvv tests",
+        "original_uses": ""
+      },
+      "source_command": "PYTHONPATH=. pytest -vvv tests",
+      "matrix_values": {},
+      "allow_failure": false,
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "PYTHONPATH": "."
+      },
+      "unresolved_env": [],
+      "compose": [],
+      "install_commands": [
+        "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt -r tests/test_requirements.txt"
+      ],
+      "install_steps": [
+        {
+          "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt -r tests/test_requirements.txt",
+          "cwd": ".",
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true"
+          },
+          "ci_step_index": 3
+        }
+      ],
+      "manager_bootstraps": {},
+      "system_packages": [],
+      "project_preparation": [],
+      "preparation_packages": [],
+      "setup_actions": [
+        "actions/checkout@v3",
+        "actions/setup-python@v4"
+      ],
+      "source_requirements": {},
+      "python_runtime": {
+        "version": "3.9",
+        "architecture": "",
+        "file": ".github/workflows/actions.yml",
+        "ci_step_index": 2,
+        "source": "actions/setup-python"
+      },
+      "controller_resolutions": [
+        {
+          "gap": "unmodeled_action:actions/checkout@v3#step-1",
+          "kind": "controller_satisfied",
+          "resource": "source-checkout",
+          "checkout_path": ".",
+          "repository": "https://github.com/reka-ai/reka-vibe-eval.git",
+          "commit": "93ecd92fec87ebda5263affba744df40cc233609",
+          "ref_binding": {
+            "mode": "default_source",
+            "inputs": {
+              "repository": "${{ github.repository }}",
+              "ref": "${{ github.sha }}"
+            },
+            "repository": "https://github.com/reka-ai/reka-vibe-eval.git",
+            "commit": "93ecd92fec87ebda5263affba744df40cc233609",
+            "requested_version": "93ecd9",
+            "selectors": [],
+            "event_ref_equality_verified": false
+          },
+          "file": ".github/workflows/actions.yml",
+          "source_evidence": "actions/checkout@v3",
+          "rationale": "Replay the acquired fixed revision under the recorded source binding; historical event refs are not asserted equal. Verified source assets are retained; non-root destinations are materialized in an isolated CI workspace."
+        }
+      ],
+      "setup_order": {
+        "unmodeled_action:actions/checkout@v3#step-1": 1,
+        "unmodeled_action:actions/setup-python@v4#step-2": 2
+      },
+      "setup_gap_evidence": {
+        "unmodeled_action:actions/checkout@v3#step-1": {
+          "file": ".github/workflows/actions.yml",
+          "definition_step_index": 1,
+          "call_chain": [],
+          "original_run": "",
+          "original_uses": "actions/checkout@v3",
+          "ci_step_index": 1,
+          "cwd": ".",
+          "uses": "actions/checkout@v3",
+          "with": {},
+          "needs": []
+        },
+        "unmodeled_action:actions/setup-python@v4#step-2": {
+          "file": ".github/workflows/actions.yml",
+          "definition_step_index": 2,
+          "call_chain": [],
+          "original_run": "",
+          "original_uses": "actions/setup-python@v4",
+          "ci_step_index": 2,
+          "cwd": ".",
+          "uses": "actions/setup-python@v4",
+          "with": {
+            "python-version": 3.9,
+            "cache": "pip",
+            "cache-dependency-path": "requirements.txt\ntests/test_requirements.txt\n"
+          },
+          "needs": []
+        }
+      },
+      "ancillary_steps": [],
+      "services": {},
+      "runtime_services": [],
+      "service_checks": {},
+      "cwd": ".",
+      "semantic_gaps": [],
+      "test_scope_coverage": {
+        "status": "complete",
+        "basis": "static_repository_test_paths",
+        "paths": [
+          "tests"
+        ],
+        "missing_paths": [],
+        "path_basis": "repository_relative",
+        "discovery_complete": true,
+        "test_file_count": 2,
+        "member_count": 1
+      },
+      "test_intent": "unknown",
+      "assessment": {
+        "structural_blockers": [],
+        "eligible": true,
+        "preparation_classifications": [],
+        "preparation_blockers": [],
+        "preparation_unknowns": [],
+        "selectable": true
+      },
+      "candidate_id": "entry-1",
+      "preflight": {
+        "remaining_gaps": [],
+        "blockers": [],
+        "initial_plan_gaps": [],
+        "execution_sha256": "bb516068dc915528a5e3400064c23f41cf1cc7b862583978099a1c6904067a0c"
+      }
+    },
+    "entry_locked": true,
+    "entry_resolution_pending": false,
+    "unselected_ci_recipes": [],
+    "runtime_variants": {
+      "selected_candidate_id": "entry-1",
+      "recipe_sha256": "efeb991ed64fa1f6195c7c28803817b5b74d3a0e8bd08c9f4b6a641df4a64f04",
+      "variants": [
+        {
+          "version": "3.9",
+          "candidate_id": "entry-1",
+          "execution_sha256": "bb516068dc915528a5e3400064c23f41cf1cc7b862583978099a1c6904067a0c"
+        }
+      ]
+    },
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "PYTHONPATH=. pytest -vvv tests",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    }
+  },
+  "coverage": {
+    "text_chars": 7021,
+    "text_budget": 100000,
+    "truncated_files": [],
+    "skipped_large_or_unreadable": [],
+    "file_inventory_complete": true,
+    "untraversed_paths": [
+      ".git"
+    ]
+  },
+  "diagnostics": [],
+  "source_assets": {
+    "git_lfs": []
+  },
+  "hypothesis": {
+    "python": {
+      "requires_python": null,
+      "version_hint": null,
+      "ci_versions": [
+        "3.9"
+      ]
+    },
+    "manager_candidates": [
+      {
+        "name": "pip",
+        "confidence": "fallback",
+        "reason": "universal Python fallback"
+      }
+    ],
+    "installable_project": false,
+    "requirements_files": [
+      "requirements.txt",
+      "tests/test_requirements.txt"
+    ],
+    "test": {
+      "runner": "pytest",
+      "roots": [
+        "tests"
+      ],
+      "runner_evidence": [
+        {
+          "file": ".github/workflows/actions.yml",
+          "line": 31,
+          "runner": "pytest"
+        }
+      ]
+    },
+    "principle": "Prefer repository-authored constraints first; use runtime failures to revise only the uncertain parts."
+  },
+  "requirement_graph": {
+    "schema_version": 1,
+    "nodes": [
+      {
+        "id": "validation:test",
+        "kind": "validation",
+        "value": "PYTHONPATH=. pytest -vvv tests",
+        "source": ".github/workflows/actions.yml",
+        "confidence": "explicit",
+        "required_by": [
+          "ready_verdict"
+        ]
+      }
+    ]
+  },
+  "source": {
+    "repository": "https://github.com/reka-ai/reka-vibe-eval.git",
+    "requested_version": "93ecd9",
+    "commit": "93ecd92fec87ebda5263affba744df40cc233609",
+    "commit_time_utc": "2024-08-12T08:43:05Z",
+    "warnings": [
+      "Shallow exact-ref checkout: unrecognized history-dependent version sources may need additional Git metadata."
+    ],
+    "submodules": {
+      "initialized": false,
+      "recursive": false,
+      "requested": false,
+      "source": "none"
+    },
+    "git_history": {
+      "complete": false,
+      "tags_complete": false,
+      "scm_required": false,
+      "version_source": {
+        "status": "static_or_undeclared",
+        "requires_git": false,
+        "requires_history": false,
+        "requires_tags": false,
+        "declared_scm": false,
+        "consumers": [],
+        "evidence": [],
+        "providers": [],
+        "diagnostics": []
+      },
+      "ci_requirements": {
+        "complete": false,
+        "tags": false,
+        "submodules": false,
+        "recursive_submodules": false,
+        "sources": []
+      },
+      "acquisition": {
+        "status": "not_needed",
+        "mandatory": false,
+        "commit": "93ecd92fec87ebda5263affba744df40cc233609",
+        "requested_complete": false,
+        "requested_tags": false
+      }
+    },
+    "host_architecture": "arm64",
+    "target_platform_source": "github_actions",
+    "target_platform_detail": ".github/workflows/actions.yml:test runs-on='ubuntu-latest'",
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "PYTHONPATH=. pytest -vvv tests",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    },
+    "ci_semantic_gaps": [],
+    "required_setup_gaps": [],
+    "recipe_resolution": {
+      "status": "resolved",
+      "selected": {
+        "source": "github_actions",
+        "file": ".github/workflows/actions.yml",
+        "job": "test",
+        "command": "PYTHONPATH=. pytest -vvv tests",
+        "cwd": ".",
+        "matrix_values": {},
+        "python_runtime": {
+          "version": "3.9",
+          "architecture": "",
+          "file": ".github/workflows/actions.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "invocation_scope": {
+          "kind": "ordinary_changes",
+          "source_file": ".github/workflows/actions.yml",
+          "triggers": {
+            "push": {
+              "branches": [
+                "main"
+              ]
+            },
+            "pull_request": null
+          },
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [
+            "push",
+            "pull_request"
+          ],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "event_context": {
+          "file": ".github/workflows/actions.yml",
+          "possible_events": [
+            "pull_request",
+            "push"
+          ],
+          "binding": "declared_root_triggers"
+        }
+      },
+      "scope_changes_during_repair": false,
+      "test_scope_coverage": {
+        "status": "complete",
+        "basis": "static_repository_test_paths",
+        "paths": [
+          "tests"
+        ],
+        "missing_paths": [],
+        "path_basis": "repository_relative",
+        "discovery_complete": true,
+        "test_file_count": 2,
+        "member_count": 1
+      },
+      "test_scope_members": [],
+      "controller_resolutions": [
+        {
+          "gap": "unmodeled_action:actions/checkout@v3#step-1",
+          "kind": "controller_satisfied",
+          "resource": "source-checkout",
+          "checkout_path": ".",
+          "repository": "https://github.com/reka-ai/reka-vibe-eval.git",
+          "commit": "93ecd92fec87ebda5263affba744df40cc233609",
+          "ref_binding": {
+            "mode": "default_source",
+            "inputs": {
+              "repository": "${{ github.repository }}",
+              "ref": "${{ github.sha }}"
+            },
+            "repository": "https://github.com/reka-ai/reka-vibe-eval.git",
+            "commit": "93ecd92fec87ebda5263affba744df40cc233609",
+            "requested_version": "93ecd9",
+            "selectors": [],
+            "event_ref_equality_verified": false
+          },
+          "file": ".github/workflows/actions.yml",
+          "source_evidence": "actions/checkout@v3",
+          "rationale": "Replay the acquired fixed revision under the recorded source binding; historical event refs are not asserted equal. Verified source assets are retained; non-root destinations are materialized in an isolated CI workspace."
+        }
+      ],
+      "gap_classifications": [],
+      "remaining_gaps": []
+    },
+    "dependency_profile": {},
+    "dns_selection": {
+      "mode": "auto",
+      "source": "host_dns_configuration",
+      "hostnames": [
+        "pypi.org"
+      ],
+      "target_source": "package_index_control",
+      "selected": [
+        "202.120.80.2"
+      ],
+      "attempts": [
+        {
+          "server": "198.18.0.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-73778d18484cbc60.invalid",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "198.18.0.22",
+                    "is_global": false,
+                    "synthetic_range": true
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "198.18.0.22",
+                        "is_global": false,
+                        "synthetic_range": true
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-73778d18484cbc60.invalid",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "not_attempted",
+                "answers": []
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "not_attempted",
+                "answers": []
+              }
+            ],
+            "findings": [
+              "synthetic_address"
+            ],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "198.18.0.2"
+            ],
+            "duration_seconds": 0.003,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-11-29T03:00:08.205491419Z",
+              "FinishedAt": "2026-11-29T03:00:08.983147961Z"
+            },
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-reka-ai/logs/run.log",
+            "controller_command": "dns-auto-1-1"
+          }
+        },
+        {
+          "server": "202.120.80.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-0f64d6e233433b0c.invalid",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "151.101.0.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.64.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.128.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.192.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "151.101.0.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.64.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.128.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.192.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-0f64d6e233433b0c.invalid",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "2a04:4e42::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:200::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:600::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:400::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "2a04:4e42::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:200::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:600::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:400::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "findings": [],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "202.120.80.2"
+            ],
+            "duration_seconds": 0.032,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-11-29T03:00:09.192070586Z",
+              "FinishedAt": "2026-11-29T03:00:09.929947336Z"
+            },
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-reka-ai/logs/run.log",
+            "controller_command": "dns-auto-2-1"
+          },
+          "https_control": {
+            "status": "verified",
+            "hostname": "pypi.org",
+            "attempts": [
+              {
+                "http_status": 200
+              },
+              {
+                "http_status": 200
+              },
+              {
+                "http_status": 200
+              }
+            ],
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-11-29T03:00:10.139669545Z",
+              "FinishedAt": "2026-11-29T03:00:13.342030254Z"
+            },
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-reka-ai/logs/run.log",
+            "controller_command": "dns-https-2"
+          }
+        }
+      ],
+      "scope": "test_container_dns_preflight",
+      "retry_policy": {
+        "scope": "transient_queries_in_same_probe",
+        "query_attempts": 3,
+        "query_timeouts_seconds": [
+          0.75,
+          1.5,
+          3.0
+        ],
+        "total_seconds": 60
+      },
+      "causality": "DNS checks do not prove application connectivity or passing tests",
+      "candidates": [
+        "198.18.0.2",
+        "202.120.80.2",
+        "202.120.81.2"
+      ],
+      "probe_provenance": {
+        "runtime_id": "4fdf0d8f786b4fbb840611264843e730",
+        "version": "0.21.310",
+        "source": "execution/runtime_probe.py",
+        "sha256": "53c1f832b9801ec82280c1292093a6a94e7ae98563128ea3f7e1fb740b1a3ec3",
+        "bytes": 973034,
+        "origin": "package_import_snapshot"
+      },
+      "status": "verified"
+    },
+    "runtime_contract": {
+      "schema_version": 7,
+      "platform": "linux/amd64",
+      "github_api_auth": {
+        "enabled": true,
+        "host": "api.github.com",
+        "mechanism": "netrc"
+      },
+      "huggingface_auth": {
+        "enabled": true,
+        "host": "huggingface.co",
+        "mechanism": "hf_token_environment_and_tmpfs_file"
+      },
+      "policy": {
+        "test_network": "bridge",
+        "memory": "12g",
+        "cpus": 12.0,
+        "pids_limit": 2048,
+        "test_timeout": 3600,
+        "collection_timeout": 1200,
+        "test_dns": [
+          "202.120.80.2"
+        ],
+        "native_setup_timeout": 1200,
+        "inventory_environment_mib": 8,
+        "inventory_total_mib": 64
+      },
+      "test_timeout_policy": {
+        "version": 6,
+        "default_seconds": 300,
+        "scope_resolution": {
+          "operation": "library_enforced_not_a_test_total",
+          "test": "explicit_controller_cap_then_repository_contract_then_fallback",
+          "suite": "original_shared_hard_deadline_including_continuations",
+          "declared_operations_without_test_total": "defer_default_test_watchdog_to_suite",
+          "unresolved_declarations": "retain_fallback_and_report_gap"
+        },
+        "extended_seconds": 1000,
+        "initial_extensions_per_test": 1,
+        "evidence": [
+          "test_process_data_file_progress",
+          "test_thread_computation_progress",
+          "test_http_response_body_progress"
+        ],
+        "http_transfer": {
+          "evidence": "test_http_response_body_progress",
+          "renewal_seconds": 120,
+          "maximum_test_seconds": 3600,
+          "minimum_bytes_per_sample": 65536,
+          "requires_matching_owner_and_response": true,
+          "bounded_by_suite": true
+        },
+        "sample_interval_seconds": 5.0,
+        "recent_window_seconds": 15.0,
+        "minimum_bytes": 65536,
+        "computation_history_seconds": 60.0,
+        "computation_min_cpu_ratio": 0.1,
+        "computation_min_locations": 3,
+        "computation_max_samples": 32,
+        "computation_progress_retention_seconds": 15.0,
+        "maximum_extended_tests": 100,
+        "outer_deadlines_retained": true
+      },
+      "service_runtime_compatibility_policy": {
+        "schema_version": 1,
+        "enabled": true,
+        "max_retries_per_service": 1,
+        "deadline": "remaining_original_service_startup_budget",
+        "policies": [
+          {
+            "id": "erlang_jit_single_mapping_v1",
+            "runtime": "erlang",
+            "env": {
+              "ERL_AFLAGS": "+JMsingle true"
+            },
+            "reason": "Erlang native terminal driver failed under ARM64-to-AMD64 execution; try the upstream single-mapping JIT compatibility option once.",
+            "sources": [
+              "https://www.erlang.org/doc/apps/erts/erl_cmd.html",
+              "https://github.com/erlang/otp/issues/10355"
+            ],
+            "effect": "Use single-mapped RWX memory for service JIT code instead of dual W/X mappings. Container privileges, selected image/platform and test scope remain unchanged."
+          }
+        ]
+      },
+      "test": {
+        "python": "/opt/venv/bin/python",
+        "cwd": ".",
+        "roots": [
+          "tests"
+        ],
+        "imports": [],
+        "runner": "command",
+        "command": "PYTHONPATH=. pytest -vvv tests",
+        "per_test_timeout": 300,
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "PYTHONPATH": "."
+        },
+        "services": []
+      }
+    },
+    "ci_recipe_evidence_sha256": "1c236d21d22884d430f1f2db9c17734449ca36e27a11e1e5db6fb16b7591f319",
+    "source_symlinks": {
+      "policy": "preserve-no-follow-v1",
+      "count": 0,
+      "links": [],
+      "external_targets_read": false,
+      "blocking": false
+    },
+    "builder_runtime": {
+      "version": "0.21.310",
+      "runtime_id": "4fdf0d8f786b4fbb840611264843e730",
+      "process_id": 27865,
+      "source_sha256": "5c94465a234edbe1db10eaebf7b2e05cc1481adffe0fb41708f1044fd2a13176",
+      "source_hash_scope": "package_import_snapshot",
+      "probe_sha256": "53c1f832b9801ec82280c1292093a6a94e7ae98563128ea3f7e1fb740b1a3ec3",
+      "probe_hash_scope": "package_import_snapshot; delivered harness hashes are recorded separately",
+      "loaded_code_sha256": "e22a27344df6ae6c9a624d17bbcad1c6668bb26e9c5e0ac6533e587ccd991bfb",
+      "loaded_source_state": "matches_startup_snapshot",
+      "module_execution_count": 286,
+      "disk_source_sha256": "5c94465a234edbe1db10eaebf7b2e05cc1481adffe0fb41708f1044fd2a13176",
+      "disk_version": "0.21.310",
+      "disk_changed_since_startup": false,
+      "disk_changed_files": [],
+      "module_loading_policy": "immutable_package_snapshot",
+      "acceptance_policy": "three-layers-passing-v2",
+      "validation_hostname": "repo-env-validation"
+    },
+    "base_image": "python:3.9-slim-bookworm@sha256:a02e9c5406c416c504d6c9a1a306ff4080c3173f1008d192f953bd20382a2d5c",
+    "platform": "linux/amd64",
+    "dockerfile_format": 6,
+    "provisioning_policy": {
+      "user": "0:0",
+      "exploration_no_new_privileges": true,
+      "scope": "bootstrap_installation_and_constructed_image",
+      "owner": "controller"
+    },
+    "plan_sha256": "7867a32f7155e0680f965524b94c4b3d7382ea4dc62102380b3795171184f2b7",
+    "dockerfile_sha256": "b2408b059dde1dff2bda09f56114e5be1fc54fe3768a904e998087fd7e346fbc",
+    "source_manifest_sha256": "98d8105485169cdd9da16b441279ab93b8a1d5c2bf18297b7297342489ed5589",
+    "harness_delivery": "controller_temporary_copy",
+    "runtime_contract_sha256": "8ac22354ac4e546c59797d96e37178ff0af90e8bbe1d4b423eb41865fbe75c51",
+    "github_api_auth_configured": true,
+    "approved_wheel_recipes": {},
+    "resolved_manifest_sha256": "62cfd6fc783e61ce89d57aeecedcb48a290d12c0d3fa1cd621b051405fe311ca",
+    "frozen_input_sha256": {
+      "ci-recipe-evidence.json": "e9977033867e18a2fa9fad9b0fd5d0ed5b68dd85231fff5169e90d090f97efaf",
+      "constraints-5e9e782492abe769.txt": "dc10fa5eac045dbaadc71f9b5335d124d9602420ebeaf937c6468f35165e31be",
+      "project-constraints.txt": "dc10fa5eac045dbaadc71f9b5335d124d9602420ebeaf937c6468f35165e31be"
+    },
+    "frozen_wheel_recipes": {
+      "83c3aad04ab02e98e08504feeffe4db63a54c88170fbc08c9751a2f778d70ceb": "mkdir -p /opt/env-agent-wheels"
+    },
+    "frozen_wheel_restores": {},
+    "frozen_local_archives": [],
+    "frozen_installation_scopes": [
+      {
+        "step": "bootstrap-pip",
+        "python": null,
+        "constrained": false,
+        "reason": "unsupported_installation"
+      },
+      {
+        "step": "ci-test-prereq-01",
+        "python": "/opt/venv/bin/python",
+        "constrained": false,
+        "reason": "historical_installation_preserves_original_constraints"
+      },
+      {
+        "step": "install-project",
+        "python": "/opt/venv/bin/python",
+        "constrained": true,
+        "constraints": "constraints-5e9e782492abe769.txt",
+        "inventory_complete": true
+      }
+    ],
+    "frozen_index_restorations": {
+      "restore-frozen-index-926aa6105b2b6e5e": {
+        "step": {
+          "id": "restore-frozen-index-926aa6105b2b6e5e",
+          "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --no-deps certifi===2026.11.20 charset-normalizer===3.5.3 exceptiongroup===1.3.2 idna===3.20 iniconfig===2.1.0 packaging===26.3 pip===23.0.1 pluggy===1.6.0 pygments===2.21.0 pytest===8.4.2 reka-api===1.0.6 requests===2.32.5 setuptools===79.0.1 tomli===2.5.0 tqdm===4.70.1 typing-extensions===4.16.0 urllib3===2.6.3 && /opt/tools/pip/bin/python -m pip --python /opt/tools/pip/bin/python install --no-input --no-deps pip===25.1.1 setuptools===79.0.1",
+          "cwd": ".",
+          "env": {
+            "PIP_REQUIREMENT": "",
+            "PIP_EDITABLE": "",
+            "PIP_CONSTRAINT": ""
+          }
+        },
+        "sha256": "637b4328aded4d1d8f0684ddb396f09385d06cade29b29d12f9ed38b795b0ddb"
+      }
+    },
+    "frozen_index_coverage": [
+      {
+        "python": "/opt/venv/bin/python",
+        "restored": true,
+        "excluded_non_index_packages": [],
+        "packages": 17,
+        "policy": "exact_versions_no_dependency_solve",
+        "step": "restore-frozen-index-926aa6105b2b6e5e"
+      },
+      {
+        "python": "/opt/tools/pip/bin/python",
+        "restored": true,
+        "excluded_non_index_packages": [],
+        "packages": 2,
+        "policy": "exact_versions_no_dependency_solve",
+        "step": "restore-frozen-index-926aa6105b2b6e5e"
+      }
+    ],
+    "dependency_guarantee": "scoped_constraints_final_index_restoration_and_hashed_build_wheels_with_full_inventory_comparison",
+    "test_baseline_sha256": "b91ac19c9548089f5090d9cb9e2b76cce27095abeaf6314e348d809afc78cf2d"
+  },
+  "tool_versions": {},
+  "controller": {
+    "requested_python": null,
+    "requested_platform": null,
+    "host_architecture": "arm64",
+    "builder_mode": "temporary_container_checkpointed",
+    "test_network": "bridge",
+    "dependency_profile": "auto",
+    "vcs_prerequisites": {
+      "requirements": [],
+      "deferred": []
+    },
+    "repository_services_enabled": true,
+    "managed_debian_transport": true,
+    "native_build_prerequisites": {
+      "policy": "source-capable-installation-v1",
+      "baseline": [
+        "build-essential",
+        "patch",
+        "pkg-config"
+      ],
+      "packages": [
+        "build-essential",
+        "patch",
+        "pkg-config"
+      ],
+      "consumers": [
+        {
+          "step": "bootstrap-pip",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "ci-test-prereq-01",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        },
+        {
+          "step": "install-project",
+          "packages": [
+            "build-essential",
+            "patch",
+            "pkg-config"
+          ]
+        }
+      ],
+      "build_commands": [],
+      "scope": "System build capabilities for direct and transitive source builds; not repository dependency declarations or proof of build success."
+    },
+    "target_platform": "linux/amd64",
+    "target_platform_source": "github_actions",
+    "target_platform_detail": ".github/workflows/actions.yml:test runs-on='ubuntu-latest'",
+    "runtime_capabilities": {
+      "plan_field": "test.runtime_capabilities",
+      "repair_field": "test_updates.runtime_capabilities",
+      "allowed": [
+        "SETUID",
+        "SETGID"
+      ],
+      "default": [],
+      "scope": "Explicit opt-in for container-local uid/gid transitions required by real installed programs, for example sudo. Supply repository or runtime evidence and retain the original commands. These capabilities do not install sudo or configure a supervisor.",
+      "policy": "The controller retains cap-drop ALL, no-new-privileges, private PID namespaces, existing network policy and no host mounts; adds only the listed capabilities to fresh project validation containers. No privileged mode or other capabilities are supported.",
+      "verification": "Configuration is a hypothesis. The original commands and tests must execute successfully in Builder and fresh Evaluator; no stubs or synthetic success."
+    },
+    "process_session": {
+      "supported": {
+        "login_identity": "current_user"
+      },
+      "plan_field": "test.process_session",
+      "repair_field": "test_updates.process_session",
+      "scope": "Initialize the real Linux process login identity before unchanged tests; available to Builder and clean Evaluator. Does not replace Python APIs or stdin.",
+      "verification": "Runtime reports the observed loginuid/getlogin result; configuration alone is not success."
+    },
+    "service_requirements": {
+      "status": "unknown",
+      "configured_services": [],
+      "observations": [],
+      "runtime_verified": false,
+      "instruction": "No detected/configured services does not mean no service requirements. Inspect the selected tests and fixture lifecycle. Propose missing service support when evidence warrants it, or explain how the existing test setup provides it. Unknown alone does not block execution; validate any proposal with the original tests."
+    }
+  },
+  "artifact_source_hints": [],
+  "artifact_source_cache": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/.artifact-sources",
+  "artifact_run_history": "/Users/bin/Desktop/auto-env-agent-evaluate/runs"
+}
