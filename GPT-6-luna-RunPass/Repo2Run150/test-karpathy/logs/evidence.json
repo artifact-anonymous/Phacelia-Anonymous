@@ -1,0 +1,328 @@
+{
+  "schema_version": 1,
+  "files": {
+    "requirements.txt": "regex\ntiktoken",
+    "README.md": "# minbpe\n\nMinimal, clean code for the (byte-level) Byte Pair Encoding (BPE) algorithm commonly used in LLM tokenization. The BPE algorithm is \"byte-level\" because it runs on UTF-8 encoded strings.\n\nThis algorithm was popularized for LLMs by the [GPT-2 paper](https://d4mucfpksywv.cloudfront.net/better-language-models/language_models_are_unsupervised_multitask_learners.pdf) and the associated GPT-2 [code release](https://github.com/openai/gpt-2) from OpenAI. [Sennrich et al. 2015](https://arxiv.org/abs/1508.07909) is cited as the original reference for the use of BPE in NLP applications. Today, all modern LLMs (e.g. GPT, Llama, Mistral) use this algorithm to train their tokenizers.\n\nThere are two Tokenizers in this repository, both of which can perform the 3 primary functions of a Tokenizer: 1) train the tokenizer vocabulary and merges on a given text, 2) encode from text to tokens, 3) decode from tokens to text. The files of the repo are as follows:\n\n1. [minbpe/base.py](minbpe/base.py): Implements the `Tokenizer` class, which is the base class. It contains the `train`, `encode`, and `decode` stubs, save/load functionality, and there are also a few common utility functions. This class is not meant to be used directly, but rather to be inherited from.\n2. [minbpe/basic.py](minbpe/basic.py): Implements the `BasicTokenizer`, the simplest implementation of the BPE algorithm that runs directly on text.\n3. [minbpe/regex.py](minbpe/regex.py): Implements the `RegexTokenizer` that further splits the input text by a regex pattern, which is a preprocessing stage that splits up the input text by categories (think: letters, numbers, punctuation) before tokenization. This ensures that no merges will happen across category boundaries. This was introduced in the GPT-2 paper and continues to be in use as of GPT-4. This class also handles special tokens, if any.\n4. [minbpe/gpt4.py](minbpe/gpt4.py): Implements the `GPT4Tokenizer`. This class is a light wrapper around the `RegexTokenizer` (2, above) that exactly reproduces the tokenization of GPT-4 in the [tiktoken](https://github.com/openai/tiktoken) library. The wrapping handles some details around recovering the exact merges in the tokenizer, and the handling of some unfortunate (and likely historical?) 1-byte token permutations.\n\nFinally, the script [train.py](train.py) trains the two major tokenizers on the input text [tests/taylorswift.txt](tests/taylorswift.txt) (this is the Wikipedia entry for her kek) and saves the vocab to disk for visualization. This script runs in about 25 seconds on my (M1) MacBook.\n\nAll of the files above are very short and thoroughly commented, and also contain a usage example on the bottom of the file.\n\n## quick start\n\nAs the simplest example, we can reproduce the [Wikipedia article on BPE](https://en.wikipedia.org/wiki/Byte_pair_encoding) as follows:\n\n```python\nfrom minbpe import BasicTokenizer\ntokenizer = BasicTokenizer()\ntext = \"aaabdaaabac\"\ntokenizer.train(text, 256 + 3) # 256 are the byte tokens, then do 3 merges\nprint(tokenizer.encode(text))\n# [258, 100, 258, 97, 99]\nprint(tokenizer.decode([258, 100, 258, 97, 99]))\n# aaabdaaabac\ntokenizer.save(\"toy\")\n# writes two files: toy.model (for loading) and toy.vocab (for viewing)\n```\n\nAccording to Wikipedia, running bpe on the input string: \"aaabdaaabac\" for 3 merges results in the string: \"XdXac\" where  X=ZY, Y=ab, and Z=aa. The tricky thing to note is that minbpe always allocates the 256 individual bytes as tokens, and then merges bytes as needed from there. So for us a=97, b=98, c=99, d=100 (their [ASCII](https://www.asciitable.com) values). Then when (a,a) is merged to Z, Z will become 256. Likewise Y will become 257 and X 258. So we start with the 256 bytes, and do 3 merges to get to the result above, with the expected output of [258, 100, 258, 97, 99].\n\n## inference: GPT-4 comparison\n\nWe can verify that the `RegexTokenizer` has feature parity with the GPT-4 tokenizer from [tiktoken](https://github.com/openai/tiktoken) as follows:\n\n```python\ntext = \"hello123!!!? (안녕하세요!) 😉\"\n\n# tiktoken\nimport tiktoken\nenc = tiktoken.get_encoding(\"cl100k_base\")\nprint(enc.encode(text))\n# [15339, 4513, 12340, 30, 320, 31495, 230, 75265, 243, 92245, 16715, 57037]\n\n# ours\nfrom minbpe import GPT4Tokenizer\ntokenizer = GPT4Tokenizer()\nprint(tokenizer.encode(text))\n# [15339, 4513, 12340, 30, 320, 31495, 230, 75265, 243, 92245, 16715, 57037]\n```\n\n(you'll have to `pip install tiktoken` to run). Under the hood, the `GPT4Tokenizer` is just a light wrapper around `RegexTokenizer`, passing in the merges and the special tokens of GPT-4. We can also ensure the special tokens are handled correctly:\n\n```python\ntext = \"<|endoftext|>hello world\"\n\n# tiktoken\nimport tiktoken\nenc = tiktoken.get_encoding(\"cl100k_base\")\nprint(enc.encode(text, allowed_special=\"all\"))\n# [100257, 15339, 1917]\n\n# ours\nfrom minbpe import GPT4Tokenizer\ntokenizer = GPT4Tokenizer()\nprint(tokenizer.encode(text, allowed_special=\"all\"))\n# [100257, 15339, 1917]\n```\n\nNote that just like tiktoken, we have to explicitly declare our intent to use and parse special tokens in the call to encode. Otherwise this can become a major footgun, unintentionally tokenizing attacker-controlled data (e.g. user prompts) with special tokens. The `allowed_special` parameter can be set to \"all\", \"none\", or a list of special tokens to allow.\n\n## training\n\nUnlike tiktoken, this code allows you to train your own tokenizer. In principle and to my knowledge, if you train the `RegexTokenizer` on a large dataset with a vocabulary size of 100K, you would reproduce the GPT-4 tokenizer.\n\nThere are two paths you can follow. First, you can decide that you don't want the complexity of splitting and preprocessing text with regex patterns, and you also don't care for special tokens. In that case, reach for the `BasicTokenizer`. You can train it, and then encode and decode for example as follows:\n\n```python\nfrom minbpe import BasicTokenizer\ntokenizer = BasicTokenizer()\ntokenizer.train(very_long_training_string, vocab_size=4096)\ntokenizer.encode(\"hello world\") # string -> tokens\ntokenizer.decode([1000, 2000, 3000]) # tokens -> string\ntokenizer.save(\"mymodel\") # writes mymodel.model and mymodel.vocab\ntokenizer.load(\"mymodel.model\") # loads the model back, the vocab is just for vis\n```\n\nIf you instead want to follow along with OpenAI did for their text tokenizer, it's a good idea to adopt their approach of using regex pattern to split the text by categories. The GPT-4 pattern is a default with the `RegexTokenizer`, so you'd simple do something like:\n\n```python\nfrom minbpe import RegexTokenizer\ntokenizer = RegexTokenizer()\ntokenizer.train(very_long_training_string, vocab_size=32768)\ntokenizer.encode(\"hello world\") # string -> tokens\ntokenizer.decode([1000, 2000, 3000]) # tokens -> string\ntokenizer.save(\"tok32k\") # writes tok32k.model and tok32k.vocab\ntokenizer.load(\"tok32k.model\") # loads the model back from disk\n```\n\nWhere, of course, you'd want to change around the vocabulary size depending on the size of your dataset.\n\n**Special tokens**. Finally, you might wish to add special tokens to your tokenizer. Register these using the `register_special_tokens` function. For example if you train with vocab_size of 32768, then the first 256 tokens are raw byte tokens, the next 32768-256 are merge tokens, and after those you can add the special tokens. The last \"real\" merge token will have id of 32767 (vocab_size - 1), so your first special token should come right after that, with an id of exactly 32768. So:\n\n```python\nfrom minbpe import RegexTokenizer\ntokenizer = RegexTokenizer()\ntokenizer.train(very_long_training_string, vocab_size=32768)\ntokenizer.register_special_tokens({\"<|endoftext|>\": 32768})\ntokenizer.encode(\"<|endoftext|>hello world\", allowed_special=\"all\")\n```\n\nYou can of course add more tokens after that as well, as you like. Finally, I'd like to stress that I tried hard to keep the code itself clean, readable and hackable. You should not have feel scared to read the code and understand how it works. The tests are also a nice place to look for more usage examples. That reminds me:\n\n## tests\n\nWe use the pytest library for tests. All of them are located in the `tests/` directory. First `pip install pytest` if you haven't already, then:\n\n```bash\n$ pytest -v .\n```\n\nto run the tests. (-v is verbose, slightly prettier).\n\n## community extensions\n\n* [gnp/minbpe-rs](https://github.com/gnp/minbpe-rs): A Rust implementation of `minbpe` providing (near) one-to-one correspondence with the Python version\n\n## exercise\n\nFor those trying to study BPE, here is the advised progression exercise for how you can build your own minbpe step by step. See [exercise.md](exercise.md).\n\n## lecture\n\nI built the code in this repository in this [YouTube video](https://www.youtube.com/watch?v=zduSFxRajkE). You can also find this lecture in text form in [lecture.md](lecture.md).\n\n## todos\n\n- write a more optimized Python version that could run over large files and big vocabs\n- write an even more optimized C or Rust version (think through)\n- rename GPT4Tokenizer to GPTTokenizer and support GPT-2/GPT-3/GPT-3.5 as well?\n- write a LlamaTokenizer similar to GPT4Tokenizer (i.e. attempt sentencepiece equivalent)\n\n## License\n\nMIT\n",
+    "tests/__init__.py": "",
+    "tests/test_tokenizer.py": "import pytest\nimport tiktoken\nimport os\n\nfrom minbpe import BasicTokenizer, RegexTokenizer, GPT4Tokenizer\n\n# -----------------------------------------------------------------------------\n# common test data\n\n# a few strings to test the tokenizers on\ntest_strings = [\n    \"\", # empty string\n    \"?\", # single character\n    \"hello world!!!? (안녕하세요!) lol123 😉\", # fun small string\n    \"FILE:taylorswift.txt\", # FILE: is handled as a special string in unpack()\n]\ndef unpack(text):\n    # we do this because `pytest -v .` prints the arguments to console, and we don't\n    # want to print the entire contents of the file, it creates a mess. So here we go.\n    if text.startswith(\"FILE:\"):\n        dirname = os.path.dirname(os.path.abspath(__file__))\n        taylorswift_file = os.path.join(dirname, text[5:])\n        contents = open(taylorswift_file, \"r\", encoding=\"utf-8\").read()\n        return contents\n    else:\n        return text\n\nspecials_string = \"\"\"\n<|endoftext|>Hello world this is one document\n<|endoftext|>And this is another document\n<|endoftext|><|fim_prefix|>And this one has<|fim_suffix|> tokens.<|fim_middle|> FIM\n<|endoftext|>Last document!!! 👋<|endofprompt|>\n\"\"\".strip()\nspecial_tokens = {\n    '<|endoftext|>': 100257,\n    '<|fim_prefix|>': 100258,\n    '<|fim_middle|>': 100259,\n    '<|fim_suffix|>': 100260,\n    '<|endofprompt|>': 100276\n}\nllama_text = \"\"\"\n<|endoftext|>The llama (/ˈlɑːmə/; Spanish pronunciation: [ˈʎama] or [ˈʝama]) (Lama glama) is a domesticated South American camelid, widely used as a meat and pack animal by Andean cultures since the pre-Columbian era.\nLlamas are social animals and live with others as a herd. Their wool is soft and contains only a small amount of lanolin.[2] Llamas can learn simple tasks after a few repetitions. When using a pack, they can carry about 25 to 30% of their body weight for 8 to 13 km (5–8 miles).[3] The name llama (in the past also spelled \"lama\" or \"glama\") was adopted by European settlers from native Peruvians.[4]\nThe ancestors of llamas are thought to have originated from the Great Plains of North America about 40 million years ago, and subsequently migrated to South America about three million years ago during the Great American Interchange. By the end of the last ice age (10,000–12,000 years ago), camelids were extinct in North America.[3] As of 2007, there were over seven million llamas and alpacas in South America and over 158,000 llamas and 100,000 alpacas, descended from progenitors imported late in the 20th century, in the United States and Canada.[5]\n<|fim_prefix|>In Aymara mythology, llamas are important beings. The Heavenly Llama is said to drink water from the ocean and urinates as it rains.[6] According to Aymara eschatology,<|fim_suffix|> where they come from at the end of time.[6]<|fim_middle|> llamas will return to the water springs and ponds<|endofprompt|>\n\"\"\".strip()\n\n# -----------------------------------------------------------------------------\n# tests\n\n# test encode/decode identity for a few different strings\n@pytest.mark.parametrize(\"tokenizer_factory\", [BasicTokenizer, RegexTokenizer, GPT4Tokenizer])\n@pytest.mark.parametrize(\"text\", test_strings)\ndef test_encode_decode_identity(tokenizer_factory, text):\n    text = unpack(text)\n    tokenizer = tokenizer_factory()\n    ids = tokenizer.encode(text)\n    decoded = tokenizer.decode(ids)\n    assert text == decoded\n\n# test that our tokenizer matches the official GPT-4 tokenizer\n@pytest.mark.parametrize(\"text\", test_strings)\ndef test_gpt4_tiktoken_equality(text):\n    text = unpack(text)\n    tokenizer = GPT4Tokenizer()\n    enc = tiktoken.get_encoding(\"cl100k_base\")\n    tiktoken_ids = enc.encode(text)\n    gpt4_tokenizer_ids = tokenizer.encode(text)\n    assert gpt4_tokenizer_ids == tiktoken_ids\n\n# test the handling of special tokens\ndef test_gpt4_tiktoken_equality_special_tokens():\n    tokenizer = GPT4Tokenizer()\n    enc = tiktoken.get_encoding(\"cl100k_base\")\n    tiktoken_ids = enc.encode(specials_string, allowed_special=\"all\")\n    gpt4_tokenizer_ids = tokenizer.encode(specials_string, allowed_special=\"all\")\n    assert gpt4_tokenizer_ids == tiktoken_ids\n\n# reference test to add more tests in the future\n@pytest.mark.parametrize(\"tokenizer_factory\", [BasicTokenizer, RegexTokenizer])\ndef test_wikipedia_example(tokenizer_factory):\n    \"\"\"\n    Quick unit test, following along the Wikipedia example:\n    https://en.wikipedia.org/wiki/Byte_pair_encoding\n\n    According to Wikipedia, running bpe on the input string:\n    \"aaabdaaabac\"\n\n    for 3 merges will result in string:\n    \"XdXac\"\n\n    where:\n    X=ZY\n    Y=ab\n    Z=aa\n\n    Keep in mind that for us a=97, b=98, c=99, d=100 (ASCII values)\n    so Z will be 256, Y will be 257, X will be 258.\n\n    So we expect the output list of ids to be [258, 100, 258, 97, 99]\n    \"\"\"\n    tokenizer = tokenizer_factory()\n    text = \"aaabdaaabac\"\n    tokenizer.train(text, 256 + 3)\n    ids = tokenizer.encode(text)\n    assert ids == [258, 100, 258, 97, 99]\n    assert tokenizer.decode(tokenizer.encode(text)) == text\n\n@pytest.mark.parametrize(\"special_tokens\", [{}, special_tokens])\ndef test_save_load(special_tokens):\n    # take a bit more complex piece of text and train the tokenizer, chosen at random\n    text = llama_text\n    # create a Tokenizer and do 64 merges\n    tokenizer = RegexTokenizer()\n    tokenizer.train(text, 256 + 64)\n    tokenizer.register_special_tokens(special_tokens)\n    # verify that decode(encode(x)) == x\n    assert tokenizer.decode(tokenizer.encode(text, \"all\")) == text\n    # verify that save/load work as expected\n    ids = tokenizer.encode(text, \"all\")\n    # save the tokenizer (TODO use a proper temporary directory)\n    tokenizer.save(\"test_tokenizer_tmp\")\n    # re-load the tokenizer\n    tokenizer = RegexTokenizer()\n    tokenizer.load(\"test_tokenizer_tmp.model\")\n    # verify that decode(encode(x)) == x\n    assert tokenizer.decode(ids) == text\n    assert tokenizer.decode(tokenizer.encode(text, \"all\")) == text\n    assert tokenizer.encode(text, \"all\") == ids\n    # delete the temporary files\n    for file in [\"test_tokenizer_tmp.model\", \"test_tokenizer_tmp.vocab\"]:\n        os.remove(file)\n\nif __name__ == \"__main__\":\n    pytest.main()\n"
+  },
+  "file_inventory": [
+    ".gitignore",
+    "LICENSE",
+    "README.md",
+    "exercise.md",
+    "lecture.md",
+    "requirements.txt",
+    "train.py",
+    "assets/tiktokenizer.png",
+    "minbpe/__init__.py",
+    "minbpe/base.py",
+    "minbpe/basic.py",
+    "minbpe/gpt4.py",
+    "minbpe/regex.py",
+    "tests/__init__.py",
+    "tests/taylorswift.txt",
+    "tests/test_tokenizer.py"
+  ],
+  "manifests": {
+    "pyproject.toml": false,
+    "setup.py": false,
+    "setup.cfg": false,
+    "uv.lock": false,
+    "poetry.lock": false,
+    "pdm.lock": false,
+    "Pipfile": false,
+    "Pipfile.lock": false,
+    "hatch.toml": false,
+    "environment.yml": false,
+    "environment.yaml": false,
+    "conda-lock.yml": false,
+    "conda-lock.yaml": false,
+    "pylock.toml": false
+  },
+  "dependency_profiles": {
+    "torch_lock": false
+  },
+  "project": {
+    "name": null,
+    "build_backend": null,
+    "has_build_system": false,
+    "build_requires": [],
+    "native_build_files": {},
+    "dynamic_version": false,
+    "scm_version": false,
+    "installable": false,
+    "optional_dependencies": [],
+    "dependency_groups": [],
+    "dependency_group_requirements": {},
+    "poetry_groups": [],
+    "pdm_dev_groups": [],
+    "hatch_envs": {},
+    "requirements_files": [
+      "requirements.txt"
+    ],
+    "uv_workspace": false,
+    "dependencies": []
+  },
+  "python": {
+    "requires_python": null,
+    "requires_python_source": null,
+    "version_hint": null,
+    "ci_versions": [],
+    "selected_version": "3.11"
+  },
+  "managers": {
+    "uv": false,
+    "poetry": false,
+    "pdm": false,
+    "pipenv": false,
+    "hatch": false,
+    "conda": false,
+    "pip": true
+  },
+  "tests": {
+    "runner": "pytest",
+    "runner_evidence": [],
+    "runner_ambiguous": false,
+    "service_evidence": [
+      {
+        "file": "README.md",
+        "line": 5,
+        "text": "This algorithm was popularized for LLMs by the [GPT-2 paper](https://d4mucfpksywv.cloudfront.net/better-language-models/language_models_are_unsupervised_multitask_learners.pdf) and the associated GPT-2 [code release](https://github.com/openai/gpt-2) from OpenAI. [Sennrich et al. 2015](https://arxiv.org/abs/1508.07909) is cited as the original reference for the use of BPE in NLP applications. Today, all modern LLMs (e.g. GPT, Llama, Mistral) use this algorithm to train their tokenizers."
+      },
+      {
+        "file": "README.md",
+        "line": 12,
+        "text": "4. [minbpe/gpt4.py](minbpe/gpt4.py): Implements the `GPT4Tokenizer`. This class is a light wrapper around the `RegexTokenizer` (2, above) that exactly reproduces the tokenization of GPT-4 in the [tiktoken](https://github.com/openai/tiktoken) library. The wrapping handles some details around recovering the exact merges in the tokenizer, and the handling of some unfortunate (and likely historical?) 1-byte token permutations."
+      },
+      {
+        "file": "README.md",
+        "line": 20,
+        "text": "As the simplest example, we can reproduce the [Wikipedia article on BPE](https://en.wikipedia.org/wiki/Byte_pair_encoding) as follows:"
+      },
+      {
+        "file": "README.md",
+        "line": 35,
+        "text": "According to Wikipedia, running bpe on the input string: \"aaabdaaabac\" for 3 merges results in the string: \"XdXac\" where  X=ZY, Y=ab, and Z=aa. The tricky thing to note is that minbpe always allocates the 256 individual bytes as tokens, and then merges bytes as needed from there. So for us a=97, b=98, c=99, d=100 (their [ASCII](https://www.asciitable.com) values). Then when (a,a) is merged to Z, Z will become 256. Likewise Y will become 257 and X 258. So we start with the 256 bytes, and do 3 mer"
+      },
+      {
+        "file": "README.md",
+        "line": 39,
+        "text": "We can verify that the `RegexTokenizer` has feature parity with the GPT-4 tokenizer from [tiktoken](https://github.com/openai/tiktoken) as follows:"
+      },
+      {
+        "file": "README.md",
+        "line": 131,
+        "text": "* [gnp/minbpe-rs](https://github.com/gnp/minbpe-rs): A Rust implementation of `minbpe` providing (near) one-to-one correspondence with the Python version"
+      },
+      {
+        "file": "README.md",
+        "line": 139,
+        "text": "I built the code in this repository in this [YouTube video](https://www.youtube.com/watch?v=zduSFxRajkE). You can also find this lecture in text form in [lecture.md](lecture.md)."
+      },
+      {
+        "file": "minbpe/basic.py",
+        "line": 5,
+        "text": "https://github.com/openai/gpt-2/blob/master/src/encoder.py"
+      },
+      {
+        "file": "minbpe/regex.py",
+        "line": 5,
+        "text": "https://github.com/openai/gpt-2/blob/master/src/encoder.py"
+      }
+    ],
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "local_import_candidates": [
+      "minbpe",
+      "train"
+    ],
+    "service_files": {
+      "minbpe/base.py": "\"\"\"\nContains the base Tokenizer class and a few common helper functions.\nThe base class also contains the (common) save/load functionality.\nIt would be possible to be a lot more strict about the interface and\ne.g. isolating all regex/pattern parts to the RegexTokenizer, but\nsome concessions are made for simplicity.\n\"\"\"\nimport unicodedata\n\n# -----------------------------------------------------------------------------\n# a few helper functions useful for both BasicTokenizer and RegexTokenizer\n\ndef get_stats(ids, counts=None):\n    \"\"\"\n    Given a list of integers, return a dictionary of counts of consecutive pairs\n    Example: [1, 2, 3, 1, 2] -> {(1, 2): 2, (2, 3): 1, (3, 1): 1}\n    Optionally allows to update an existing dictionary of counts\n    \"\"\"\n    counts = {} if counts is None else counts\n    for pair in zip(ids, ids[1:]): # iterate consecutive elements\n        counts[pair] = counts.get(pair, 0) + 1\n    return counts\n\n\ndef merge(ids, pair, idx):\n    \"\"\"\n    In the list of integers (ids), replace all consecutive occurrences\n    of pair with the new integer token idx\n    Example: ids=[1, 2, 3, 1, 2], pair=(1, 2), idx=4 -> [4, 3, 4]\n    \"\"\"\n    newids = []\n    i = 0\n    while i < len(ids):\n        # if not at the very last position AND the pair matches, replace it\n        if ids[i] == pair[0] and i < len(ids) - 1 and ids[i+1] == pair[1]:\n            newids.append(idx)\n            i += 2\n        else:\n            newids.append(ids[i])\n            i += 1\n    return newids\n\n# first two helper functions...\ndef replace_control_characters(s: str) -> str:\n    # we don't want to print control characters\n    # which distort the output (e.g. \\n or much worse)\n    # https://stackoverflow.com/questions/4324790/removing-control-characters-from-a-string-in-python/19016117#19016117\n    # http://www.unicode.org/reports/tr44/#GC_Values_Table\n    chars = []\n    for ch in s:\n        if unicodedata.category(ch)[0] != \"C\":\n            chars.append(ch) # this character is ok\n        else:\n            chars.append(f\"\\\\u{ord(ch):04x}\") # escape\n    return \"\".join(chars)\n\ndef render_token(t: bytes) -> str:\n    # pretty print a token, escaping control characters\n    s = t.decode('utf-8', errors='replace')\n    s = replace_control_characters(s)\n    return s\n\n# -----------------------------------------------------------------------------\n# the base Tokenizer class\n\nclass Tokenizer:\n    \"\"\"Base class for Tokenizers\"\"\"\n\n    def __init__(self):\n        # default: vocab size of 256 (all bytes), no merges, no patterns\n        self.merges = {} # (int, int) -> int\n        self.pattern = \"\" # str\n        self.special_tokens = {} # str -> int, e.g. {'<|endoftext|>': 100257}\n        self.vocab = self._build_vocab() # int -> bytes\n\n    def train(self, text, vocab_size, verbose=False):\n        # Tokenizer can train a vocabulary of size vocab_size from text\n        raise NotImplementedError\n\n    def encode(self, text):\n        # Tokenizer can encode a string into a list of integers\n        raise NotImplementedError\n\n    def decode(self, ids):\n        # Tokenizer can decode a list of integers into a string\n        raise NotImplementedError\n\n    def _build_vocab(self):\n        # vocab is simply and deterministically derived from merges\n        vocab = {idx: bytes([idx]) for idx in range(256)}\n        for (p0, p1), idx in self.merges.items():\n            vocab[idx] = vocab[p0] + vocab[p1]\n        for special, idx in self.special_tokens.items():\n            vocab[idx] = special.encode(\"utf-8\")\n        return vocab\n\n    def save(self, file_prefix):\n        \"\"\"\n        Saves two files: file_prefix.vocab and file_prefix.model\n        This is inspired (but not equivalent to!) sentencepiece's model saving:\n        - model file is the critical one, intended for load()\n        - vocab file is just a pretty printed version for human inspection only\n        \"\"\"\n        # write the model: to be used in load() later\n        model_file = file_prefix + \".model\"\n        with open(model_file, 'w') as f:\n            # write the version, pattern and merges, that's all that's needed\n            f.write(\"minbpe v1\\n\")\n            f.write(f\"{self.pattern}\\n\")\n            # write the special tokens, first the number of them, then each one\n            f.write(f\"{len(self.special_tokens)}\\n\")\n            for special, idx in self.special_tokens.items():\n                f.write(f\"{special} {idx}\\n\")\n            # the merges dict\n            for idx1, idx2 in self.merges:\n                f.write(f\"{idx1} {idx2}\\n\")\n        # write the vocab: for the human to look at\n        vocab_file = file_prefix + \".vocab\"\n        inverted_merges = {idx: pair for pair, idx in self.merges.items()}\n        with open(vocab_file, \"w\", encoding=\"utf-8\") as f:\n            for idx, token in self.vocab.items():\n                # note: many tokens may be partial utf-8 sequences\n                # and cannot be decoded into valid strings. Here we're using\n                # errors='replace' to replace them with the replacement char �.\n                # this also means that we couldn't possibly use .vocab in load()\n                # because decoding in this way is a lossy operation!\n                s = render_token(token)\n                # find the children of this token, if any\n                if idx in inverted_merges:\n                    # if this token has children, render it nicely as a merge\n                    idx0, idx1 = inverted_merges[idx]\n                    s0 = render_token(self.vocab[idx0])\n                    s1 = render_token(self.vocab[idx1])\n                    f.write(f\"[{s0}][{s1}] -> [{s}] {idx}\\n\")\n                else:\n                    # otherwise this is leaf token, just print it\n                    # (this should just be the first 256 tokens, the bytes)\n                    f.write(f\"[{s}] {idx}\\n\")\n\n    def load(self, model_file):\n        \"\"\"Inverse of save() but only for the model file\"\"\"\n        assert model_file.endswith(\".model\")\n        # read the mo",
+      "minbpe/basic.py": "\"\"\"\nMinimal (byte-level) Byte Pair Encoding tokenizer.\n\nAlgorithmically follows along the GPT tokenizer:\nhttps://github.com/openai/gpt-2/blob/master/src/encoder.py\n\nBut:\n- Does not handle the regular expression splitting pattern.\n- Does not handle any special tokens.\n\"\"\"\n\nfrom .base import Tokenizer, get_stats, merge\n\n\nclass BasicTokenizer(Tokenizer):\n\n    def __init__(self):\n        super().__init__()\n\n    def train(self, text, vocab_size, verbose=False):\n        assert vocab_size >= 256\n        num_merges = vocab_size - 256\n\n        # input text preprocessing\n        text_bytes = text.encode(\"utf-8\") # raw bytes\n        ids = list(text_bytes) # list of integers in range 0..255\n\n        # iteratively merge the most common pairs to create new tokens\n        merges = {} # (int, int) -> int\n        vocab = {idx: bytes([idx]) for idx in range(256)} # int -> bytes\n        for i in range(num_merges):\n            # count up the number of times every consecutive pair appears\n            stats = get_stats(ids)\n            # find the pair with the highest count\n            pair = max(stats, key=stats.get)\n            # mint a new token: assign it the next available id\n            idx = 256 + i\n            # replace all occurrences of pair in ids with idx\n            ids = merge(ids, pair, idx)\n            # save the merge\n            merges[pair] = idx\n            vocab[idx] = vocab[pair[0]] + vocab[pair[1]]\n            # prints\n            if verbose:\n                print(f\"merge {i+1}/{num_merges}: {pair} -> {idx} ({vocab[idx]}) had {stats[pair]} occurrences\")\n\n        # save class variables\n        self.merges = merges # used in encode()\n        self.vocab = vocab   # used in decode()\n\n    def decode(self, ids):\n        # given ids (list of integers), return Python string\n        text_bytes = b\"\".join(self.vocab[idx] for idx in ids)\n        text = text_bytes.decode(\"utf-8\", errors=\"replace\")\n        return text\n\n    def encode(self, text):\n        # given a string text, return the token ids\n        text_bytes = text.encode(\"utf-8\") # raw bytes\n        ids = list(text_bytes) # list of integers in range 0..255\n        while len(ids) >= 2:\n            # find the pair with the lowest merge index\n            stats = get_stats(ids)\n            pair = min(stats, key=lambda p: self.merges.get(p, float(\"inf\")))\n            # subtle: if there are no more merges available, the key will\n            # result in an inf for every single pair, and the min will be\n            # just the first pair in the list, arbitrarily\n            # we can detect this terminating case by a membership check\n            if pair not in self.merges:\n                break # nothing else can be merged anymore\n            # otherwise let's merge the best pair (lowest merge index)\n            idx = self.merges[pair]\n            ids = merge(ids, pair, idx)\n        return ids\n",
+      "minbpe/gpt4.py": "\"\"\"\nImplements the GPT-4 Tokenizer as a light wrapper around the RegexTokenizer.\nNote that this is a pretrained tokenizer. By default and inside init(), it\nloads the pretrained tokenizer from the `cl100k_base` tokenizer of tiktoken.\n\"\"\"\n\nimport tiktoken\nfrom .regex import RegexTokenizer\n\n\ndef bpe(mergeable_ranks, token, max_rank):\n    # helper function used in get_gpt4_merges() to reconstruct the merge forest\n    parts = [bytes([b]) for b in token]\n    while True:\n        min_idx = None\n        min_rank = None\n        for i, pair in enumerate(zip(parts[:-1], parts[1:])):\n            rank = mergeable_ranks.get(pair[0] + pair[1])\n            if rank is not None and (min_rank is None or rank < min_rank):\n                min_idx = i\n                min_rank = rank\n        if min_rank is None or (max_rank is not None and min_rank >= max_rank):\n            break\n        assert min_idx is not None\n        parts = parts[:min_idx] + [parts[min_idx] + parts[min_idx + 1]] + parts[min_idx + 2:]\n    return parts\n\n\ndef recover_merges(mergeable_ranks):\n    # the `merges` are already the byte sequences in their merged state.\n    # so we have to recover the original pairings. We can do this by doing\n    # a small BPE training run on all the tokens, in their order.\n    # also see https://github.com/openai/tiktoken/issues/60\n    # also see https://github.com/karpathy/minbpe/issues/11#issuecomment-1950805306\n    merges = {}\n    for token, rank in mergeable_ranks.items():\n        if len(token) == 1:\n            continue # skip raw bytes\n        pair = tuple(bpe(mergeable_ranks, token, max_rank=rank))\n        assert len(pair) == 2\n        # recover the integer ranks of the pair\n        ix0 = mergeable_ranks[pair[0]]\n        ix1 = mergeable_ranks[pair[1]]\n        merges[(ix0, ix1)] = rank\n\n    return merges\n\nGPT4_SPLIT_PATTERN = r\"\"\"'(?i:[sdmt]|ll|ve|re)|[^\\r\\n\\p{L}\\p{N}]?+\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]++[\\r\\n]*|\\s*[\\r\\n]|\\s+(?!\\S)|\\s+\"\"\"\nGPT4_SPECIAL_TOKENS = {\n    '<|endoftext|>': 100257,\n    '<|fim_prefix|>': 100258,\n    '<|fim_middle|>': 100259,\n    '<|fim_suffix|>': 100260,\n    '<|endofprompt|>': 100276\n}\n\nclass GPT4Tokenizer(RegexTokenizer):\n    \"\"\"Lightweight wrapper on RegexTokenizer that matches GPT-4's tokenizer.\"\"\"\n\n    def __init__(self):\n        super().__init__(pattern=GPT4_SPLIT_PATTERN)\n        # get the official tokenizer and its merges\n        enc = tiktoken.get_encoding(\"cl100k_base\")\n        mergeable_ranks = enc._mergeable_ranks\n        # the merges are those of gpt4, but we have to recover them\n        self.merges = recover_merges(mergeable_ranks)\n        # reconstruct the vocab from the merges\n        vocab = {idx: bytes([idx]) for idx in range(256)}\n        for (p0, p1), idx in self.merges.items():\n            vocab[idx] = vocab[p0] + vocab[p1]\n        self.vocab = vocab\n        # now here is another tricky part.\n        # for some reason, the tokens corresponding to individual bytes\n        # are permuted in a different order. This is completely non-sensical\n        # and probably historical, but therefore we have to deal with it here.\n        self.byte_shuffle = {i: mergeable_ranks[bytes([i])] for i in range(256)}\n        self.inverse_byte_shuffle = {v: k for k, v in self.byte_shuffle.items()}\n        # finally register the special tokens\n        self.register_special_tokens(GPT4_SPECIAL_TOKENS)\n\n    def _encode_chunk(self, text_bytes):\n        # before we start processing bytes, we have to permute them\n        text_bytes = bytes(self.byte_shuffle[b] for b in text_bytes)\n        ids = super()._encode_chunk(text_bytes)\n        return ids\n\n    def decode(self, ids):\n        # we have to un-permute the bytes before we decode\n        text_bytes = b\"\".join(self.vocab[idx] for idx in ids)\n        text_bytes = bytes(self.inverse_byte_shuffle[b] for b in text_bytes)\n        text = text_bytes.decode(\"utf-8\", errors=\"replace\")\n        return text\n\n    # this is a pretrained tokenizer, it is not intended to be trained\n    def train(self, text, vocab_size, verbose=False):\n        raise NotImplementedError\n\n    # save/load would require some thought.\n    # we'd have to change save/load of base to add support for byte_shuffle...\n    # alternatively, we could move byte_shuffle to base class, but that would\n    # mean that we're making ugly our beautiful Tokenizer just to support\n    # the GPT-4 tokenizer and its weird historical quirks around byte_shuffle.\n    def save(self, file_prefix):\n        raise NotImplementedError(\"GPT4Tokenizer cannot be saved.\")\n\n    def load(self, model_file):\n        raise NotImplementedError(\"GPT4Tokenizer cannot be loaded.\")\n\n    def save_vocab(self, vocab_file):\n        # just for visualization purposes let's output the GPT-4 tokens\n        # in the exact same format as the base class would.\n        # simple run as:\n        # python -c \"from minbpe import GPT4Tokenizer; GPT4Tokenizer().save_vocab('gpt4.vocab')\"\n        from .base import render_token\n        # build vocab being mindful of the byte shuffle\n        vocab = {idx: bytes([self.inverse_byte_shuffle[idx]]) for idx in range(256)}\n        for (p0, p1), idx in self.merges.items():\n            vocab[idx] = vocab[p0] + vocab[p1]\n        # now merge the shuffled bytes and write to file\n        inverted_merges = {idx: pair for pair, idx in self.merges.items()}\n        with open(vocab_file, \"w\", encoding=\"utf-8\") as f:\n            for idx, token in vocab.items():\n                s = render_token(token)\n                if idx in inverted_merges:\n                    idx0, idx1 = inverted_merges[idx]\n                    s0 = render_token(vocab[idx0])\n                    s1 = render_token(vocab[idx1])\n                    f.write(f\"[{s0}][{s1}] -> [{s}] {idx}\\n\")\n                else:\n                    f.write(f\"[{s}] {idx}\\n\")\n",
+      "minbpe/regex.py": "\"\"\"\nMinimal (byte-level) Byte Pair Encoding tokenizer.\n\nAlgorithmically follows along the GPT tokenizer:\nhttps://github.com/openai/gpt-2/blob/master/src/encoder.py\n\nUnlike BasicTokenizer:\n- RegexTokenizer handles an optional regex splitting pattern.\n- RegexTokenizer handles optional special tokens.\n\"\"\"\n\nimport regex as re\nfrom .base import Tokenizer, get_stats, merge\n\n\n# the main GPT text split patterns, see\n# https://github.com/openai/tiktoken/blob/main/tiktoken_ext/openai_public.py\nGPT2_SPLIT_PATTERN = r\"\"\"'(?:[sdmt]|ll|ve|re)| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+\"\"\"\nGPT4_SPLIT_PATTERN = r\"\"\"'(?i:[sdmt]|ll|ve|re)|[^\\r\\n\\p{L}\\p{N}]?+\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]++[\\r\\n]*|\\s*[\\r\\n]|\\s+(?!\\S)|\\s+\"\"\"\n\n\nclass RegexTokenizer(Tokenizer):\n\n    def __init__(self, pattern=None):\n        \"\"\"\n        - pattern: optional string to override the default (GPT-4 split pattern)\n        - special_tokens: str -> int dictionary of special tokens\n          example: {'<|endoftext|>': 100257}\n        \"\"\"\n        super().__init__()\n        self.pattern = GPT4_SPLIT_PATTERN if pattern is None else pattern\n        self.compiled_pattern = re.compile(self.pattern)\n        self.special_tokens = {}\n        self.inverse_special_tokens = {}\n\n    def train(self, text, vocab_size, verbose=False):\n        assert vocab_size >= 256\n        num_merges = vocab_size - 256\n\n        # split the text up into text chunks\n        text_chunks = re.findall(self.compiled_pattern, text)\n\n        # input text preprocessing\n        ids = [list(ch.encode(\"utf-8\")) for ch in text_chunks]\n\n        # iteratively merge the most common pairs to create new tokens\n        merges = {} # (int, int) -> int\n        vocab = {idx: bytes([idx]) for idx in range(256)} # idx -> bytes\n        for i in range(num_merges):\n            # count the number of times every consecutive pair appears\n            stats = {}\n            for chunk_ids in ids:\n                # passing in stats will update it in place, adding up counts\n                get_stats(chunk_ids, stats)\n            # find the pair with the highest count\n            pair = max(stats, key=stats.get)\n            # mint a new token: assign it the next available id\n            idx = 256 + i\n            # replace all occurrences of pair in ids with idx\n            ids = [merge(chunk_ids, pair, idx) for chunk_ids in ids]\n            # save the merge\n            merges[pair] = idx\n            vocab[idx] = vocab[pair[0]] + vocab[pair[1]]\n            # prints\n            if verbose:\n                print(f\"merge {i+1}/{num_merges}: {pair} -> {idx} ({vocab[idx]}) had {stats[pair]} occurrences\")\n\n        # save class variables\n        self.merges = merges # used in encode()\n        self.vocab = vocab   # used in decode()\n\n    def register_special_tokens(self, special_tokens):\n        # special_tokens is a dictionary of str -> int\n        # example: {\"<|endoftext|>\": 100257}\n        self.special_tokens = special_tokens\n        self.inverse_special_tokens = {v: k for k, v in special_tokens.items()}\n\n    def decode(self, ids):\n        # given ids (list of integers), return Python string\n        part_bytes = []\n        for idx in ids:\n            if idx in self.vocab:\n                part_bytes.append(self.vocab[idx])\n            elif idx in self.inverse_special_tokens:\n                part_bytes.append(self.inverse_special_tokens[idx].encode(\"utf-8\"))\n            else:\n                raise ValueError(f\"invalid token id: {idx}\")\n        text_bytes = b\"\".join(part_bytes)\n        text = text_bytes.decode(\"utf-8\", errors=\"replace\")\n        return text\n\n    def _encode_chunk(self, text_bytes):\n        # return the token ids\n        # let's begin. first, convert all bytes to integers in range 0..255\n        ids = list(text_bytes)\n        while len(ids) >= 2:\n            # find the pair with the lowest merge index\n            stats = get_stats(ids)\n            pair = min(stats, key=lambda p: self.merges.get(p, float(\"inf\")))\n            # subtle: if there are no more merges available, the key will\n            # result in an inf for every single pair, and the min will be\n            # just the first pair in the list, arbitrarily\n            # we can detect this terminating case by a membership check\n            if pair not in self.merges:\n                break # nothing else can be merged anymore\n            # otherwise let's merge the best pair (lowest merge index)\n            idx = self.merges[pair]\n            ids = merge(ids, pair, idx)\n        return ids\n\n    def encode_ordinary(self, text):\n        \"\"\"Encoding that ignores any special tokens.\"\"\"\n        # split text into chunks of text by categories defined in regex pattern\n        text_chunks = re.findall(self.compiled_pattern, text)\n        # all chunks of text are encoded separately, then results are joined\n        ids = []\n        for chunk in text_chunks:\n            chunk_bytes = chunk.encode(\"utf-8\") # raw bytes\n            chunk_ids = self._encode_chunk(chunk_bytes)\n            ids.extend(chunk_ids)\n        return ids\n\n    def encode(self, text, allowed_special=\"none_raise\"):\n        \"\"\"\n        Unlike encode_ordinary, this function handles special tokens.\n        allowed_special: can be \"all\"|\"none\"|\"none_raise\" or a custom set of special tokens\n        if none_raise, then an error is raised if any special token is encountered in text\n        this is the default tiktoken behavior right now as well\n        any other behavior is either annoying, or a major footgun\n        \"\"\"\n        # decode the user desire w.r.t. handling of special tokens\n        special = None\n        if allowed_special == \"all\":\n            special = self.special_tokens\n        elif allowed_special == \"none\":\n            special = {}\n        elif allowed_special == \"none_raise\":\n            special = {}\n            assert all(token not in text for token in self.special_tokens)\n        elif isinstance(allowed_special, set):\n            special = {k: v for k, v in",
+      "tests/test_tokenizer.py": "import pytest\nimport tiktoken\nimport os\n\nfrom minbpe import BasicTokenizer, RegexTokenizer, GPT4Tokenizer\n\n# -----------------------------------------------------------------------------\n# common test data\n\n# a few strings to test the tokenizers on\ntest_strings = [\n    \"\", # empty string\n    \"?\", # single character\n    \"hello world!!!? (안녕하세요!) lol123 😉\", # fun small string\n    \"FILE:taylorswift.txt\", # FILE: is handled as a special string in unpack()\n]\ndef unpack(text):\n    # we do this because `pytest -v .` prints the arguments to console, and we don't\n    # want to print the entire contents of the file, it creates a mess. So here we go.\n    if text.startswith(\"FILE:\"):\n        dirname = os.path.dirname(os.path.abspath(__file__))\n        taylorswift_file = os.path.join(dirname, text[5:])\n        contents = open(taylorswift_file, \"r\", encoding=\"utf-8\").read()\n        return contents\n    else:\n        return text\n\nspecials_string = \"\"\"\n<|endoftext|>Hello world this is one document\n<|endoftext|>And this is another document\n<|endoftext|><|fim_prefix|>And this one has<|fim_suffix|> tokens.<|fim_middle|> FIM\n<|endoftext|>Last document!!! 👋<|endofprompt|>\n\"\"\".strip()\nspecial_tokens = {\n    '<|endoftext|>': 100257,\n    '<|fim_prefix|>': 100258,\n    '<|fim_middle|>': 100259,\n    '<|fim_suffix|>': 100260,\n    '<|endofprompt|>': 100276\n}\nllama_text = \"\"\"\n<|endoftext|>The llama (/ˈlɑːmə/; Spanish pronunciation: [ˈʎama] or [ˈʝama]) (Lama glama) is a domesticated South American camelid, widely used as a meat and pack animal by Andean cultures since the pre-Columbian era.\nLlamas are social animals and live with others as a herd. Their wool is soft and contains only a small amount of lanolin.[2] Llamas can learn simple tasks after a few repetitions. When using a pack, they can carry about 25 to 30% of their body weight for 8 to 13 km (5–8 miles).[3] The name llama (in the past also spelled \"lama\" or \"glama\") was adopted by European settlers from native Peruvians.[4]\nThe ancestors of llamas are thought to have originated from the Great Plains of North America about 40 million years ago, and subsequently migrated to South America about three million years ago during the Great American Interchange. By the end of the last ice age (10,000–12,000 years ago), camelids were extinct in North America.[3] As of 2007, there were over seven million llamas and alpacas in South America and over 158,000 llamas and 100,000 alpacas, descended from progenitors imported late in the 20th century, in the United States and Canada.[5]\n<|fim_prefix|>In Aymara mythology, llamas are important beings. The Heavenly Llama is said to drink water from the ocean and urinates as it rains.[6] According to Aymara eschatology,<|fim_suffix|> where they come from at the end of time.[6]<|fim_middle|> llamas will return to the water springs and ponds<|endofprompt|>\n\"\"\".strip()\n\n# -----------------------------------------------------------------------------\n# tests\n\n# test encode/decode identity for a few different strings\n@pytest.mark.parametrize(\"tokenizer_factory\", [BasicTokenizer, RegexTokenizer, GPT4Tokenizer])\n@pytest.mark.parametrize(\"text\", test_strings)\ndef test_encode_decode_identity(tokenizer_factory, text):\n    text = unpack(text)\n    tokenizer = tokenizer_factory()\n    ids = tokenizer.enco"
+    },
+    "runtime_files": {},
+    "documentation_files": {
+      "README.md": "# minbpe\n\nMinimal, clean code for the (byte-level) Byte Pair Encoding (BPE) algorithm commonly used in LLM tokenization. The BPE algorithm is \"byte-level\" because it runs on UTF-8 encoded strings.\n\nThis algorithm was popularized for LLMs by the [GPT-2 paper](https://d4mucfpksywv.cloudfront.net/better-language-models/language_models_are_unsupervised_multitask_learners.pdf) and the associated GPT-2 [code release](https://github.com/openai/gpt-2) from OpenAI. [Sennrich et al. 2015](https://arxiv.org/abs/1508.07909) is cited as the original reference for the use of BPE in NLP applications. Today, all modern LLMs (e.g. GPT, Llama, Mistral) use this algorithm to train their tokenizers.\n\nThere are two Tokenizers in this repository, both of which can perform the 3 primary functions of a Tokenizer: 1) train the tokenizer vocabulary and merges on a given text, 2) encode from text to tokens, 3) decode from tokens to text. The files of the repo are as follows:\n\n1. [minbpe/base.py](minbpe/base.py): Implements the `Tokenizer` class, which is the base class. It contains the `train`, `encode`, and `decode` stubs, save/load functionality, and there are also a few common utility functions. This class is not meant to be used directly, but rather to be inherited from.\n2. [minbpe/basic.py](minbpe/basic.py): Implements the `BasicTokenizer`, the simplest implementation of the BPE algorithm that runs directly on text.\n3. [minbpe/regex.py](minbpe/regex.py): Implements the `RegexTokenizer` that further splits the input text by a regex pattern, which is a preprocessing stage that splits up the input text by categories (think: letters, numbers, punctuation) before tokenization. This ensures that no merges will happen across category boundaries. This was introduced in the GPT-2 paper and continues to be in use as of GPT-4. This class also handles special tokens, if any.\n4. [minbpe/gpt4.py](minbpe/gpt4.py): Implements the `GPT4Tokenizer`. This class is a light wrapper around the `RegexTokenizer` (2, above) that exactly reproduces the tokenization of GPT-4 in the [tiktoken](https://github.com/openai/tiktoken) library. The wrapping handles some details around recovering the exact merges in the tokenizer, and the handling of some unfortunate (and likely historical?) 1-byte token permutations.\n\nFinally, the script [train.py](train.py) trains the two major tokenizers on the input text [tests/taylorswift.txt](tests/taylorswift.txt) (this is the Wikipedia entry for her kek) and saves the vocab to disk for visualization. This script runs in about 25 seconds on my (M1) MacBook.\n\nAll of the files above are very short and thoroughly commented, and also contain a usage example on the bottom of the file.\n\n## quick start\n\nAs the simplest example, we can reproduce the [Wikipedia article on BPE](https://en.wikipedia.org/wiki/Byte_pair_encoding) as follows:\n\n```python\nfrom minbpe import BasicTokenizer\ntokenizer = BasicTokenizer()\ntext = \"aaabdaaabac\"\ntokenizer.train(text, 256 + 3) # 256 are the byte tokens, then do 3 merges\nprint(tokenizer.encode(text))\n# [258, 100, 258, 97, 99]\nprint(tokenizer.decode([258, 100, 258, 97, 99]))\n# aaabdaaabac\ntokenizer.save(\"toy\")\n# writes two files: toy.model (for loading) and toy.vocab (for viewing)\n```\n\nAccording to Wikipedia, running bpe on the input string: \"aaabdaaabac\" for 3 merges results in the string: \"XdXac\" where  X=ZY, Y=ab, and Z=aa. The tricky thing to note is that minbpe always allocates the 256 individual bytes as tokens, and then merges bytes as needed from there. So for us a=97, b=98, c=99, d=100 (their [ASCII](https://www.asciitable.com) values). Then when (a,a) is merged to Z, Z will become 256. Likewise Y will become 257 and X 258. So we start with the 256 bytes, and do 3 merges to get to the result above, with the expected output of [258, 100, 258, 97, 99].\n\n## inference: GPT-4 comparison\n\nWe can verify that the `RegexTokenizer` has feature parity with the GPT-4 tokenizer from [tiktoken](https://github.com/openai/tiktoken) as follows:\n\n```python\ntext = \"hello123!!!? (안녕하세요!) 😉\"\n\n# tiktoken\nimport tiktoken\nenc = tiktoken.get_encoding(\"cl100k_base\")\nprint(enc.encode(text))\n# [15339, 4513, 12340, 30, 320, 31495, 230, 75265, 243, 92245, 16715, 57037]\n\n# ours\nfrom minbpe import GPT4Tokenizer\ntokenizer = GPT4Tokenizer()\nprint(tokenizer.encode(text))\n# [15339, 4513, 12340, 30, 320, 31495, 230, 75265, 243, 92245, 16715, 57037]\n```\n\n(you'll have to `pip install tiktoken` to run). Under the hood, the `GPT4Tokenizer` is just a light wrapper around `RegexTokenizer`, passing in the merges and the special tokens of GPT-4. We can also ensure the special tokens are handled correctly:\n\n```python\ntext = \"<|endoftext|>hello world\"\n\n# tiktoken\nimport tiktoken\nenc = tiktoken.get_encoding(\"cl100k_base\")\nprint(enc.encode(text, allowed_special=\"all\"))\n# [100257, 15339, 1917]\n\n# ours\nfrom minbpe import GPT4Tokenizer\ntokenizer = GPT4Tokenizer()\nprint(tokenizer.encode(text, allowed_special=\"all\"))\n# [100257, 15339, 1917]\n```\n\nNote that just like tiktoken, we have to explicitly declare our intent to use and parse special tokens in the call to encode. Otherwise this can become a major footgun, unintentionally tokenizing attacker-controlled data (e.g. user prompts) with special tokens. The `allowed_special` parameter can be set to \"all\", \"none\", or a list of special tokens to allow.\n\n## training\n\nUnlike tiktoken, this code allows you to train your own tokenizer. In principle and to my knowledge, if you train the `RegexTokenizer` on a large dataset with a vocabulary size of 100K, you would reproduce the GPT-4 tokenizer.\n\nThere are two paths you can follow. First, you can decide that you don't want the complexity of splitting and preprocessing text with regex patterns, and you also don't care for special tokens. In that case, reach for the `BasicTokenizer`. You can train it, and then encode and decode for example as follows:\n\n```python\nfrom minbpe import BasicTokenizer\ntokenizer = BasicTokenizer()\ntokenizer.train(very_long_training_string, vocab_size=4096)\ntokenizer.encode(\"hello world\") # string -> tokens\ntokenizer.decode([1000, 2000, 3000]) # tokens -> string\ntokenizer.save(\"mymodel\") # writes mymodel.model and mymodel.vocab\ntokenizer.load(\"mymodel.model\") # loads the model back, the vocab is just for vis\n```\n\nIf you instead want to follow along with OpenAI did for their text tokenizer, it's a good idea to adopt their approach of using regex pattern to split the text by categories. The GPT-4 pattern is a default with the `RegexTokenizer`, so you'd simple do something like:\n\n```python\nfrom minbpe import RegexTokenizer\ntokenizer = RegexTokenizer()\ntokenizer.train(very_long_training_string, vocab_size=32768)\ntokenizer.encode(\"hello world\") # string -> tokens\ntokenizer.decode([1000, 2000, 3000]) # tokens -> string\ntokenizer.save(\"tok32k\") # writes tok32k.model and tok32k.vocab\ntokenizer.load(\"tok32k.model\") # loads the model back from disk\n```\n\nWhere, of course, you'd want to change around the vocabulary size depending on the size of your dataset.\n\n**Special tokens**. Finally, you might wish to add special tokens to your tokenizer. Register these using the `register_special_tokens` function. For example if you train with vocab_size of 32768, then the first 256 tokens are raw byte tokens, the next 32768-256 are merge tokens, and after those you can add the special tokens. The last \"real\" merge token will have id of 32767 (vocab_size - 1), so your first special token should come right after that, with an id of exactly 32768. So:\n\n```python\nfrom minbpe import RegexTokenizer\ntokenizer = RegexTokenizer()\ntokenizer.train(very_long_training_string, vocab_size=32768)\ntokenizer.register_special_tokens({\"<|endoftext|>\": 32768})\ntokenizer.encode(\"<|endoftext|>hello world\", allowed_special=\"all\")\n```\n\nYou can of course add more tokens after that as well, as you like. Finally, I'd like to stress that I tried hard to keep the code itself clean, readable and hackable. You should not have feel scared to read the code and understand how it works. The tests are also a nice place to look for more usage examples. That reminds me:\n\n## tests\n\nWe use the pytest library for tests. All of them are located in the `tests/` directory. First `pip install pytest` if you haven't already, then:\n\n```bash\n$ pytest -v .\n```\n\nto run the tests. (-v is verbose, slightly prettier).\n\n## community extensions\n\n* [gnp/minbpe-rs](https://github.com/gnp/minbpe-rs): A Rust implementation of `minbpe` providing (near) one-to-one correspondence with the Python version\n\n## exercise\n\nFor those trying to study BPE, here is the advised progression exercise for how you can build your own minbpe step by step. See [exercise.md](exercise.md).\n\n## lecture\n\nI built the code in this repository in this [YouTube video](https://www.youtube.com/watch?v=zduSFxRajkE). You can also find this lecture in text form in [lecture.md](lecture.md).\n\n## todos\n\n- write a more optimized Python version that could run over large files and big vocabs\n- write an even more optimized C or Rust version (think through)\n- rename GPT4Tokenizer to GPTTokenizer and support GPT-2/GPT-3/GPT-3.5 as well?\n- write a LlamaTokenizer similar to GPT4Tokenizer (i.e. attempt sentencepiece equivalent)\n\n## License\n\nMIT\n"
+    },
+    "local_service_urls": [],
+    "static_imports": {
+      "tiktoken": 2,
+      "os": 2,
+      "minbpe": 2,
+      "pytest": 1,
+      "unicodedata": 1,
+      "regex": 1,
+      "time": 1
+    },
+    "external_commands": {},
+    "sampled_source_files": 8,
+    "total_source_files": 8,
+    "limitations": "Static import hints are sampled; optional, conditional, dynamic and platform imports require runtime interpretation.",
+    "selected_entry": {
+      "source": "repository_documentation",
+      "file": "README.md",
+      "line": 124,
+      "job": "minbpe / tests",
+      "runner": "pytest",
+      "command": "pytest -v .",
+      "cwd": ".",
+      "env": {},
+      "compose": [],
+      "services": {},
+      "unresolved_env": [],
+      "install_steps": [],
+      "install_commands": [],
+      "manager_bootstraps": {},
+      "system_packages": [],
+      "setup_actions": [],
+      "semantic_gaps": [],
+      "required_setup_gaps": []
+    },
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "pytest -v .",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    }
+  },
+  "coverage": {
+    "text_chars": 15469,
+    "text_budget": 100000,
+    "truncated_files": [],
+    "skipped_large_or_unreadable": []
+  },
+  "diagnostics": [],
+  "hypothesis": {
+    "python": {
+      "requires_python": null,
+      "version_hint": null,
+      "ci_versions": []
+    },
+    "manager_candidates": [
+      {
+        "name": "pip",
+        "confidence": "fallback",
+        "reason": "universal Python fallback"
+      }
+    ],
+    "installable_project": false,
+    "requirements_files": [
+      "requirements.txt"
+    ],
+    "test": {
+      "runner": "pytest",
+      "roots": [
+        "tests"
+      ],
+      "runner_evidence": []
+    },
+    "principle": "Prefer repository-authored constraints first; use runtime failures to revise only the uncertain parts."
+  },
+  "requirement_graph": {
+    "schema_version": 1,
+    "nodes": [
+      {
+        "id": "validation:minbpe / tests",
+        "kind": "validation",
+        "value": "pytest -v .",
+        "source": "README.md",
+        "confidence": "explicit",
+        "required_by": [
+          "ready_verdict"
+        ]
+      }
+    ]
+  },
+  "source": {
+    "repository": "https://github.com/karpathy/minbpe.git",
+    "requested_version": "1acefe",
+    "commit": "1acefe89412b20245db5a22d2a02001e547dc602",
+    "warnings": [],
+    "git_history": {
+      "complete": true,
+      "scm_required": false
+    },
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "pytest -v .",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    },
+    "ci_semantic_gaps": [],
+    "required_setup_gaps": [],
+    "host_architecture": "arm64",
+    "target_platform_source": "benchmark_default",
+    "target_platform_detail": "No repository architecture evidence; stable cross-host benchmark default.",
+    "dependency_profile": {},
+    "runtime_contract": {
+      "schema_version": 1,
+      "platform": "linux/amd64",
+      "policy": {
+        "test_network": "none",
+        "memory": "8g",
+        "cpus": 8.0,
+        "pids_limit": 1024,
+        "test_timeout": 1800,
+        "collection_timeout": 300
+      },
+      "test": {
+        "python": "/opt/venv/bin/python",
+        "cwd": ".",
+        "roots": [
+          "tests"
+        ],
+        "imports": [],
+        "runner": "command",
+        "command": "pytest -v .",
+        "per_test_timeout": 120,
+        "env": {
+          "TIKTOKEN_CACHE_DIR": "/opt/env-agent-cache/tiktoken"
+        }
+      }
+    },
+    "builder_runtime": {
+      "version": "0.21.1",
+      "source_sha256": "e05d4da6df6a31b3482fa83ab1c025f4b3545c109b44e843bfbcce0bd3f266a9",
+      "probe_sha256": "1cb3d461ddff70cbbc2dee936b05f94e083df0a82bb865c536e88bf587c29c39",
+      "acceptance_policy": "three-layers-passing-v2",
+      "validation_hostname": "repo-env-validation"
+    },
+    "base_image": "python:3.11-slim-bookworm@sha256:a36c24f9cbdf4fd0f52d67f0823eeac19c2028c637cecc392d97f980d4fec56b",
+    "platform": "linux/amd64",
+    "dockerfile_format": 5,
+    "plan_sha256": "06fa7e950c76a582d8e00e6b5ab5f4fb1c74d2e124071f109424c33f5d97e492",
+    "dockerfile_sha256": "e5bba66435ae752d2e592cf13cfd99d1b9c5daf693fe2444bb8dd79f1cac32b8",
+    "source_manifest_sha256": "671ff72afba6a6f3427ef51d2e376fb06fe25a3a29957297363a093a24082d51",
+    "harness_delivery": "controller_temporary_copy",
+    "runtime_contract_sha256": "babb2f80ba2c80ac816d0d182c816532b6380484de962edb09479e256149d9e0",
+    "resolved_manifest_sha256": "e61a96b27145b4f9505faf0a5e3d95c42a2e1ac31d4be93dc259c3d2306c2333",
+    "frozen_input_sha256": {
+      "project-constraints.txt": "4c0f83cc4b1f75d146ca60f3145892054a234efb4bf183ebd909de90849e327f"
+    },
+    "dependency_guarantee": "project_version_constraints_and_hashed_build_wheels_with_full_inventory_comparison"
+  },
+  "tool_versions": {},
+  "controller": {
+    "requested_platform": null,
+    "host_architecture": "arm64",
+    "builder_mode": "temporary_container_checkpointed",
+    "test_network": "none",
+    "dependency_profile": "auto",
+    "target_platform": "linux/amd64",
+    "target_platform_source": "benchmark_default",
+    "target_platform_detail": "No repository architecture evidence; stable cross-host benchmark default."
+  },
+  "artifact_source_hints": [],
+  "artifact_source_cache": "/Users/bin/Desktop/auto-env-agent7-optimized-v20-fixed/runs/.artifact-sources",
+  "artifact_run_history": "/Users/bin/Desktop/auto-env-agent7-optimized-v20-fixed/runs"
+}

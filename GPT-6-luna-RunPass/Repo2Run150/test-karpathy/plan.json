@@ -1,0 +1,104 @@
+{
+  "python_version": "3.11",
+  "manager": "pip",
+  "rationale": "Prepare the missing GPT-4 encoding asset locally so GPT4Tokenizer does not trigger the failing network fetch evidenced by 'requests.exceptions.ConnectionError' and 'A runtime download needs an artifact/cache prepared during online provisioning: .tiktoken'.",
+  "tool_versions": {
+    "pip": "25.1.1",
+    "uv": "0.6.17",
+    "poetry": "2.1.2",
+    "pdm": "2.24.0",
+    "pipenv": "2024.4.1",
+    "hatch": "1.14.0",
+    "micromamba": "2.0.5",
+    "pytest": "8.3.5"
+  },
+  "env": {
+    "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "PIP_CACHE_DIR": "/opt/env-agent-cache/pip",
+    "PIP_DEFAULT_TIMEOUT": "120",
+    "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+    "PIP_FIND_LINKS": "/opt/env-agent-inputs/wheels",
+    "PIP_NO_CACHE_DIR": "",
+    "PIP_NO_INPUT": "1",
+    "PIP_RESUME_RETRIES": "10",
+    "PIP_RETRIES": "5",
+    "SHELL": "/bin/bash",
+    "TIKTOKEN_CACHE_DIR": "/opt/env-agent-cache/tiktoken",
+    "UV_CACHE_DIR": "/opt/env-agent-cache/uv",
+    "UV_NO_CACHE": "false",
+    "VIRTUAL_ENV": "/opt/venv"
+  },
+  "steps": [
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "create-project-env",
+      "command": "/usr/local/bin/python -m venv /opt/venv",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "install-project",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt",
+      "cwd": ".",
+      "env": {
+        "PIP_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt",
+        "UV_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt"
+      }
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && cp -a /opt/env-agent-inputs/wheels/. /opt/env-agent-wheels/",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '11']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "provision-tiktoken-cache",
+      "command": "mkdir -p /opt/env-agent-cache/tiktoken && /opt/venv/bin/python - <<'PY'\nimport os\nfrom pathlib import Path\nos.environ['TIKTOKEN_CACHE_DIR'] = '/opt/env-agent-cache/tiktoken'\nimport tiktoken\nenc = tiktoken.get_encoding('cl100k_base')\nenc.encode('cache-prime')\nprint(Path(os.environ['TIKTOKEN_CACHE_DIR']))\nPY",
+      "cwd": ".",
+      "env": {
+        "TIKTOKEN_CACHE_DIR": "/opt/env-agent-cache/tiktoken",
+        "VIRTUAL_ENV": "/opt/venv"
+      }
+    },
+    {
+      "id": "controller-ensure-pytest",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.metadata import version, PackageNotFoundError\ntry:\n    version('pytest')\nexcept PackageNotFoundError:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+      "cwd": ".",
+      "env": {
+        "PIP_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt",
+        "UV_CONSTRAINT": "/opt/env-agent-inputs/project-constraints.txt"
+      }
+    }
+  ],
+  "test": {
+    "python": "/opt/venv/bin/python",
+    "cwd": ".",
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "runner": "command",
+    "command": "pytest -v .",
+    "per_test_timeout": 120,
+    "env": {
+      "TIKTOKEN_CACHE_DIR": "/opt/env-agent-cache/tiktoken"
+    }
+  },
+  "warnings": [
+    "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+    "Using repository test entry README.md: pytest -v ."
+  ]
+}
