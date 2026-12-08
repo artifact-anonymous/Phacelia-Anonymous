@@ -1,0 +1,209 @@
+{
+  "previous_candidate_plan_sha256": "e846b458bb5cd6c9afe0bedb3d5cd4381292dec6d815dff97220f635608c3824",
+  "current_candidate_plan_sha256": "82cfd4d9456c40cfcf429c3f98548e2e898917997ee2da57e4340d85b47b5be2",
+  "changes": {
+    "python_before": "3.9",
+    "python_after": "3.9",
+    "manager_before": "pdm",
+    "manager_after": "pdm",
+    "steps": [
+      {
+        "id": "repair-dependencies-02080314d9d9",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/tools/pdm/bin/python install --no-input --upgrade --upgrade-strategy only-if-needed pdm==2.16.1 --dry-run --report /tmp/rea-resolution-02080314d9d9.json && /opt/tools/pdm/bin/python -c 'import json; d=json.load(open('\"'\"'/tmp/rea-resolution-02080314d9d9.json'\"'\"')); print(\"REA_RESOLUTION: \"+json.dumps({\"executed\":False,\"packages\":[{\"name\":i[\"metadata\"][\"name\"],\"version\":i[\"metadata\"][\"version\"]} for i in d.get(\"install\",[])]},sort_keys=True))' && /opt/tools/pip/bin/python -m pip --python /opt/tools/pdm/bin/python install --no-input --upgrade --upgrade-strategy only-if-needed pdm==2.16.1 && /opt/tools/pip/bin/python -m pip --python /opt/tools/pdm/bin/python check",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-tool-keypath-pdm-before-3cae1c73b67b",
+        "command": "/opt/tools/pdm/bin/python -I -c 'def runtime_tool_probe(tool, modules, installer_python=None):\n    \"\"\"Observe this interpreter and exercise its installed tool/plugin cohort.\n\n    Self-contained for delivery to an isolated tool interpreter. Probe files are\n    temporary; repository configuration, commands and tests are never replaced.\n    A passing probe covers only the named capabilities, not project acceptance.\n    \"\"\"\n    import hashlib\n    import importlib\n    try:\n        import importlib.metadata as metadata\n    except ImportError:\n        import importlib_metadata as metadata\n    import json\n    import os\n    from pathlib import Path\n    import platform\n    import signal\n    import subprocess\n    import sys\n    import tempfile\n    import traceback\n\n    def digest(value):\n        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()\n\n    groups = {'\"'\"'tox'\"'\"': ['\"'\"'tox'\"'\"'], '\"'\"'nox'\"'\"': [], '\"'\"'pdm'\"'\"': ['\"'\"'pdm'\"'\"'],\n              '\"'\"'poetry'\"'\"': ['\"'\"'poetry.plugin'\"'\"', '\"'\"'poetry.application.plugin'\"'\"'],\n              '\"'\"'hatch'\"'\"': ['\"'\"'hatch'\"'\"'], '\"'\"'pipenv'\"'\"': []}.get(tool, [])\n    packages, plugins = [], []\n    for dist in metadata.distributions():\n        package = {'\"'\"'name'\"'\"': dist.metadata.get('\"'\"'Name'\"'\"'), '\"'\"'version'\"'\"': dist.version}\n        if not package['\"'\"'name'\"'\"']:\n            continue\n        packages.append(package)\n        for entry in dist.entry_points:\n            if entry.group in groups:\n                plugins.append({**package, '\"'\"'group'\"'\"': entry.group, '\"'\"'entry_point'\"'\"': entry.name,\n                                '\"'\"'value'\"'\"': entry.value, '\"'\"'requires_dist'\"'\"': list(dist.requires or [])})\n    packages.sort(key=lambda value: (value['\"'\"'name'\"'\"'].lower(), value['\"'\"'version'\"'\"']))\n    plugins.sort(key=lambda value: (value['\"'\"'group'\"'\"'], value['\"'\"'name'\"'\"'], value['\"'\"'entry_point'\"'\"']))\n    policy = {key: value for key, value in os.environ.items()\n              if key.startswith(('\"'\"'PIP_'\"'\"', '\"'\"'UV_'\"'\"', '\"'\"'TOX_'\"'\"', '\"'\"'NOX_'\"'\"', '\"'\"'PDM_'\"'\"', '\"'\"'POETRY_'\"'\"', '\"'\"'HATCH_'\"'\"', '\"'\"'PIPENV_'\"'\"',\n                                 '\"'\"'PYTHON'\"'\"', '\"'\"'VIRTUALENV_'\"'\"')) or key in {'\"'\"'PATH'\"'\"', '\"'\"'VIRTUAL_ENV'\"'\"'}}\n    identity = {'\"'\"'tool'\"'\"': tool, '\"'\"'python'\"'\"': sys.executable, '\"'\"'environment'\"'\"': sys.prefix,\n                '\"'\"'python_version'\"'\"': platform.python_version(), '\"'\"'platform'\"'\"': sys.platform,\n                '\"'\"'machine'\"'\"': platform.machine(), '\"'\"'packages_sha256'\"'\"': digest(packages),\n                '\"'\"'policy_sha256'\"'\"': digest(policy), '\"'\"'probe_schema'\"'\"': 1}\n    record = {'\"'\"'kind'\"'\"': '\"'\"'tool_compatibility'\"'\"', **identity, '\"'\"'combination_id'\"'\"': digest([identity, plugins]),\n              '\"'\"'plugins'\"'\"': plugins, '\"'\"'capabilities'\"'\"': [], '\"'\"'status'\"'\"': '\"'\"'checking'\"'\"',\n              '\"'\"'scope'\"'\"': '\"'\"'temporary_capability_probe_not_repository_test_result'\"'\"'}\n    print(json.dumps({'\"'\"'kind'\"'\"': '\"'\"'tool_dependency_inventory'\"'\"', **identity, '\"'\"'packages'\"'\"': packages}), flush=True)\n    print(json.dumps(record), flush=True)\n    stage = '\"'\"'tool_metadata'\"'\"'\n\n    def invoke(argv, directory, *, environment=None, capability, plugin_receipt=None):\n        nonlocal stage\n        stage = capability\n        with subprocess.Popen(argv, cwd=directory, env=environment, start_new_session=True,\n                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:\n            try:\n                stdout, stderr = process.communicate(timeout=60)\n            except subprocess.TimeoutExpired:\n                # Native tools create children too; a timed-out check must not\n                # leave installers or environment creation running behind it.\n                try:\n                    os.killpg(process.pid, signal.SIGKILL)\n                except ProcessLookupError:\n                    pass\n                stdout, stderr = process.communicate()\n                record['\"'\"'native_error_tail'\"'\"'] = (stdout + stderr)[-6000:]\n                raise\n            result = subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)\n        if result.stdout:\n            print(result.stdout, end='\"'\"''\"'\"' if result.stdout.endswith('\"'\"'\\n'\"'\"') else '\"'\"'\\n'\"'\"', flush=True)\n        if result.stderr:\n            print(result.stderr, end='\"'\"''\"'\"' if result.stderr.endswith('\"'\"'\\n'\"'\"') else '\"'\"'\\n'\"'\"', file=sys.stderr, flush=True)\n        observed = {'\"'\"'capability'\"'\"': capability, '\"'\"'returncode'\"'\"': result.returncode,\n                    '\"'\"'status'\"'\"': '\"'\"'passed'\"'\"' if result.returncode == 0 else '\"'\"'failed'\"'\"'}\n        if plugin_receipt is not None:\n            if plugin_receipt.is_file():\n                observed['\"'\"'loaded_plugins'\"'\"'] = json.loads(plugin_receipt.read_text())\n            elif result.returncode == 0:\n                raise RuntimeError('\"'\"'Native tool exited without completing the plugin observation'\"'\"')\n        record['\"'\"'capabilities'\"'\"'].append(observed)\n        if result.returncode:\n            record['\"'\"'native_error_tail'\"'\"'] = (result.stdout + result.stderr)[-6000:]\n            raise RuntimeError('\"'\"'Tool capability failed: '\"'\"' + capability + '\"'\"' (exit '\"'\"' + str(result.returncode) + '\"'\"')'\"'\"')\n\n    try:\n        dist = metadata.distribution(tool)\n        record['\"'\"'version'\"'\"'] = dist.version\n        files = {str(path) for path in dist.files or []}\n        selected = [name for name in modules if name.replace('\"'\"'.'\"'\"', '\"'\"'/'\"'\"') + '\"'\"'.py'\"'\"' in files\n                    or name.replace('\"'\"'.'\"'\"', '\"'\"'/'\"'\"') + '\"'\"'/__init__.py'\"'\"' in files]\n        stage = '\"'\"'keypath_imports'\"'\"'\n        for name in selected:\n            importlib.import_module(name)\n        record['\"'\"'capabilities'\"'\"'].append({'\"'\"'capability'\"'\"': stage, '\"'\"'modules'\"'\"': selected,\n                                      '\"'\"'status'\"'\"': '\"'\"'passed'\"'\"' if selected else '\"'\"'unverified'\"'\"'})\n        with tempfile.TemporaryDirectory(prefix='\"'\"'rea-tool-probe-'\"'\"', dir='\"'\"'/tmp'\"'\"') as folder:\n            root = Path(folder)\n            if installer_python:\n                invoke([installer_python, '\"'\"'-m'\"'\"', '\"'\"'pip'\"'\"', '\"'\"'--python'\"'\"', sys.executable, '\"'\"'check'\"'\"'], root,\n                       capability='\"'\"'declared_dependency_consistency'\"'\"')\n            # Plugin discovery belongs to the host CLI. Observe modules actually\n            # loaded by that process, rather than calling entry points ourselves.\n            launcher = root / '\"'\"'observe_tool.py'\"'\"'\n            receipt = root / '\"'\"'loaded-plugins.json'\"'\"'\n            launcher.write_text('\"'\"'import json, runpy, sys\\n'\"'\"'\n                '\"'\"'tool, receipt, plugins = sys.argv[1:4]\\n'\"'\"'\n                '\"'\"'sys.argv = [tool] + sys.argv[4:]\\n'\"'\"'\n                '\"'\"'try:\\n    runpy.run_module(tool, run_name=\"__main__\", alter_sys=True)\\n'\"'\"'\n                '\"'\"'finally:\\n'\"'\"'\n                '\"'\"'    loaded = [p for p in json.loads(plugins) if p[\"value\"].split(\":\", 1)[0] in sys.modules]\\n'\"'\"'\n                '\"'\"'    with open(receipt, \"w\") as f: json.dump(loaded, f)\\n'\"'\"')\n            environment = dict(os.environ)\n            # The synthetic operation must not be redirected into a checkout\n            # by user-level native configuration selectors. Actual repository\n            # execution still receives its original configuration/environment.\n            removed = [key for key in environment if key.startswith(('\"'\"'TOX_'\"'\"', '\"'\"'NOX_'\"'\"')) or key == '\"'\"'TOXENV'\"'\"']\n            for key in removed:\n                environment.pop(key)\n            record['\"'\"'probe_only_removed_selectors'\"'\"'] = sorted(removed)\n            environment.update(PIP_NO_INDEX='\"'\"'1'\"'\"', PIP_DISABLE_PIP_VERSION_CHECK='\"'\"'1'\"'\"',\n                               VIRTUALENV_DOWNLOAD='\"'\"'0'\"'\"', VIRTUALENV_OVERRIDE_APP_DATA=str(root / '\"'\"'virtualenv-cache'\"'\"'))\n            environment['\"'\"'PATH'\"'\"'] = str(Path(sys.executable).parent) + os.pathsep + environment.get('\"'\"'PATH'\"'\"', '\"'\"''\"'\"')\n            argv = [sys.executable, str(launcher), tool, str(receipt), json.dumps(plugins)]\n            native_report = root / '\"'\"'native-report.json'\"'\"'\n            if tool == '\"'\"'tox'\"'\"':\n                config = root / '\"'\"'tox.ini'\"'\"'\n                config.write_text('\"'\"'[tox]\\nenvlist = rea-probe\\nskipsdist = true\\n'\"'\"'\n                    '\"'\"'[testenv]\\nbasepython = '\"'\"' + sys.executable + '\"'\"'\\n'\"'\"'\n                    '\"'\"'skip_install = true\\npackage = skip\\n'\"'\"')\n                invoke([*argv, '\"'\"'-c'\"'\"', str(config), '\"'\"'-e'\"'\"', '\"'\"'rea-probe'\"'\"', '\"'\"'--notest'\"'\"',\n                        '\"'\"'--result-json'\"'\"', str(native_report)], root, environment=environment,\n                       capability='\"'\"'environment_setup_and_dependency_report'\"'\"', plugin_receipt=receipt)\n                stage = '\"'\"'native_report_validation'\"'\"'\n                report = json.loads(native_report.read_text())\n                native = report['\"'\"'testenvs'\"'\"']['\"'\"'rea-probe'\"'\"']\n                # Older tox reports commands rather than an aggregate result.\n                result = native.get('\"'\"'result'\"'\"')\n                if (not native.get('\"'\"'python'\"'\"') or '\"'\"'installed_packages'\"'\"' not in native\n                        or result is not None and (result.get('\"'\"'success'\"'\"') is not True or result.get('\"'\"'skipped'\"'\"'))):\n                    raise RuntimeError('\"'\"'Native tool report does not prove completed environment preparation'\"'\"')\n            elif tool == '\"'\"'nox'\"'\"':\n                config = root / '\"'\"'noxfile.py'\"'\"'\n                config.write_text('\"'\"'import nox, sys\\n@nox.session(python=False)\\n'\"'\"'\n                    '\"'\"'def compatibility(session):\\n'\"'\"'\n                    '\"'\"'    session.run(sys.executable, \"-c\", \"print(42)\", external=True)\\n'\"'\"')\n                invoke([*argv, '\"'\"'-f'\"'\"', str(config), '\"'\"'-s'\"'\"', '\"'\"'compatibility'\"'\"', '\"'\"'--report'\"'\"', str(native_report)], root,\n                       environment=environment, capability='\"'\"'native_session_dispatch'\"'\"', plugin_receipt=receipt)\n                stage = '\"'\"'native_report_validation'\"'\"'\n                sessions = json.loads(native_report.read_text()).get('\"'\"'sessions'\"'\"', [])\n                if not sessions or any(session.get('\"'\"'result'\"'\"') != '\"'\"'success'\"'\"' for session in sessions):\n                    raise RuntimeError('\"'\"'Native tool report does not prove completed session dispatch'\"'\"')\n            else:\n                invoke([*argv, '\"'\"'--version'\"'\"'], root, environment=environment,\n                       capability='\"'\"'cli_startup'\"'\"', plugin_receipt=receipt)\n        record['\"'\"'status'\"'\"'] = '\"'\"'passed'\"'\"' if selected else '\"'\"'unverified'\"'\"'\n    except Exception as exc:\n        record.update(status='\"'\"'unverified'\"'\"' if isinstance(exc, subprocess.TimeoutExpired) else '\"'\"'failed'\"'\"',\n                      failed_capability=stage, error_type=type(exc).__name__, error=str(exc))\n        traceback.print_exc()\n        print(json.dumps(record), flush=True)\n        raise SystemExit(1)\n    print(json.dumps(record), flush=True)\n\nruntime_tool_probe('\"'\"'pdm'\"'\"', ['\"'\"'pdm.models.session'\"'\"', '\"'\"'pdm.models.repositories'\"'\"', '\"'\"'pdm.models.repositories.base'\"'\"'], installer_python=\"/opt/tools/pip/bin/python\")'",
+        "cwd": ".",
+        "env": {
+          "PYTHONHOME": "",
+          "PYTHONNOUSERSITE": "1",
+          "PYTHONPATH": ""
+        },
+        "requires": [
+          "tool-install-boundary:pdm:repair-dependencies-02080314d9d9"
+        ]
+      }
+    ],
+    "removed_steps": [],
+    "env_updates": {},
+    "test_env_updates": {},
+    "native_dependencies": [],
+    "test_runtime_updates": {}
+  },
+  "previous_outcome": {
+    "stage": "provisioning",
+    "failed_step": "ci-test-prereq-02",
+    "completed_steps": 11,
+    "returncode": 1,
+    "timed_out": false,
+    "cancelled": false,
+    "verdict": {},
+    "layers": {}
+  },
+  "current_outcome": {
+    "stage": "verification",
+    "completed_steps": 17,
+    "verdict": {
+      "env_status": "unknown",
+      "test_status": "failed",
+      "import_status": "passed",
+      "collection_status": "passed",
+      "categories": [
+        "incomplete_test_run",
+        "optional_imports",
+        "partial_test_coverage",
+        "source_observation_incomplete",
+        "unclassified_failure"
+      ]
+    },
+    "layers": {
+      "imports": {},
+      "collect": {
+        "returncode": 0,
+        "report_available": true,
+        "report_complete": true,
+        "failures_truncated": false,
+        "collected": 1023,
+        "completed": 0,
+        "passed": 0,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "xfailed": 0,
+        "timed_out": false,
+        "selection_sha256": "0eeebb26768c68a5ce197a8199e651a6c6e328b5a11c5d6c2b5305030ec3e88d"
+      },
+      "run": {
+        "returncode": 1,
+        "report_available": true,
+        "report_complete": false,
+        "failures_truncated": false,
+        "collected": 995,
+        "completed": 995,
+        "passed": 951,
+        "failed": 14,
+        "errors": 2,
+        "skipped": 28,
+        "xfailed": 0,
+        "timed_out": false,
+        "selection_sha256": "4c4d0692367c229942c5c649f3682889ace5ccd3f72783747eb9d3e2a03df2b7"
+      }
+    }
+  },
+  "verified_test_transitions": {
+    "verified": false,
+    "proof": "insufficient_per_test_outcome_evidence",
+    "resolved_tests": [],
+    "newly_failing_tests": [],
+    "remaining_failing_tests": [],
+    "instruction": "Resolved tests passed in this candidate; new failures are separate obligations. A partially successful combination is not globally disproven. Preserve its verified gains while repairing the new or remaining failures, then repeat the original full suite."
+  },
+  "instruction": "Previous findings describe the PREVIOUS candidate only. No diagnosis is automatically reused or marked resolved. These are requested recipe changes; compare observed inventories and logs to determine whether they actually took effect. Unchanged failure text after an intervention is new experimental evidence, not a reason to skip diagnosis. Reconsider the old hypothesis. Disappearing failures are not passes unless verified_test_transitions proves them. Preserve partial gains and diagnose every remaining/new failure in its current owner.",
+  "previous_findings": {
+    "findings": [],
+    "other_findings_index": [
+      {
+        "id": "diagnosis:46582addc9fbb256",
+        "execution_scope": "0b38115e24807542",
+        "category": "package_manager_failure",
+        "role": "blocking",
+        "subject": "annoy 1.17.3 installation through PDM"
+      },
+      {
+        "id": "diagnosis:38970e7b2bc645cf",
+        "execution_scope": "0b38115e24807542",
+        "category": "package_manager_failure",
+        "role": "recovered",
+        "subject": "tensorflow-text 2.14.0"
+      },
+      {
+        "id": "diagnosis:70826b5e33d8e300",
+        "execution_scope": "0b38115e24807542",
+        "category": "unknown_provisioning_failure",
+        "role": "warning",
+        "subject": "unearth and setuptools build warnings"
+      }
+    ],
+    "uncertainties": [
+      "The traceback does not identify which candidate's metadata lacked Requires-Python or provide that candidate's metadata record.",
+      "The log shows the failed annoy retry and the successful tensorflow-text retry, but not the initial failure details for either package."
+    ],
+    "instruction": "These are prior model hypotheses, not additional observed failures or current citable sources. Check the new originals independently for corroboration, contradictions and distinct causes. A repeated symptom does not prove a common cause. Do not repeat a finding solely because another wrapper prints it; preserve any new or conflicting facts. Use continues_issue_id for additional support of the same cause in the same execution_scope, category and role. New citations and affected tests extend the existing finding. other_findings_index lists every other observed problem, not resolved or waived failures.",
+    "full_findings_archive": {
+      "kind": "log",
+      "name": "evidence-1e2db108531044df9fa1f4b24fd67158"
+    }
+  },
+  "previous_failures": [],
+  "previous_failures_other_index": [],
+  "current_failures": [],
+  "current_failures_other_index": [
+    {
+      "failure_ref": "run:0",
+      "nodeid": "tests/communications/test_websocket_actor.py::test_websocket_actor_run_model_for_data_frame_regression"
+    },
+    {
+      "failure_ref": "run:1",
+      "nodeid": "tests/communications/test_websocket_actor.py::test_websocket_actor_explain_text_ws_regression"
+    },
+    {
+      "failure_ref": "run:2",
+      "nodeid": "tests/integrations/test_mlflow.py::test_fast[drug_classification_data-drug_classification_model]"
+    },
+    {
+      "failure_ref": "run:3",
+      "nodeid": "tests/communications/test_websocket_actor_push.py::test_websocket_actor_get_push_do_nothing[hotel_text_model-hotel_text_data]"
+    },
+    {
+      "failure_ref": "run:4",
+      "nodeid": "tests/integrations/test_mlflow.py::test_fast[hotel_text_data-hotel_text_model]"
+    },
+    {
+      "failure_ref": "run:5",
+      "nodeid": "tests/integrations/test_wandb.py::test_fast[hotel_text_data-hotel_text_model]"
+    },
+    {
+      "failure_ref": "run:6",
+      "nodeid": "tests/integrations/test_wandb.py::test_fast[drug_classification_data-drug_classification_model]"
+    },
+    {
+      "failure_ref": "run:7",
+      "nodeid": "tests/models/test_model_explanation.py::test_explain_text_regression"
+    },
+    {
+      "failure_ref": "run:8",
+      "nodeid": "tests/models/test_model_explanation.py::test_equal_explain_functions_fast[hotel_text_data-hotel_text_model]"
+    },
+    {
+      "failure_ref": "run:9",
+      "nodeid": "tests/models/test_model_explanation.py::test_equal_explain_functions_fast[drug_classification_data-drug_classification_model]"
+    },
+    {
+      "failure_ref": "run:10",
+      "nodeid": "tests/models/huggingface/test_sequence_classification_pytorch.py::test_sequence_classification_distilbert_base_uncased_pytorch"
+    },
+    {
+      "failure_ref": "run:11",
+      "nodeid": "tests/models/huggingface/test_sequence_classification_pytorch_pipeline.py::test_sequence_classification_distilbert_base_uncased_pytorch_pipeline"
+    },
+    {
+      "failure_ref": "run:12",
+      "nodeid": "tests/models/huggingface/test_sequence_classification_tensorflow.py::test_sequence_classification_distilbert_base_uncased_tensorflow"
+    },
+    {
+      "failure_ref": "run:13",
+      "nodeid": "tests/scan/test_scanner.py::test_scanner_returns_non_empty_scan_result_fast[drug_classification_data-drug_classification_model]"
+    },
+    {
+      "failure_ref": "run:14",
+      "nodeid": "tests/scan/test_scanner.py::test_scanner_returns_non_empty_scan_result_fast[hotel_text_data-hotel_text_model]"
+    },
+    {
+      "failure_ref": "run:15",
+      "nodeid": "tests/test_push.py::test_text_explain_in_push"
+    }
+  ]
+}
