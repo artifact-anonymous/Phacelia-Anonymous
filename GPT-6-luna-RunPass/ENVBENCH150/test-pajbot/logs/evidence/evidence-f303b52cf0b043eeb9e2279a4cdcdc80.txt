@@ -1,0 +1,501 @@
+{
+  "plan": {
+    "python_version": "3.10",
+    "manager": "pip",
+    "rationale": "The failed install is building psycopg2==2.9.9 from source and its output says `pg_config executable not found`. Failure-time native evidence also shows gcc/compiler and libc headers are absent, and `libpq-dev` is not installed. Provision the compiler, libc development headers, and PostgreSQL development files before the build; this should provide pg_config and the native prerequisites without changing Python dependencies.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.0.5",
+      "pytest": "8.3.5"
+    },
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "PIP_CACHE_DIR": "/opt/env-agent-cache/pip",
+      "PIP_DEFAULT_TIMEOUT": "120",
+      "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+      "PIP_FIND_LINKS": "/opt/env-agent-inputs/wheels",
+      "PIP_NO_CACHE_DIR": "",
+      "PIP_NO_INPUT": "1",
+      "PIP_RESUME_RETRIES": "10",
+      "PIP_RETRIES": "5",
+      "POETRY_CACHE_DIR": "/opt/env-agent-cache/poetry",
+      "SHELL": "/bin/bash",
+      "UV_CACHE_DIR": "/opt/env-agent-cache/uv",
+      "UV_NO_CACHE": "false",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && cp -a /opt/env-agent-inputs/wheels/. /opt/env-agent-wheels/ # frozen-wheel-recipe:83c3aad04ab02e98e08504feeffe4db63a54c88170fbc08c9751a2f778d70ceb",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-psycopg2-build-prerequisites",
+        "command": "apt-get update && apt-get install -y --no-install-recommends build-essential libpq-dev",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt -r requirements-dev.txt --constraint /opt/env-agent-inputs/constraints-5e9e782492abe769.txt",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "recipe-map-project-venv",
+        "command": "ln -s /opt/venv venv",
+        "cwd": ".",
+        "env": {
+          "SKIP_PYENV": "1"
+        },
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "recipe-run-venvinstall",
+        "command": "./scripts/venvinstall.sh --dev",
+        "cwd": ".",
+        "env": {
+          "SKIP_PYENV": "1"
+        },
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.9']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-system-libpq5",
+        "command": "apt-get update && apt-get install -y --no-install-recommends libpq5",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [],
+      "imports": [],
+      "runner": "command",
+      "command": "./venv/bin/pytest",
+      "per_test_timeout": 120,
+      "env": {
+        "SKIP_PYENV": "1"
+      },
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/build.yml: ./venv/bin/pytest",
+      "The install is an environment hypothesis; the full suite must be rerun to verify it.",
+      "This is an environment hypothesis; only the controller’s clean rebuild and complete validation can confirm it."
+    ]
+  },
+  "feedback": {
+    "stage": "provisioning",
+    "mode": "checkpointed_exploration",
+    "failed_step": "install-psycopg2-build-prerequisites",
+    "failed_step_index": 3,
+    "completed_steps": 3,
+    "reused_steps": 0,
+    "returncode": 100,
+    "command_returncode": 100,
+    "integrity": null,
+    "timed_out": false,
+    "cancelled": false,
+    "log_tail": "Hit:1 http://deb.debian.org/debian bookworm InRelease\nHit:2 http://deb.debian.org/debian bookworm-updates InRelease\nHit:3 http://deb.debian.org/debian-security bookworm-security InRelease\nReading package lists...\nReading package lists...\nBuilding dependency tree...\nReading state information...\nThe following additional packages will be installed:\n  binutils binutils-common binutils-x86-64-linux-gnu bzip2 cpp cpp-12 dpkg-dev\n  g++ g++-12 gcc gcc-12 libasan8 libatomic1 libbinutils libc-dev-bin libc6-dev\n  libcc1-0 libcrypt-dev libctf-nobfd0 libctf0 libdpkg-perl libgcc-12-dev\n  libgdbm-compat4 libgomp1 libgprofng0 libisl23 libitm1 libjansson4\n  libldap-2.5-0 liblsan0 libmpc3 libmpfr6 libnsl-dev libperl5.36 libpq5\n  libquadmath0 libsasl2-2 libsasl2-modules-db libssl-dev libstdc++-12-dev\n  libtirpc-dev libtsan2 libubsan1 linux-libc-dev make patch perl\n  perl-modules-5.36 rpcsvc-proto xz-utils\nSuggested packages:\n  binutils-doc bzip2-doc cpp-doc gcc-12-locales cpp-12-doc debian-keyring\n  g++-multilib g++-12-multilib gcc-12-doc gcc-multilib manpages-dev autoconf\n  automake libtool flex bison gdb gcc-doc gcc-12-multilib glibc-doc gnupg | sq\n  | sqop | pgpainless-cli sensible-utils git bzr postgresql-doc-15 libssl-doc\n  libstdc++-12-doc make-doc ed diffutils-doc perl-doc\n  libterm-readline-gnu-perl | libterm-readline-perl-perl\n  libtap-harness-archive-perl\nRecommended packages:\n  fakeroot gnupg | sq | sqop | pgpainless-cli libalgorithm-merge-perl manpages\n  manpages-dev libc-devtools libfile-fcntllock-perl liblocale-gettext-perl\n  libldap-common libsasl2-modules\nThe following NEW packages will be installed:\n  binutils binutils-common binutils-x86-64-linux-gnu build-essential bzip2 cpp\n  cpp-12 dpkg-dev g++ g++-12 gcc gcc-12 libasan8 libatomic1 libbinutils\n  libc-dev-bin libc6-dev libcc1-0 libcrypt-dev libctf-nobfd0 libctf0\n  libdpkg-perl libgcc-12-dev libgdbm-compat4 libgomp1 libgprofng0 libisl23\n  libitm1 libjansson4 libldap-2.5-0 liblsan0 libmpc3 libmpfr6 libnsl-dev\n  libperl5.36 libpq-dev libpq5 libquadmath0 libsasl2-2 libsasl2-modules-db\n  libssl-dev libstdc++-12-dev libtirpc-dev libtsan2 libubsan1 linux-libc-dev\n  make patch perl perl-modules-5.36 rpcsvc-proto xz-utils\n0 upgraded, 52 newly installed, 0 to remove and 0 not upgraded.\nNeed to get 76.9 MB of archives.\nAfter this operation, 329 MB of additional disk space will be used.\nGet:1 http://deb.debian.org/debian-security bookworm-security/main amd64 perl-modules-5.36 all 5.36.0-7+deb12u4 [2817 kB]\nGet:2 http://deb.debian.org/debian bookworm/main amd64 libgdbm-compat4 amd64 1.23-3 [48.2 kB]\nGet:3 http://deb.debian.org/debian-security bookworm-security/main amd64 libperl5.36 amd64 5.36.0-7+deb12u4 [4208 kB]\nGet:4 http://deb.debian.org/debian-security bookworm-security/main amd64 perl amd64 5.36.0-7+deb12u4 [239 kB]\nGet:5 http://deb.debian.org/debian bookworm/main amd64 bzip2 amd64 1.0.8-5+b1 [49.8 kB]\nGet:6 http://deb.debian.org/debian-security bookworm-security/main amd64 xz-utils amd64 5.4.1-1+deb12u2 [471 kB]\nGet:7 http://deb.debian.org/debian bookworm/main amd64 binutils-common amd64 2.40-2 [2487 kB]\nGet:8 http://deb.debian.org/debian bookworm/main amd64 libbinutils amd64 2.40-2 [572 kB]\nGet:9 http://deb.debian.org/debian bookworm/main amd64 libctf-nobfd0 amd64 2.40-2 [153 kB]\nGet:10 http://deb.debian.org/debian bookworm/main amd64 libctf0 amd64 2.40-2 [89.8 kB]\nGet:11 http://deb.debian.org/debian bookworm/main amd64 libgprofng0 amd64 2.40-2 [812 kB]\nGet:12 http://deb.debian.org/debian bookworm/main amd64 libjansson4 amd64 2.14-2 [40.8 kB]\nGet:13 http://deb.debian.org/debian bookworm/main amd64 binutils-x86-64-linux-gnu amd64 2.40-2 [2246 kB]\nGet:14 http://deb.debian.org/debian bookworm/main amd64 binutils amd64 2.40-2 [65.0 kB]\nGet:15 http://deb.debian.org/debian bookworm/main amd64 libc-dev-bin amd64 2.36-9+deb12u14 [48.1 kB]\nGet:16 http://deb.debian.org/debian-security bookworm-security/main amd64 linux-libc-dev amd64 6.1.187-1 [2357 kB]\nGet:17 http://deb.debian.org/debian bookworm/main amd64 libcrypt-dev amd64 1:4.4.33-2 [118 kB]\nGet:18 http://deb.debian.org/debian bookworm/main amd64 libtirpc-dev amd64 1.3.3+ds-1 [191 kB]\nGet:19 http://deb.debian.org/debian bookworm/main amd64 libnsl-dev amd64 1.3.0-2 [66.4 kB]\nGet:20 http://deb.debian.org/debian bookworm/main amd64 rpcsvc-proto amd64 1.4.3-1 [63.3 kB]\nGet:21 http://deb.debian.org/debian bookworm/main amd64 libc6-dev amd64 2.36-9+deb12u14 [1904 kB]\nGet:22 http://deb.debian.org/debian bookworm/main amd64 libisl23 amd64 0.25-1.1 [683 kB]\nGet:23 http://deb.debian.org/debian bookworm/main amd64 libmpfr6 amd64 4.2.0-1 [701 kB]\nGet:24 http://deb.debian.org/debian bookworm/main amd64 libmpc3 amd64 1.3.1-1 [51.5 kB]\nGet:25 http://deb.debian.org/debian bookworm/main amd64 cpp-12 amd64 12.2.0-14+deb12u1 [9768 kB]\nGet:26 http://deb.debian.org/debian bookworm/main amd64 cpp amd64 4:12.2.0-3 [6836 B]\nGet:27 http://deb.debian.org/debian bookworm/main amd64 libcc1-0 amd64 12.2.0-14+deb12u1 [41.7 kB]\nGet:28 http://deb.debian.org/debian bookworm/main amd64 libgomp1 amd64 12.2.0-14+deb12u1 [116 kB]\nGet:29 http://deb.debian.org/debian bookworm/main amd64 libitm1 amd64 12.2.0-14+deb12u1 [26.1 kB]\nErr:30 http://deb.debian.org/debian bookworm/main amd64 libatomic1 amd64 12.2.0-14+deb12u1\n  503  Service Unavailable [IP: 198.18.0.43 80]\nGet:31 http://deb.debian.org/debian bookworm/main amd64 libasan8 amd64 12.2.0-14+deb12u1 [2193 kB]\nGet:32 http://deb.debian.org/debian bookworm/main amd64 liblsan0 amd64 12.2.0-14+deb12u1 [969 kB]\nGet:33 http://deb.debian.org/debian bookworm/main amd64 libtsan2 amd64 12.2.0-14+deb12u1 [2197 kB]\nGet:34 http://deb.debian.org/debian bookworm/main amd64 libubsan1 amd64 12.2.0-14+deb12u1 [883 kB]\nGet:35 http://deb.debian.org/debian bookworm/main amd64 libquadmath0 amd64 12.2.0-14+deb12u1 [145 kB]\nGet:36 http://deb.debian.org/debian bookworm/main amd64 libgcc-12-dev amd64 12.2.0-14+deb12u1 [2437 kB]\nGet:37 http://deb.debian.org/debian bookworm/main amd64 gcc-12 amd64 12.2.0-14+deb12u1 [19.3 MB]\nGet:38 http://deb.debian.org/debian bookworm/main amd64 gcc amd64 4:12.2.0-3 [5216 B]\nGet:39 http://deb.debian.org/debian bookworm/main amd64 libstdc++-12-dev amd64 12.2.0-14+deb12u1 [2047 kB]\nGet:40 http://deb.debian.org/debian bookworm/main amd64 g++-12 amd64 12.2.0-14+deb12u1 [10.7 MB]\nGet:41 http://deb.debian.org/debian bookworm/main amd64 g++ amd64 4:12.2.0-3 [1356 B]\nGet:42 http://deb.debian.org/debian bookworm/main amd64 make amd64 4.3-4.1 [396 kB]\nGet:43 http://deb.debian.org/debian bookworm/main amd64 libdpkg-perl all 1.21.23 [604 kB]\nGet:44 http://deb.debian.org/debian bookworm/main amd64 patch amd64 2.7.6-7 [128 kB]\nGet:45 http://deb.debian.org/debian bookworm/main amd64 dpkg-dev all 1.21.23 [1354 kB]\nErr:46 http://deb.debian.org/debian bookworm/main amd64 build-essential amd64 12.9\n  503  Service Unavailable [IP: 198.18.0.43 80]\nGet:47 http://deb.debian.org/debian bookworm/main amd64 libsasl2-modules-db amd64 2.1.28+dfsg-10 [20.3 kB]\nGet:48 http://deb.debian.org/debian bookworm/main amd64 libsasl2-2 amd64 2.1.28+dfsg-10 [59.7 kB]\nGet:49 http://deb.debian.org/debian bookworm/main amd64 libldap-2.5-0 amd64 2.5.13+dfsg-5 [183 kB]\nGet:50 http://deb.debian.org/debian-security bookworm-security/main amd64 libpq5 amd64 15.19-0+deb12u1 [203 kB]\nErr:51 http://deb.debian.org/debian-security bookworm-security/main amd64 libssl-dev amd64 3.0.22-1~deb12u1\n  503  Service Unavailable [IP: 198.18.0.43 80]\nGet:52 http://deb.debian.org/debian-security bookworm-security/main amd64 libpq-dev amd64 15.19-0+deb12u1 [156 kB]\nFetched 74.4 MB in 1min 30s (830 kB/s)\nE: Failed to fetch http://deb.debian.org/debian/pool/main/g/gcc-12/libatomic1_12.2.0-14%2bdeb12u1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Failed to fetch http://deb.debian.org/debian/pool/main/b/build-essential/build-essential_12.9_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Failed to fetch http://deb.debian.org/debian-security/pool/updates/main/o/openssl/libssl-dev_3.0.22-1%7edeb12u1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?\n",
+    "failure_detail": "E: Failed to fetch http://deb.debian.org/debian/pool/main/b/build-essential/build-essential_12.9_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Failed to fetch http://deb.debian.org/debian-security/pool/updates/main/o/openssl/libssl-dev_3.0.22-1%7edeb12u1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
+    "build_context": {},
+    "log_path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-pajbot/logs/run.log",
+    "output_truncated": false,
+    "log_truncated": false,
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-6ac69bc4f54e496e9db146a666c5feff",
+        "kind": "command_output",
+        "name": "builder-04-frozen-explore-step-04-install-psycopg2-build-prerequisites-retry-3",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-pajbot/logs/evidence/evidence-6ac69bc4f54e496e9db146a666c5feff.txt",
+        "sha256": "a0462b728fd699a4357e02f0890074958faff48c4042e53a60c30f300cb848cb",
+        "bytes": 8162,
+        "original_bytes": 8162,
+        "truncated": false,
+        "source_output_truncated": false
+      }
+    ],
+    "failed_command": {
+      "id": "install-psycopg2-build-prerequisites",
+      "command": "apt-get update && apt-get install -y --no-install-recommends build-essential libpq-dev",
+      "cwd": ".",
+      "env": {}
+    },
+    "execution_environment": {
+      "base_image": "python:3.10-slim-bookworm@sha256:5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370",
+      "platform": "linux/amd64",
+      "installation_cache": {
+        "volume": null,
+        "reused": false,
+        "policy": "fresh",
+        "contents": "installer_downloads_and_built_artifacts"
+      },
+      "os_release": {
+        "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+        "VERSION_ID": "12",
+        "VERSION_CODENAME": "bookworm",
+        "ID": "debian"
+      },
+      "inventories": [
+        {
+          "python": "/opt/venv/bin/python",
+          "source": "main_interpreter_fallback",
+          "fallback": true,
+          "available": true,
+          "inventory": {
+            "python": {
+              "version": "3.10.22",
+              "executable": "/opt/venv/bin/python",
+              "prefix": "/opt/venv"
+            },
+            "packages": [
+              {
+                "name": "setuptools",
+                "version": "79.0.1"
+              },
+              {
+                "name": "pip",
+                "version": "23.0.1"
+              }
+            ]
+          }
+        }
+      ],
+      "inventory": {
+        "python": {
+          "version": "3.10.22",
+          "executable": "/opt/venv/bin/python",
+          "prefix": "/opt/venv"
+        },
+        "packages": [
+          {
+            "name": "setuptools",
+            "version": "79.0.1"
+          },
+          {
+            "name": "pip",
+            "version": "23.0.1"
+          }
+        ]
+      },
+      "inventory_owner": {
+        "python": "/opt/venv/bin/python",
+        "source": "main_interpreter_fallback",
+        "fallback": true,
+        "available": true
+      }
+    },
+    "critic": {
+      "category": "network_failure",
+      "retryable": true,
+      "diagnosis": "Artifact download failed: libatomic1, build-essential, libssl-dev",
+      "suggested_action": "retry the same deterministic step before changing dependencies",
+      "evidence": "Service Unavailable",
+      "source": "deterministic_critic",
+      "component": "environment",
+      "confidence": "evidence_matched",
+      "recovery_route": "retry_original_inputs",
+      "detail": "E: Failed to fetch http://deb.debian.org/debian/pool/main/b/build-essential/build-essential_12.9_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Failed to fetch http://deb.debian.org/debian-security/pool/updates/main/o/openssl/libssl-dev_3.0.22-1%7edeb12u1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?"
+    },
+    "transport_history": [
+      {
+        "failed_step": "install-psycopg2-build-prerequisites",
+        "category": "network_failure",
+        "execution": 1,
+        "in_place": true,
+        "duration_seconds": 112.666,
+        "last_activity": {
+          "network_rx_bytes": 85520664,
+          "write_bytes": 29741056,
+          "cpu_ticks": 8,
+          "active_files": [],
+          "network_bytes_per_second": 1018153,
+          "activity_observed": true,
+          "summary": "网络接收 1.02 MB/s"
+        },
+        "failed_packages": [
+          "rpcsvc-proto"
+        ],
+        "interruptions": [
+          "E: Failed to fetch http://deb.debian.org/debian/pool/main/r/rpcsvc-proto/rpcsvc-proto_1.4.3-1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]"
+        ],
+        "incomplete_reads": [],
+        "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+        "detail": "E: Failed to fetch http://deb.debian.org/debian/pool/main/r/rpcsvc-proto/rpcsvc-proto_1.4.3-1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
+        "proxy_failure": false,
+        "apt_state_incomplete": false
+      },
+      {
+        "failed_step": "install-psycopg2-build-prerequisites",
+        "category": "network_failure",
+        "execution": 2,
+        "in_place": true,
+        "duration_seconds": 128.584,
+        "last_activity": {
+          "network_rx_bytes": 162646490,
+          "write_bytes": 786432,
+          "cpu_ticks": 9,
+          "active_files": [],
+          "network_bytes_per_second": 883204,
+          "activity_observed": true,
+          "summary": "网络接收 0.88 MB/s"
+        },
+        "failed_packages": [
+          "libcrypt-dev",
+          "libgomp1"
+        ],
+        "interruptions": [
+          "E: Failed to fetch http://deb.debian.org/debian/pool/main/libx/libxcrypt/libcrypt-dev_4.4.33-2_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]",
+          "E: Failed to fetch http://deb.debian.org/debian/pool/main/g/gcc-12/libgomp1_12.2.0-14%2bdeb12u1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]"
+        ],
+        "incomplete_reads": [],
+        "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+        "detail": "E: Failed to fetch http://deb.debian.org/debian/pool/main/libx/libxcrypt/libcrypt-dev_4.4.33-2_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Failed to fetch http://deb.debian.org/debian/pool/main/g/gcc-12/libgomp1_12.2.0-14%2bdeb12u1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
+        "proxy_failure": false,
+        "apt_state_incomplete": false
+      },
+      {
+        "failed_step": "install-psycopg2-build-prerequisites",
+        "category": "network_failure",
+        "execution": 3,
+        "in_place": true,
+        "duration_seconds": 94.672,
+        "last_activity": {
+          "network_rx_bytes": 240145747,
+          "write_bytes": 786432,
+          "cpu_ticks": 8,
+          "active_files": [],
+          "network_bytes_per_second": 1026335,
+          "activity_observed": true,
+          "summary": "网络接收 1.03 MB/s"
+        },
+        "failed_packages": [
+          "libatomic1",
+          "build-essential",
+          "libssl-dev"
+        ],
+        "interruptions": [
+          "E: Failed to fetch http://deb.debian.org/debian/pool/main/g/gcc-12/libatomic1_12.2.0-14%2bdeb12u1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]",
+          "E: Failed to fetch http://deb.debian.org/debian/pool/main/b/build-essential/build-essential_12.9_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]",
+          "E: Failed to fetch http://deb.debian.org/debian-security/pool/updates/main/o/openssl/libssl-dev_3.0.22-1%7edeb12u1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]"
+        ],
+        "incomplete_reads": [],
+        "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+        "detail": "E: Failed to fetch http://deb.debian.org/debian/pool/main/b/build-essential/build-essential_12.9_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Failed to fetch http://deb.debian.org/debian-security/pool/updates/main/o/openssl/libssl-dev_3.0.22-1%7edeb12u1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
+        "proxy_failure": false,
+        "apt_state_incomplete": false
+      }
+    ],
+    "transport_evidence": {
+      "failed_packages": [
+        "libatomic1",
+        "build-essential",
+        "libssl-dev"
+      ],
+      "interruptions": [
+        "E: Failed to fetch http://deb.debian.org/debian/pool/main/g/gcc-12/libatomic1_12.2.0-14%2bdeb12u1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]",
+        "E: Failed to fetch http://deb.debian.org/debian/pool/main/b/build-essential/build-essential_12.9_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]",
+        "E: Failed to fetch http://deb.debian.org/debian-security/pool/updates/main/o/openssl/libssl-dev_3.0.22-1%7edeb12u1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]"
+      ],
+      "incomplete_reads": [],
+      "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+      "detail": "E: Failed to fetch http://deb.debian.org/debian/pool/main/b/build-essential/build-essential_12.9_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Failed to fetch http://deb.debian.org/debian-security/pool/updates/main/o/openssl/libssl-dev_3.0.22-1%7edeb12u1_amd64.deb  503  Service Unavailable [IP: 198.18.0.43 80]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
+      "proxy_failure": false,
+      "apt_state_incomplete": false
+    },
+    "last_activity": {
+      "network_rx_bytes": 240145747,
+      "write_bytes": 786432,
+      "cpu_ticks": 8,
+      "active_files": [],
+      "network_bytes_per_second": 1026335,
+      "activity_observed": true,
+      "summary": "网络接收 1.03 MB/s"
+    },
+    "timeout_reason": null,
+    "transport_repair_requested": "repeated_transport_failure",
+    "transport_retries_exhausted": false,
+    "exploration_runs": 3,
+    "transport_guidance": {
+      "cause": "artifact_transport",
+      "instruction": "Preserve required artifacts and build constraints. Repeated EOF/HTTP 5xx is not a package-version conflict. APT --fix-broken repairs partial installation state but still needs a working transport. If retries are exhausted, inspect the recorded endpoints/proxy evidence; consider HTTPS on the SAME repository origin, cache retention, or a verified supported artifact provider. Do not disable TLS/signature/hash checks, delete prerequisites, change host proxy settings, or present noninteractive mode as a network fix."
+    },
+    "repair_routing": {
+      "allowed": true,
+      "owner": "builder",
+      "reason": "diagnose_environment_with_llm"
+    },
+    "export_repair_context": {
+      "candidate_plan_sha256": "1fd68376ece13749cb76b20e74bdc9b85d76d665a8586ac3bfe4c6e6bfd76814",
+      "validated_ancestor": {
+        "validated_plan_sha256": "244dc85a5cc14cc57cdebec13bb18af392637f787795ed680b4d1b7af48e5c80",
+        "test": {
+          "python": "/opt/venv/bin/python",
+          "cwd": ".",
+          "roots": [],
+          "imports": [],
+          "runner": "command",
+          "command": "./venv/bin/pytest",
+          "per_test_timeout": 120,
+          "env": {
+            "SKIP_PYENV": "1"
+          },
+          "services": []
+        },
+        "env_status": "ready",
+        "integrity": {
+          "kind": "integrity",
+          "ok": true,
+          "checked": 463,
+          "changed": [],
+          "schema_version": 3,
+          "git_metadata_protected": true,
+          "added": [],
+          "container_state": {
+            "Status": "exited",
+            "Running": false,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 0,
+            "ExitCode": 0,
+            "Error": "",
+            "StartedAt": "2026-10-13T11:36:45.167230583Z",
+            "FinishedAt": "2026-10-13T11:36:45.558298Z"
+          },
+          "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-pajbot/logs/run.log",
+          "controller_command": "builder-04-smoke-integrity"
+        },
+        "test_scope_check": {
+          "ok": true,
+          "reasons": [],
+          "baseline_selection_sha256": "86f25b59554e1e5bb6c8486b6e96c02a16f898b55acb58b1af8dcc5deca1927a",
+          "candidate_selection_sha256": "1db84aab5e9fddb2b9e5a8f03095e29b093cedf4115b5cd7c821fc921d71c010"
+        },
+        "layers": {
+          "collect": {
+            "returncode": 0,
+            "report_available": true,
+            "report_complete": true,
+            "collected": 89,
+            "passed": 0,
+            "failed": 0,
+            "errors": 0,
+            "timed_out": false,
+            "infrastructure_error": null,
+            "selection_sha256": "1db84aab5e9fddb2b9e5a8f03095e29b093cedf4115b5cd7c821fc921d71c010"
+          },
+          "run": {
+            "returncode": 0,
+            "report_available": true,
+            "report_complete": true,
+            "collected": 89,
+            "passed": 89,
+            "failed": 0,
+            "errors": 0,
+            "timed_out": false,
+            "infrastructure_error": null,
+            "selection_sha256": "1db84aab5e9fddb2b9e5a8f03095e29b093cedf4115b5cd7c821fc921d71c010"
+          }
+        }
+      },
+      "installation_cache": {
+        "volume": null,
+        "reused": false,
+        "policy": "fresh",
+        "contents": "installer_downloads_and_built_artifacts"
+      },
+      "instruction": "The ancestor passed the full suite, but this candidate failed clean provisioning. Repair this actual failure and retain its setup. The ancestor is not evidence that the current candidate passes. Continue with a fresh installation cache; only a complete clean rebuild and full validation can establish readiness."
+    },
+    "diagnostic_sources": [
+      {
+        "source_id": "evidence-6ac69bc4f54e496e9db146a666c5feff",
+        "label": "failed-installation-command",
+        "context": {
+          "stage": "provisioning",
+          "step": {
+            "id": "install-psycopg2-build-prerequisites",
+            "command": "apt-get update && apt-get install -y --no-install-recommends build-essential libpq-dev",
+            "cwd": ".",
+            "env": {}
+          },
+          "returncode": 100,
+          "timed_out": false,
+          "execution_environment": {
+            "base_image": "python:3.10-slim-bookworm@sha256:5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370",
+            "platform": "linux/amd64",
+            "os_release": {
+              "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+              "VERSION_ID": "12",
+              "VERSION_CODENAME": "bookworm",
+              "ID": "debian"
+            },
+            "inventory_owner": {
+              "python": "/opt/venv/bin/python",
+              "source": "main_interpreter_fallback",
+              "fallback": true,
+              "available": true
+            },
+            "interpreters": [
+              {
+                "python": "/opt/venv/bin/python",
+                "source": "main_interpreter_fallback",
+                "fallback": true,
+                "available": true,
+                "python_metadata": {
+                  "version": "3.10.22",
+                  "executable": "/opt/venv/bin/python",
+                  "prefix": "/opt/venv"
+                }
+              }
+            ]
+          }
+        },
+        "candidate_plan_sha256": "1fd68376ece13749cb76b20e74bdc9b85d76d665a8586ac3bfe4c6e6bfd76814",
+        "source_complete": true
+      }
+    ],
+    "candidate_plan_sha256": "1fd68376ece13749cb76b20e74bdc9b85d76d665a8586ac3bfe4c6e6bfd76814"
+  },
+  "execution_index": 4
+}
