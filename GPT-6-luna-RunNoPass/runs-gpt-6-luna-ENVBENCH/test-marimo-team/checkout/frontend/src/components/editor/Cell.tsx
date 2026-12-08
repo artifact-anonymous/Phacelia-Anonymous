@@ -1,0 +1,525 @@
+/* Copyright 2024 Marimo. All rights reserved. */
+import { closeCompletion, completionStatus } from "@codemirror/autocomplete";
+import { EditorView } from "@codemirror/view";
+import {
+  memo,
+  FocusEvent,
+  KeyboardEvent,
+  forwardRef,
+  useCallback,
+  useImperativeHandle,
+  useRef,
+} from "react";
+
+import { saveCellConfig, sendRun, sendStdin } from "@/core/network/requests";
+import { autocompletionKeymap } from "@/core/codemirror/cm";
+import { UserConfig } from "../../core/config/config-schema";
+import { CellData, CellRuntimeState } from "../../core/cells/types";
+import { CellActions, isUninstantiated } from "../../core/cells/cells";
+import { derefNotNull } from "../../utils/dereference";
+import { OutputArea } from "./Output";
+import { ConsoleOutput } from "./output/ConsoleOutput";
+import { CreateCellButton } from "./cell/CreateCellButton";
+import { RunButton } from "./cell/RunButton";
+import { DeleteButton } from "./cell/DeleteButton";
+import { CellStatusComponent } from "./cell/CellStatus";
+import clsx from "clsx";
+import { renderShortcut } from "../shortcuts/renderShortcut";
+import { useCellRenderCount } from "../../hooks/useCellRenderCount";
+import { Functions } from "../../utils/functions";
+import { Logger } from "../../utils/Logger";
+import { CellDragHandle, SortableCell } from "./SortableCell";
+import { HTMLCellId } from "../../core/cells/ids";
+import { Theme } from "../../theme/useTheme";
+import {
+  CellActionsDropdown,
+  CellActionsDropdownHandle,
+} from "./cell/cell-actions";
+import { CellActionsContextMenu } from "./cell/cell-context-menu";
+import { AppMode } from "@/core/mode";
+import useEvent from "react-use-event-hook";
+import { CellEditor } from "./cell/code/cell-editor";
+import { getEditorCodeAsPython } from "@/core/codemirror/language/utils";
+import { outputIsStale } from "@/core/cells/cell";
+import { isOutputEmpty } from "@/core/cells/outputs";
+import { useHotkeysOnElement, useKeydownOnElement } from "@/hooks/useHotkey";
+import { useSetAtom } from "jotai";
+import { aiCompletionCellAtom } from "@/core/ai/state";
+
+/**
+ * Imperative interface of the cell.
+ */
+export interface CellHandle {
+  /**
+   * The CodeMirror editor view.
+   */
+  editorView: EditorView;
+  /**
+   * Register the cell to run.
+   */
+  registerRun: () => void;
+}
+
+export interface CellProps
+  extends Pick<
+      CellRuntimeState,
+      | "consoleOutputs"
+      | "status"
+      | "output"
+      | "errored"
+      | "interrupted"
+      | "stopped"
+      | "staleInputs"
+      | "runStartTimestamp"
+      | "runElapsedTimeMs"
+      | "debuggerActive"
+    >,
+    Pick<
+      CellData,
+      "id" | "code" | "edited" | "config" | "name" | "serializedEditorState"
+    >,
+    Pick<
+      CellActions,
+      | "updateCellCode"
+      | "prepareForRun"
+      | "createNewCell"
+      | "deleteCell"
+      | "focusCell"
+      | "moveCell"
+      | "moveToNextCell"
+      | "updateCellConfig"
+      | "clearSerializedEditorState"
+      | "setStdinResponse"
+      | "sendToBottom"
+      | "sendToTop"
+    > {
+  theme: Theme;
+  showPlaceholder: boolean;
+  mode: AppMode;
+  appClosed: boolean;
+  showDeleteButton: boolean;
+  /**
+   * If true, the cell is allowed to be focus on.
+   * This is false when the app is initially loading.
+   */
+  allowFocus: boolean;
+  userConfig: UserConfig;
+}
+
+// TODO(akshayka): a component for displaying/editing the cell's name.
+const CellComponent = (
+  {
+    theme,
+    showPlaceholder,
+    allowFocus,
+    id: cellId,
+    code,
+    output,
+    consoleOutputs,
+    status,
+    runStartTimestamp,
+    runElapsedTimeMs,
+    edited,
+    interrupted,
+    errored,
+    stopped,
+    staleInputs,
+    serializedEditorState,
+    mode,
+    debuggerActive,
+    appClosed,
+    showDeleteButton,
+    updateCellCode,
+    prepareForRun,
+    createNewCell,
+    deleteCell,
+    focusCell,
+    moveCell,
+    setStdinResponse,
+    moveToNextCell,
+    updateCellConfig,
+    clearSerializedEditorState,
+    sendToBottom,
+    sendToTop,
+    userConfig,
+    config: cellConfig,
+    name,
+  }: CellProps,
+  ref: React.ForwardedRef<CellHandle>,
+) => {
+  useCellRenderCount().countRender();
+
+  Logger.debug("Rendering Cell", cellId);
+  const cellRef = useRef<HTMLDivElement>(null);
+  const cellActionDropdownRef = useRef<CellActionsDropdownHandle>(null);
+  const editorView = useRef<EditorView | null>(null);
+  const setAiCompletionCell = useSetAtom(aiCompletionCellAtom);
+
+  const disabledOrAncestorDisabled =
+    cellConfig.disabled || status === "disabled-transitively";
+
+  const uninstantiated = isUninstantiated(
+    userConfig.runtime.auto_instantiate,
+    runElapsedTimeMs,
+    status,
+    errored,
+    interrupted,
+    stopped,
+  );
+
+  const needsRun =
+    uninstantiated ||
+    edited ||
+    interrupted ||
+    (staleInputs && !disabledOrAncestorDisabled);
+  const loading = status === "running" || status === "queued";
+
+  const outputStale = outputIsStale(
+    { status, output, runStartTimestamp, interrupted, staleInputs },
+    edited,
+  );
+
+  // console output is cleared immediately on run, so check for queued instead
+  // of loading to determine staleness
+  const consoleOutputStale =
+    (status === "queued" || edited || staleInputs) && !interrupted;
+  const editing = mode === "edit";
+
+  // Performs side-effects that must run whenever the cell is run, but doesn't
+  // actually run the cell.
+  //
+  // Returns the code to run.
+  const prepareToRunEffects = useCallback(() => {
+    const code = getEditorCodeAsPython(derefNotNull(editorView));
+    closeCompletion(derefNotNull(editorView));
+    prepareForRun({ cellId });
+    return code;
+  }, [cellId, editorView, prepareForRun]);
+
+  // An imperative interface to the code editor
+  useImperativeHandle(
+    ref,
+    () => ({
+      get editorView() {
+        return derefNotNull(editorView);
+      },
+      registerRun: prepareToRunEffects,
+    }),
+    [editorView, prepareToRunEffects],
+  );
+
+  // Callback to get the editor view.
+  const getEditorView = useCallback(() => editorView.current, [editorView]);
+
+  const handleRun = useEvent(async () => {
+    if (loading) {
+      return;
+    }
+
+    const code = prepareToRunEffects();
+
+    await sendRun({ cellIds: [cellId], codes: [code] }).catch((error) => {
+      Logger.error("Error running cell", error);
+    });
+  });
+
+  const createBelow = useCallback(
+    () => createNewCell({ cellId, before: false }),
+    [cellId, createNewCell],
+  );
+  const createAbove = useCallback(
+    () => createNewCell({ cellId, before: true }),
+    [cellId, createNewCell],
+  );
+
+  // Close completion when focus leaves the cell's subtree.
+  const closeCompletionHandler = useCallback((e: FocusEvent) => {
+    if (
+      cellRef.current !== null &&
+      !cellRef.current.contains(e.relatedTarget) &&
+      editorView.current !== null
+    ) {
+      closeCompletion(editorView.current);
+    }
+  }, []);
+
+  // Clicking on the completion info causes the editor view to lose focus,
+  // because the completion is not a child of the editable editor DOM;
+  // as a workaround, when a completion is active, we refocus the editor
+  // on any keypress.
+  //
+  // See https://discuss.codemirror.net/t/adding-click-event-listener-to-autocomplete-tooltip-info-panel-is-not-working/4741
+  const resumeCompletionHandler = useCallback(
+    (e: KeyboardEvent) => {
+      if (
+        cellRef.current !== document.activeElement ||
+        editorView.current === null ||
+        completionStatus(editorView.current.state) !== "active"
+      ) {
+        return;
+      }
+
+      for (const keymap of autocompletionKeymap) {
+        if (e.key === keymap.key && keymap.run) {
+          keymap.run(editorView.current);
+          // preventDefault/stopPropagation: Don't process the keystrokes as
+          // typing into the editor, e.g., Enter should only select the
+          // completion, not also add a newline.
+          e.preventDefault();
+          e.stopPropagation();
+          break;
+        }
+      }
+      editorView.current.focus();
+      return;
+    },
+    [cellRef, editorView],
+  );
+
+  const outputArea = (
+    <OutputArea
+      allowExpand={editing}
+      output={output}
+      className="output-area"
+      cellId={cellId}
+      stale={outputStale}
+    />
+  );
+
+  const className = clsx("Cell", "hover-actions-parent", {
+    published: !editing,
+    interactive: editing,
+    "needs-run": needsRun,
+    "has-error": errored,
+    stopped: stopped,
+    disabled: cellConfig.disabled,
+    stale: status === "disabled-transitively",
+  });
+
+  const HTMLId = HTMLCellId.create(cellId);
+
+  // Register hotkeys on the cell instead of the code editor
+  // This is in case the code editor is hidden
+  useHotkeysOnElement(editing ? cellRef.current : null, {
+    "cell.run": handleRun,
+    "cell.runAndNewBelow": () => {
+      handleRun();
+      moveToNextCell({ cellId, before: false });
+    },
+    "cell.runAndNewAbove": () => {
+      handleRun();
+      moveToNextCell({ cellId, before: true });
+    },
+    "cell.createAbove": createAbove,
+    "cell.createBelow": createBelow,
+    "cell.moveUp": () => moveCell({ cellId, before: true }),
+    "cell.moveDown": () => moveCell({ cellId, before: false }),
+    "cell.hideCode": () => {
+      const nextHideCode = !cellConfig.hide_code;
+      // Fire-and-forget
+      void saveCellConfig({
+        configs: { [cellId]: { hide_code: nextHideCode } },
+      });
+      updateCellConfig({ cellId, config: { hide_code: nextHideCode } });
+      if (nextHideCode) {
+        // Move focus from the editor to the cell
+        editorView.current?.contentDOM.blur();
+        cellRef.current?.focus();
+      } else {
+        // Focus the editor
+        editorView.current?.focus();
+      }
+    },
+    "cell.focusDown": () => moveToNextCell({ cellId, before: false }),
+    "cell.focusUp": () => moveToNextCell({ cellId, before: true }),
+    "cell.sendToBottom": () => sendToBottom({ cellId }),
+    "cell.sendToTop": () => sendToTop({ cellId }),
+    "cell.aiCompletion": () => {
+      let closed = false;
+      setAiCompletionCell((v) => {
+        if (v === cellId) {
+          closed = true;
+          return null;
+        }
+        return cellId;
+      });
+      if (closed) {
+        derefNotNull(editorView).focus();
+      }
+    },
+    "cell.cellActions": () => {
+      cellActionDropdownRef.current?.toggle();
+    },
+  });
+
+  useKeydownOnElement(editing ? cellRef.current : null, {
+    ArrowDown: () => {
+      moveToNextCell({ cellId, before: false, noCreate: true });
+      return true;
+    },
+    ArrowUp: () => {
+      moveToNextCell({ cellId, before: true, noCreate: true });
+      return true;
+    },
+    // only register j/k movement if the cell is hidden, so as to not
+    // interfere with editing
+    ...(userConfig.keymap.preset === "vim" && cellConfig.hide_code
+      ? {
+          j: () => {
+            moveToNextCell({ cellId, before: false, noCreate: true });
+            return true;
+          },
+          k: () => {
+            moveToNextCell({ cellId, before: true, noCreate: true });
+            return true;
+          },
+        }
+      : {}),
+  });
+
+  if (!editing) {
+    const hidden = errored || interrupted || stopped;
+    return hidden ? null : (
+      <div tabIndex={-1} id={HTMLId} ref={cellRef} className={className}>
+        {outputArea}
+      </div>
+    );
+  }
+
+  // TODO(akshayka): Move to our own Tooltip component once it's easier
+  // to get the tooltip to show next to the cursor ...
+  // https://github.com/radix-ui/primitives/discussions/1090
+  const cellTitle = () => {
+    if (cellConfig.disabled) {
+      return "This cell is disabled";
+    } else if (status === "disabled-transitively") {
+      return "This cell has a disabled ancestor";
+    } else {
+      return undefined;
+    }
+  };
+
+  const hasOutput = !isOutputEmpty(output);
+
+  return (
+    <CellActionsContextMenu
+      cellId={cellId}
+      config={cellConfig}
+      status={status}
+      getEditorView={getEditorView}
+      hasOutput={hasOutput}
+      name={name}
+    >
+      <SortableCell
+        tabIndex={-1}
+        id={HTMLId}
+        ref={cellRef}
+        className={className}
+        data-status={status}
+        onBlur={closeCompletionHandler}
+        onKeyDown={resumeCompletionHandler}
+        cellId={cellId}
+        title={cellTitle()}
+      >
+        {userConfig.display.cell_output === "above" && outputArea}
+        <div className="tray">
+          <div className="absolute flex flex-col gap-[2px] justify-center h-full left-[-34px] z-2 hover-action">
+            <CreateCellButton
+              tooltipContent={renderShortcut("cell.createAbove")}
+              appClosed={appClosed}
+              onClick={appClosed ? undefined : createAbove}
+            />
+            <div className="flex-1" />
+            <CreateCellButton
+              tooltipContent={renderShortcut("cell.createBelow")}
+              appClosed={appClosed}
+              onClick={appClosed ? undefined : createBelow}
+            />
+          </div>
+          <CellEditor
+            theme={theme}
+            showPlaceholder={showPlaceholder}
+            allowFocus={allowFocus}
+            id={cellId}
+            code={code}
+            status={status}
+            serializedEditorState={serializedEditorState}
+            runCell={handleRun}
+            updateCellCode={updateCellCode}
+            createNewCell={createNewCell}
+            deleteCell={deleteCell}
+            focusCell={focusCell}
+            moveCell={moveCell}
+            moveToNextCell={moveToNextCell}
+            updateCellConfig={updateCellConfig}
+            clearSerializedEditorState={clearSerializedEditorState}
+            userConfig={userConfig}
+            editorViewRef={editorView}
+            hidden={cellConfig.hide_code}
+          />
+          <div className="shoulder-right">
+            <CellStatusComponent
+              status={status}
+              staleInputs={staleInputs}
+              interrupted={interrupted}
+              editing={editing}
+              edited={edited}
+              disabled={cellConfig.disabled ?? false}
+              elapsedTime={runElapsedTimeMs}
+              runStartTimestamp={runStartTimestamp}
+              uninstantiated={uninstantiated}
+            />
+            <div className="flex align-bottom">
+              <RunButton
+                edited={edited}
+                onClick={appClosed ? Functions.NOOP : handleRun}
+                appClosed={appClosed}
+                status={status}
+                config={cellConfig}
+                needsRun={needsRun}
+              />
+              <CellActionsDropdown
+                ref={cellActionDropdownRef}
+                cellId={cellId}
+                status={status}
+                getEditorView={getEditorView}
+                name={name}
+                config={cellConfig}
+                hasOutput={hasOutput}
+              >
+                <CellDragHandle />
+              </CellActionsDropdown>
+            </div>
+          </div>
+          <div className="shoulder-bottom hover-action">
+            {showDeleteButton ? (
+              <DeleteButton
+                appClosed={appClosed}
+                status={status}
+                onClick={() => {
+                  if (!loading && !appClosed) {
+                    deleteCell({ cellId });
+                  }
+                }}
+              />
+            ) : null}
+          </div>
+        </div>
+        {userConfig.display.cell_output === "below" && outputArea}
+        <ConsoleOutput
+          consoleOutputs={consoleOutputs}
+          stale={consoleOutputStale}
+          cellName={name}
+          onSubmitDebugger={(text, index) => {
+            setStdinResponse({ cellId, response: text, outputIndex: index });
+            sendStdin({ text });
+          }}
+          cellId={cellId}
+          debuggerActive={debuggerActive}
+        />
+      </SortableCell>
+    </CellActionsContextMenu>
+  );
+};
+
+export const Cell = memo(forwardRef<CellHandle, CellProps>(CellComponent));
