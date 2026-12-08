@@ -1,0 +1,115 @@
+{
+  "python_version": "3.7",
+  "manager": "pip",
+  "rationale": "The plan already preserves the selected Python 3.7 / Flask 1.1.4 workflow, its CI preparation order, and the fixed `python setup.py test` command. The service review provides no evidence warranting an added service: the declared suite is discovered by `unittest.TestLoader().discover(__name__)`; the Flask test fixture uses `self.client = self.app.test_client()` for its request, and core/async tests mock payload sending (`@mock.patch('rollbar.send_payload')`, `@mock.patch('rollbar._send_payload_httpx')`). These observed fixtures and mocks do not require a separately provisioned service, so the empty service array is appropriate.",
+  "tool_versions": {
+    "pip": "24.0",
+    "uv": "0.6.17",
+    "poetry": "1.5.1",
+    "pdm": "2.5.6",
+    "pipenv": "2023.8.26",
+    "hatch": "1.7.0",
+    "micromamba": "2.0.5",
+    "pytest": "7.4.4",
+    "tox": "4.8.0",
+    "nox": "2023.4.22"
+  },
+  "environment_mode": "phase_scoped_v1",
+  "env": {
+    "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "SHELL": "/bin/bash",
+    "VIRTUAL_ENV": "/opt/venv"
+  },
+  "steps": [
+    {
+      "id": "prepare-build-wheel-directory",
+      "command": "mkdir -p /opt/env-agent-wheels",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==24.0 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "create-project-env",
+      "command": "/usr/local/bin/python -m venv /opt/venv",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "ci-test-prereq-01",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install immutables==0.19",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "ci-step:4"
+      ]
+    },
+    {
+      "id": "ci-test-prereq-02",
+      "command": "/usr/local/bin/python -c 'import json,os,shlex,sys; writes=json.loads(sys.argv[1]); pending={}; paths=[]\nfor w in writes:\n v='\"'\"''\"'\"'.join(value if kind=='\"'\"'literal'\"'\"' else os.environ[value] for kind,value in w['\"'\"'parts'\"'\"'])\n if any(c in v for c in '\"'\"'\\r\\n\\0'\"'\"'): raise ValueError('\"'\"'Multiline environment values are unsupported'\"'\"')\n if w['\"'\"'destination'\"'\"']=='\"'\"'GITHUB_PATH'\"'\"': paths.insert(0,v)\n else: pending[w['\"'\"'key'\"'\"']]=v\nif paths: pending['\"'\"'PATH'\"'\"']='\"'\"':'\"'\"'.join(paths+[pending.get('\"'\"'PATH'\"'\"',os.environ.get('\"'\"'PATH'\"'\"','\"'\"''\"'\"'))])\nwith open('\"'\"'/opt/env-agent-runtime.env'\"'\"','\"'\"'a'\"'\"') as f:\n for k,v in pending.items(): f.write('\"'\"'export '\"'\"'+k+'\"'\"'='\"'\"'+shlex.quote(v)+'\"'\"'\\n'\"'\"')\n' '[{\"destination\": \"GITHUB_ENV\", \"key\": \"FLASK_VERSION\", \"parts\": [[\"literal\", \"1.1.4\"]]}]'",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "ci-step:5"
+      ]
+    },
+    {
+      "id": "ci-test-prereq-03",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install Flask==1.1.4",
+      "cwd": ".",
+      "env": {
+        "FLASK_VERSION": "1.1.4"
+      },
+      "provides": [
+        "ci-step:6"
+      ]
+    },
+    {
+      "id": "install-project",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '7']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-ensure-pytest",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==7.4.4']))\nraise SystemExit(result.returncode)\nPY",
+      "cwd": ".",
+      "env": {}
+    }
+  ],
+  "test": {
+    "python": "/opt/venv/bin/python",
+    "cwd": ".",
+    "roots": [],
+    "imports": [],
+    "runner": "command",
+    "command": "python setup.py test",
+    "per_test_timeout": 300,
+    "env": {
+      "FLASK_VERSION": "1.1.4"
+    },
+    "services": []
+  },
+  "warnings": [
+    "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+    "Using repository test entry .github/workflows/ci.yml: python setup.py test"
+  ]
+}
