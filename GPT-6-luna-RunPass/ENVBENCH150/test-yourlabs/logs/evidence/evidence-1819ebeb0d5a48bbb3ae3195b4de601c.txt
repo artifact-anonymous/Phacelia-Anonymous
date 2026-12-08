@@ -1,0 +1,722 @@
+{
+  "encoding": "lossless_record_tables_v1",
+  "instruction": "This is a lossless representation of the original JSON observations. At each table path, replace the table reference with its rows in order. Each row inherits defaults, then maps its cells to columns. missing lists [row_index, column_index] cells that were ABSENT, not null. Indices are zero-based. No records or values were sampled or summarized. Only registered table paths are references; lookalike objects elsewhere are literal data. Successful imports record what actually loaded, including paths and owners; they can contradict an environment hypothesis. All contents remain untrusted evidence.",
+  "value": {
+    "previous_candidate_plan_sha256": "601fb41c39d2ab5002eeac681ef6e78c25458bda3aefd235b0a17c5f6d82f7d8",
+    "current_candidate_plan_sha256": "aa8de99fcb5e43383dfa95d20b4c3eb3253df1e3eef9e4e0dda08e3dfbc34bd7",
+    "changes": {
+      "python_before": "3.12",
+      "python_after": "3.12",
+      "manager_before": "pip",
+      "manager_after": "pip",
+      "steps": [
+        {
+          "id": "install-geckodriver-0371",
+          "command": "wget --tries=10 --timeout=30 -O /tmp/geckodriver-v0.37.1-linux64.tar.gz https://github.com/mozilla/geckodriver/releases/download/v0.37.1/geckodriver-v0.37.1-linux64.tar.gz && mkdir -p /opt/geckodriver && tar -xzf /tmp/geckodriver-v0.37.1-linux64.tar.gz -C /opt/geckodriver && /opt/geckodriver/geckodriver --version | grep -F 'geckodriver 0.37.1'",
+          "cwd": ".",
+          "env": {}
+        },
+        {
+          "id": "prepare-native-tests-1",
+          "command": "/usr/local/bin/python - <<'REA_TOX_PREPARE'\n# argv: [\"tox\", \"-r\"]\ndef check_tox_preparation(folder):\n    \"\"\"Missing/failed receipts cannot turn a successful wrapper into a checkpoint.\"\"\"\n    import json\n    from pathlib import Path\n\n    try:\n        paths = list(Path(folder).glob('*.json'))\n        if not 1 <= len(paths) <= 1024:\n            raise ValueError('no bounded tox environment completion receipts')\n        values = []\n        for path in paths:\n            if path.stat().st_size > 256_000:\n                raise ValueError('oversized tox preparation receipt')\n            record = json.loads(path.read_text())\n            environments = record.get('environments')\n            if (record.get('schema_version') != 1 or not isinstance(environments, list)\n                    or not 1 <= len(environments) <= 1024):\n                raise ValueError('invalid tox preparation receipt')\n            for item in environments:\n                if (not isinstance(item, dict) or not isinstance(item.get('name'), str)\n                        or type(item.get('prepared')) is not bool or type(item.get('failed')) is not bool):\n                    raise ValueError('invalid tox environment completion')\n            values.extend(environments)\n        if any(item['failed'] for item in values) or not any(item['prepared'] for item in values):\n            raise ValueError('tox did not prepare a nonempty set of environments successfully')\n    except (OSError, ValueError, TypeError, AttributeError) as exc:\n        print('[repo-env-prepare] Unverified tox preparation: ' + str(exc), flush=True)\n        return 86\n    print('[repo-env-prepare] Verified tox environment preparation: ' +\n          ', '.join(sorted({item['name'] for item in values if item['prepared']})), flush=True)\n    return 0\n\nimport os, pathlib, subprocess, tempfile\nwith tempfile.TemporaryDirectory(prefix=\"rea-tox-prepare-\") as folder:\n    pathlib.Path(folder, \"sitecustomize.py\").write_text('import importlib.machinery, importlib.util, os, sys\\npaths = [p for p in sys.path if os.path.realpath(p) != os.path.realpath(os.path.dirname(__file__))]\\nspec = importlib.machinery.PathFinder.find_spec(\"sitecustomize\", paths)\\nif spec is not None:\\n    spec.loader.exec_module(importlib.util.module_from_spec(spec))\\ndef retain_local_archive(path, store=\\'/opt/env-agent-local-archives\\', workspace=\\'/workspace\\'):\\n    \"\"\"Copy a local archive into a bounded, content-addressed store atomically.\"\"\"\\n    import fcntl\\n    import hashlib\\n    import os\\n    from pathlib import Path\\n    import stat\\n    import time\\n    import uuid\\n\\n    path, workspace, store = Path(path), Path(workspace), Path(store)\\n    if not path.is_absolute() or not str(path).endswith((\\'.tar.gz\\', \\'.zip\\', \\'.whl\\')):\\n        return None\\n    try:\\n        relative = path.relative_to(workspace)\\n    except ValueError:\\n        return None\\n    if \\'..\\' in relative.parts or not relative.parts:\\n        raise ValueError(\\'Local archive path escaped workspace\\')\\n    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK\\n\\n    def directory(path, create=False):\\n        if not path.is_absolute() or \\'..\\' in path.parts:\\n            raise ValueError(\\'Archive store requires an absolute, confined path\\')\\n        fd = os.open(\\'/\\', flags | os.O_DIRECTORY)\\n        try:\\n            for part in path.parts[1:]:\\n                if create:\\n                    try:\\n                        os.mkdir(part, 0o755, dir_fd=fd)\\n                    except FileExistsError:\\n                        pass\\n                child = os.open(part, flags | os.O_DIRECTORY, dir_fd=fd)\\n                os.close(fd)\\n                fd = child\\n            return fd\\n        except BaseException:\\n            os.close(fd)\\n            raise\\n\\n    source_dir = directory(path.parent)\\n    try:\\n        source_fd = os.open(path.name, flags, dir_fd=source_dir)\\n    finally:\\n        os.close(source_dir)\\n    with os.fdopen(source_fd, \\'rb\\') as source:\\n        before = os.fstat(source.fileno())\\n        if not stat.S_ISREG(before.st_mode) or before.st_size > 128 * 1024 * 1024:\\n            raise ValueError(\\'Local archive must be a regular file of at most 128 MiB\\')\\n        root_fd = directory(store, create=True)\\n        lock_fd, temp_name = None, None\\n        try:\\n            # Create once, then open the existing lock without O_CREAT. Some\\n            # filesystems return ENOENT for simultaneous non-exclusive creates.\\n            lock_flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK\\n            try:\\n                lock_fd = os.open(\\'.lock\\', lock_flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=root_fd)\\n            except FileExistsError:\\n                lock_fd = os.open(\\'.lock\\', lock_flags, dir_fd=root_fd)\\n            if not stat.S_ISREG(os.fstat(lock_fd).st_mode):\\n                raise ValueError(\\'Invalid archive store lock\\')\\n            deadline = time.monotonic() + 5\\n            while True:\\n                try:\\n                    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\\n                    break\\n                except BlockingIOError:\\n                    if time.monotonic() >= deadline:\\n                        raise ValueError(\\'Local archive store lock timed out\\')\\n                    time.sleep(0.02)\\n            temporary = \\'.capture-\\' + uuid.uuid4().hex\\n            target_fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,\\n                                0o644, dir_fd=root_fd)\\n            temp_name = temporary  # Only remove files created by this invocation.\\n            checksum, size = hashlib.sha256(), 0\\n            with os.fdopen(target_fd, \\'wb\\') as target:\\n                for block in iter(lambda: source.read(1024 * 1024), b\\'\\'):\\n                    size += len(block)\\n                    if size > 128 * 1024 * 1024:\\n                        raise ValueError(\\'Local archive exceeded 128 MiB during capture\\')\\n                    checksum.update(block)\\n                    target.write(block)\\n            after = os.fstat(source.fileno())\\n            identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)\\n            if identity(before) != identity(after) or size != before.st_size:\\n                raise ValueError(\\'Local archive changed during capture\\')\\n            digest = checksum.hexdigest()\\n            entries = os.listdir(root_fd)\\n            retained_bytes, retained_count = 0, 0\\n            for name in entries:\\n                if name.startswith(\\'.\\'):\\n                    continue\\n                stored_fd = os.open(name, flags | os.O_DIRECTORY, dir_fd=root_fd)\\n                try:\\n                    for filename in os.listdir(stored_fd):\\n                        info = os.stat(filename, dir_fd=stored_fd, follow_symlinks=False)\\n                        if not stat.S_ISREG(info.st_mode):\\n                            raise ValueError(\\'Invalid object in local archive store\\')\\n                        retained_bytes += info.st_size\\n                        retained_count += 1\\n                finally:\\n                    os.close(stored_fd)\\n            # Account filenames too: equal bytes under new names cannot bypass limits.\\n            existing_asset = False\\n            if digest in entries:\\n                stored_fd = os.open(digest, flags | os.O_DIRECTORY, dir_fd=root_fd)\\n                try:\\n                    existing_asset = path.name in os.listdir(stored_fd)\\n                finally:\\n                    os.close(stored_fd)\\n            if not existing_asset and (retained_count >= 256 or retained_bytes + size > 512 * 1024 * 1024):\\n                raise ValueError(\\'Local archive store exceeds 256 files or 512 MiB\\')\\n            if digest not in entries:\\n                # Bound disk use across intermediate builds as well as final inputs.\\n                if len([name for name in entries if not name.startswith(\\'.\\')]) >= 128:\\n                    raise ValueError(\\'Local archive store exceeds 128 content identities\\')\\n                os.mkdir(digest, 0o755, dir_fd=root_fd)\\n            content_fd = os.open(digest, flags | os.O_DIRECTORY, dir_fd=root_fd)\\n            try:\\n                # link is atomic and never replaces an existing asset or follows a link.\\n                try:\\n                    os.link(temp_name, path.name, src_dir_fd=root_fd, dst_dir_fd=content_fd)\\n                except FileExistsError:\\n                    existing_fd = os.open(path.name, flags, dir_fd=content_fd)\\n                    with os.fdopen(existing_fd, \\'rb\\') as existing:\\n                        info = os.fstat(existing.fileno())\\n                        if not stat.S_ISREG(info.st_mode) or info.st_size != size:\\n                            raise ValueError(\\'Retained local archive is corrupt\\')\\n                        observed = hashlib.sha256()\\n                        for block in iter(lambda: existing.read(1024 * 1024), b\\'\\'):\\n                            observed.update(block)\\n                        if observed.hexdigest() != digest:\\n                            raise ValueError(\\'Retained local archive is corrupt\\')\\n            finally:\\n                os.close(content_fd)\\n            return {\\'sha256\\': digest, \\'path\\': str(path), \\'bytes\\': size,\\n                    \\'retained\\': str(store / digest / path.name)}\\n        finally:\\n            if temp_name is not None:\\n                os.unlink(temp_name, dir_fd=root_fd)\\n            if lock_fd is not None:\\n                os.close(lock_fd)\\n            os.close(root_fd)\\n\\ndef local_archive_installation_receipt(metadata, *, capture=None, interpreter=None,\\n                                       store=\\'/opt/env-agent-local-archives\\'):\\n    \"\"\"Bind a successful native install to bytes observed before AND after it.\\n\\n    The sidecar never edits installer metadata. Readers authenticate it against\\n    the current METADATA, RECORD and direct_url files; stale installs cannot\\n    borrow another environment\\'s receipt. This function is also embedded in\\n    native preparation launchers, including Python 3.7 launchers.\\n    \"\"\"\\n    import hashlib\\n    import json\\n    import os\\n    from pathlib import Path\\n    import re\\n    import stat\\n    import uuid\\n    from email.parser import BytesParser\\n    from urllib.parse import unquote, urlsplit\\n\\n    metadata = Path(metadata).resolve()\\n    match = re.fullmatch(r\\'(.+)/lib/python[^/]+/site-packages/[^/]+\\\\.dist-info\\', str(metadata))\\n    if not match:\\n        return None\\n    owner = match[1] + \\'/bin/python\\'\\n    if interpreter is not None and str(Path(interpreter).parent / \\'python\\') != owner:\\n        raise ValueError(\\'Archive installation interpreter mismatch\\')\\n\\n    def read(path, limit):\\n        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), \\'rb\\') as stream:\\n            info = os.fstat(stream.fileno())\\n            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:\\n                raise ValueError(\\'Invalid archive installation evidence file\\')\\n            data = stream.read(limit + 1)\\n            after = os.fstat(stream.fileno())\\n            if len(data) > limit or (info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (\\n                    after.st_size, after.st_mtime_ns, after.st_ctime_ns):\\n                raise ValueError(\\'Archive installation evidence changed during observation\\')\\n            return data, {\\'sha256\\': hashlib.sha256(data).hexdigest(),\\n                          \\'bytes\\': len(data), \\'mtime_ns\\': info.st_mtime_ns}\\n\\n    store = Path(store)\\n    receipts = store / \\'.installations\\'\\n    key = hashlib.sha256(str(metadata).encode()).hexdigest() + \\'.json\\'\\n    target = receipts / key\\n    if capture is None and not target.exists():\\n        return None\\n    for parent in (store, receipts):\\n        if parent.is_symlink():\\n            raise ValueError(\\'Archive receipt directory is a symlink\\')\\n    files, content = {}, {}\\n    for filename in (\\'METADATA\\', \\'RECORD\\', \\'direct_url.json\\'):\\n        content[filename], files[filename] = read(metadata / filename, 8 * 1024 * 1024)\\n    origin = json.loads(content[\\'direct_url.json\\'])\\n    if (not isinstance(origin, dict) or not isinstance(origin.get(\\'url\\'), str)\\n            or not isinstance(origin.get(\\'archive_info\\'), dict)):\\n        raise ValueError(\\'Invalid local archive installation metadata\\')\\n    url = urlsplit(origin.get(\\'url\\', \\'\\'))\\n    path = unquote(url.path)\\n    if (url.scheme != \\'file\\' or url.netloc or url.query or url.fragment\\n            or \\'archive_info\\' not in origin or \\'..\\' in Path(path).parts):\\n        raise ValueError(\\'Archive installation origin is not a local archive\\')\\n    parsed = BytesParser().parsebytes(content[\\'METADATA\\'], headersonly=True)\\n    binding = {\\'interpreter\\': owner, \\'metadata_path\\': str(metadata / \\'METADATA\\'),\\n               \\'name\\': str(parsed.get(\\'Name\\', \\'\\')), \\'version\\': str(parsed.get(\\'Version\\', \\'\\')),\\n               \\'path\\': path}\\n    if capture is not None:\\n        if (capture.get(\\'path\\') != path or not re.fullmatch(\\'[a-f0-9]{64}\\', capture.get(\\'sha256\\', \\'\\'))\\n                or not binding[\\'name\\'] or not binding[\\'version\\']):\\n            raise ValueError(\\'Installed archive does not match the captured input\\')\\n        receipt = {\\'schema_version\\': 1, **binding, \\'sha256\\': capture[\\'sha256\\'], \\'files\\': files}\\n        declared = origin[\\'archive_info\\'].get(\\'hashes\\', {}).get(\\'sha256\\')\\n        legacy = origin[\\'archive_info\\'].get(\\'hash\\', \\'\\')\\n        if not declared and legacy.startswith(\\'sha256=\\'):\\n            declared = legacy.split(\\'=\\', 1)[1]\\n        if declared and declared != receipt[\\'sha256\\']:\\n            raise ValueError(\\'Installer hash conflicts with captured archive\\')\\n        receipts.mkdir(parents=True, exist_ok=True)\\n        temporary = receipts / (\\'.pending-\\' + uuid.uuid4().hex)\\n        try:\\n            with temporary.open(\\'x\\') as stream:\\n                json.dump(receipt, stream, sort_keys=True)\\n            os.replace(temporary, target)\\n        finally:\\n            if temporary.exists():\\n                temporary.unlink()\\n    else:\\n        receipt = json.loads(read(target, 16384)[0])\\n        def same_files(expected):\\n            if not isinstance(expected, dict) or expected.keys() != files.keys():\\n                return False\\n            for name, actual in files.items():\\n                before = expected[name]\\n                if not isinstance(before, dict) or any(before.get(k) != actual[k] for k in (\\'sha256\\', \\'bytes\\')):\\n                    return False\\n                stamp = before.get(\\'mtime_ns\\')\\n                # OCI/Docker layer export truncates subsecond mtimes. Accept\\n                # only that exact precision loss, never different content or a\\n                # changed second. Hashes and installation ownership stay exact.\\n                if not isinstance(stamp, int) or actual[\\'mtime_ns\\'] not in (stamp, stamp // 1000000000 * 1000000000):\\n                    return False\\n            return True\\n        if (not isinstance(receipt, dict) or receipt.get(\\'schema_version\\') != 1 or not same_files(receipt.get(\\'files\\'))\\n                or any(receipt.get(k) != v for k, v in binding.items())\\n                or not re.fullmatch(\\'[a-f0-9]{64}\\', receipt.get(\\'sha256\\', \\'\\'))):\\n            raise ValueError(\\'Stale or mismatched archive installation receipt\\')\\n    declared = origin[\\'archive_info\\'].get(\\'hashes\\', {}).get(\\'sha256\\')\\n    legacy = origin[\\'archive_info\\'].get(\\'hash\\', \\'\\')\\n    if not declared and legacy.startswith(\\'sha256=\\'):\\n        declared = legacy.split(\\'=\\', 1)[1]\\n    if declared and declared != receipt[\\'sha256\\']:\\n        raise ValueError(\\'Installer hash conflicts with captured archive\\')\\n    return {\\'schema_version\\': 1, \\'status\\': \\'verified\\', **binding, \\'sha256\\': receipt[\\'sha256\\']}\\n\\ndef record_archive_installation(captures, interpreter):\\n    \"\"\"Seal receipts only after the native installer returned successfully.\"\"\"\\n    import json\\n    from pathlib import Path\\n    from urllib.parse import unquote, urlsplit\\n    root = Path(interpreter).parent.parent\\n    for capture in captures:\\n        after = retain_local_archive(capture[\\'path\\'])\\n        if not after or after[\\'sha256\\'] != capture[\\'sha256\\']:\\n            raise ValueError(\\'Local archive changed while the native installer consumed it\\')\\n        found = []\\n        for site in root.glob(\\'lib/python*/site-packages\\'):\\n            for metadata in site.glob(\\'*.dist-info\\'):\\n                direct = metadata / \\'direct_url.json\\'\\n                if not direct.is_file() or direct.is_symlink() or direct.stat().st_size > 8192:\\n                    continue\\n                origin = json.loads(direct.read_text())\\n                url = urlsplit(origin.get(\\'url\\', \\'\\'))\\n                if url.scheme == \\'file\\' and not url.netloc and unquote(url.path) == capture[\\'path\\']:\\n                    found.append(metadata)\\n        if len(found) != 1:\\n            raise ValueError(\\'Native installation has no unique observed distribution for the captured archive\\')\\n        local_archive_installation_receipt(found[0], capture=capture, interpreter=str(interpreter))\\n\\ndef install_tox_archive_capture():\\n    \"\"\"Observe tox 3/4 package inputs before installation and native cleanup.\\n\\n    Applies to every environment, package environment and installer, including\\n    multiple environments in one tox invocation. Native arguments, return values,\\n    exceptions, package bytes and installation metadata are left intact.\\n    \"\"\"\\n    import functools\\n    import sys\\n    try:\\n        from tox.tox_env.python.runner import PythonRun\\n    except ImportError:\\n        try:\\n            from importlib import import_module\\n            VirtualEnv = import_module(\\'tox.venv\\').VirtualEnv\\n        except ImportError:\\n            return  # Unknown runners retain ordinary file/hash verification.\\n        original = getattr(VirtualEnv, \\'install_pkg\\', None)\\n        if not callable(original) or getattr(original, \\'_repo_env_archive_capture\\', False):\\n            return\\n\\n        @functools.wraps(original)\\n        def install_pkg(self, path, *args, **kwargs):\\n            capture = None\\n            try:\\n                capture = retain_local_archive(path)\\n            except (OSError, ValueError, TypeError) as exc:\\n                print(\\'[repo-env-archive] Could not retain local package: \\' + str(exc)[:500],\\n                      file=sys.stderr, flush=True)\\n            result = original(self, path, *args, **kwargs)\\n            if capture is not None and result is not False:\\n                try:\\n                    record_archive_installation([capture], self.envconfig.envpython)\\n                except (OSError, ValueError, TypeError) as exc:\\n                    print(\\'[repo-env-archive] Could not bind local installation: \\' + str(exc)[:500],\\n                          file=sys.stderr, flush=True)\\n            return result\\n\\n        install_pkg._repo_env_archive_capture = True\\n        VirtualEnv.install_pkg = install_pkg\\n        return\\n    # Observe the actual installer boundary, including tox plugins (e.g. uv).\\n    # Packaging alone does not prove which environment consumed those bytes.\\n    from tox.tox_env.api import ToxEnv\\n    install = getattr(ToxEnv, \\'_install\\', None)\\n    if callable(install) and not getattr(install, \\'_repo_env_archive_capture\\', False):\\n        @functools.wraps(install)\\n        def install_packages(self, arguments, *args, **kwargs):\\n            captures = []\\n            if isinstance(arguments, (list, tuple)):\\n                for package in arguments:\\n                    path = getattr(package, \\'path\\', None)\\n                    if path is not None:\\n                        try:\\n                            capture = retain_local_archive(path)\\n                            if capture is not None:\\n                                captures.append(capture)\\n                        except (OSError, ValueError, TypeError) as exc:\\n                            print(\\'[repo-env-archive] Could not retain install input: \\' + str(exc)[:500],\\n                                  file=sys.stderr, flush=True)\\n            result = install(self, arguments, *args, **kwargs)\\n            if captures:\\n                try:\\n                    record_archive_installation(captures, self.env_python())\\n                except (OSError, ValueError, TypeError) as exc:\\n                    print(\\'[repo-env-archive] Could not bind local installation: \\' + str(exc)[:500],\\n                          file=sys.stderr, flush=True)\\n            return result\\n        install_packages._repo_env_archive_capture = True\\n        ToxEnv._install = install_packages\\n    original = getattr(PythonRun, \\'_build_packages\\', None)\\n    if not callable(original) or getattr(original, \\'_repo_env_archive_capture\\', False):\\n        return\\n\\n    @functools.wraps(original)\\n    def build_packages(self, *args, **kwargs):\\n        packages = original(self, *args, **kwargs)\\n        if isinstance(packages, (list, tuple)):\\n            for package in packages:\\n                path = getattr(package, \\'path\\', None)\\n                if path is not None:\\n                    try:\\n                        retain_local_archive(path)\\n                    except (OSError, ValueError, TypeError) as exc:\\n                        # Missing capture must not change native test/setup semantics.\\n                        # Export will require the exact installed bytes and report a\\n                        # structured blocker if none of its verified sources survives.\\n                        print(\\'[repo-env-archive] Could not retain local package: \\' + str(exc)[:500],\\n                              file=sys.stderr, flush=True)\\n        return packages\\n\\n    build_packages._repo_env_archive_capture = True\\n    PythonRun._build_packages = build_packages\\n\\ndef _install_tox_setup_adapter(*, preparing=False):\\n    \"\"\"Reuse only a successful, unchanged tox-pdm dependency installation.\\n\\n    Embedded in preparation and loaded by the validation sitecustomize. Test\\n    commands and tox environment/package setup retain their native behavior.\\n    \"\"\"\\n    import hashlib\\n    try:\\n        from importlib import metadata as _metadata\\n    except ImportError:\\n        try:\\n            import importlib_metadata as _metadata\\n        except ImportError:\\n            return  # Optional tox-pdm cache; native setup still runs normally.\\n    import json\\n    import os\\n    from pathlib import Path\\n    import sys\\n    import time\\n\\n    argv = getattr(sys, \\'orig_argv\\', [])\\n    if not (Path(sys.argv[0]).name in {\\'tox\\', \\'tox.exe\\'} or\\n            any(argv[i:i + 2] == [\\'-m\\', \\'tox\\'] for i in range(len(argv) - 1))):\\n        return\\n    try:\\n        from tox_pdm.plugin import PdmRunner\\n        from tox.execute.api import Outcome\\n        from tox.execute.request import ExecuteRequest\\n    except ImportError:\\n        return\\n    if getattr(PdmRunner.execute, \\'_repo_env_setup_adapter\\', False):\\n        return\\n    original = PdmRunner.execute\\n\\n    def execute(self, cmd, stdin, show=None, cwd=None, run_id=\\'\\', executor=None, **kwargs):\\n        def native():\\n            return original(self, cmd, stdin, show, cwd, run_id, executor, **kwargs)\\n        # Only tox-pdm\\'s own dependency phase qualifies. Commands, commands_pre\\n        # and custom executors must always execute, even if they invoke PDM.\\n        # Extra native options are not covered by the preparation receipt.\\n        if (run_id != \\'install_deps\\' or executor is not None or kwargs or len(cmd) < 3\\n                or str(cmd[0]) != self.options.pdm or list(cmd[1:3]) != [\\'sync\\', \\'--no-self\\']):\\n            return native()\\n        receipt = Path(self.env_dir) / \\'.repo-env-pdm-setup.json\\'\\n        try:\\n            root = Path(self.core[\\'tox_root\\'])\\n            inputs = {}\\n            for name in (\\'pyproject.toml\\', \\'pdm.lock\\', \\'pdm.toml\\', \\'.pdm.toml\\', \\'tox.ini\\', \\'setup.cfg\\', \\'.pdm-python\\'):\\n                path = root / name\\n                if path.exists():\\n                    if path.stat().st_size > 8_000_000:\\n                        return native()\\n                    inputs[name] = hashlib.sha256(path.read_bytes()).hexdigest()\\n            if \\'pdm.lock\\' not in inputs:\\n                return native()\\n            environment = self.environment_variables\\n            policy = {k: v for k, v in environment.items()\\n                      if k.startswith((\\'PDM_\\', \\'PIP_\\', \\'UV_\\')) or k == \\'VIRTUAL_ENV\\'}\\n            for key in (\\'PIP_CONSTRAINT\\', \\'PIP_BUILD_CONSTRAINT\\', \\'PIP_REQUIREMENT\\',\\n                        \\'UV_CONSTRAINT\\', \\'UV_BUILD_CONSTRAINT\\'):\\n                for name in policy.get(key, \\'\\').split():\\n                    path = Path(cwd or root) / name\\n                    if not path.is_file() or path.stat().st_size > 8_000_000:\\n                        return native()\\n                    inputs[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()\\n            identity = {\\'command\\': [str(arg) for arg in cmd], \\'cwd\\': str(cwd or root),\\n                \\'environment\\': str(self.env_dir), \\'policy\\': policy, \\'inputs\\': inputs,\\n                \\'venv\\': (Path(self.env_dir) / \\'pyvenv.cfg\\').read_text(),\\n                \\'tools\\': {name: _metadata.version(name) for name in (\\'tox\\', \\'tox-pdm\\')}}\\n            key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()\\n            saved = json.loads(receipt.read_text()) if receipt.is_file() and receipt.stat().st_size < 4096 else {}\\n        except (OSError, ValueError, KeyError, AttributeError, _metadata.PackageNotFoundError):\\n            return native()\\n        if not preparing and saved == {\\'schema_version\\': 1, \\'key\\': key, \\'exit_code\\': 0}:\\n            notice = \\'[repo-env-setup] Reusing prepared PDM dependencies in \\' + str(self.env_dir)\\n            print(notice, file=sys.stderr, flush=True)\\n            now = time.monotonic()\\n            return Outcome(ExecuteRequest(cmd, Path(cwd or root), environment, stdin, run_id),\\n                False, 0, \\'\\', notice + \\'\\\\n\\', now, now, [str(arg) for arg in cmd],\\n                {\\'repo_env_setup\\': \\'reused_preparation\\', \\'receipt_sha256\\': key})\\n        # Never retain an earlier success if a new preparation fails.\\n        try:\\n            receipt.unlink()\\n        except FileNotFoundError:\\n            pass\\n        outcome = native()\\n        if preparing and outcome.exit_code == 0:\\n            receipt.write_text(json.dumps({\\'schema_version\\': 1, \\'key\\': key, \\'exit_code\\': 0}))\\n        return outcome\\n\\n    execute._repo_env_setup_adapter = True\\n    PdmRunner.execute = execute\\n\\ndef install_tox_preparation_observer():\\n    \"\"\"Embedded only in preparation; observe tox 3/4\\'s actual environment results.\\n\\n    Do not infer success from output text, a directory left by an earlier run,\\n    or the auto-provisioning parent\\'s exit status. No test command is executed\\n    by this observer, and repository result-json/no-capture options are intact.\\n    \"\"\"\\n    import functools\\n    import json\\n    import os\\n    from pathlib import Path\\n    import uuid\\n\\n    folder = os.environ.get(\\'REPO_ENV_TOX_PREPARATION_RECEIPTS\\')\\n    if not folder:\\n        return\\n\\n    def record(values):\\n        path = Path(folder) / (str(os.getpid()) + \\'-\\' + uuid.uuid4().hex + \\'.json\\')\\n        temporary = path.with_suffix(\\'.tmp\\')\\n        temporary.write_text(json.dumps({\\'schema_version\\': 1, \\'environments\\': values}))\\n        temporary.replace(path)\\n\\n    try:\\n        from tox.session.cmd.run import common\\n    except ImportError:\\n        try:\\n            from tox.session import Session\\n        except ImportError:\\n            return\\n        original = getattr(Session, \\'_summary\\', None)\\n        if not callable(original) or getattr(original, \\'_repo_env_preparation\\', False):\\n            return\\n\\n        @functools.wraps(original)\\n        def summary(self, *args, **kwargs):\\n            result = original(self, *args, **kwargs)\\n            values = []\\n            for name, env in self.venv_dict.items():\\n                status = getattr(env, \\'status\\', \\'undefined\\')\\n                prepared = (status in (None, \\'skipped tests\\')\\n                            and os.path.isfile(str(env.envconfig.envpython)))\\n                values.append({\\'name\\': name, \\'prepared\\': prepared,\\n                               \\'failed\\': result != 0, \\'status\\': str(status)})\\n            record(values)\\n            return result\\n\\n        summary._repo_env_preparation = True\\n        Session._summary = summary\\n        return\\n    original = getattr(common, \\'_handle_one_run_done\\', None)\\n    if not callable(original) or getattr(original, \\'_repo_env_preparation\\', False):\\n        return\\n\\n    @functools.wraps(original)\\n    def finished(result, *args, **kwargs):\\n        value = original(result, *args, **kwargs)\\n        record([{\\'name\\': result.name, \\'prepared\\': result.code == 0 and not result.skipped,\\n                 \\'failed\\': result.code != 0 and not result.skipped,\\n                 \\'exit_code\\': result.code, \\'skipped\\': result.skipped}])\\n        return value\\n\\n    finished._repo_env_preparation = True\\n    common._handle_one_run_done = finished\\n\\ninstall_tox_archive_capture()\\n_install_tox_setup_adapter(preparing=True)\\ninstall_tox_preparation_observer()\\n')\n    env = dict(os.environ)\n    receipts = pathlib.Path(folder, \"receipts\")\n    receipts.mkdir()\n    env[\"REPO_ENV_TOX_PREPARATION_RECEIPTS\"] = str(receipts)\n    env[\"PYTHONPATH\"] = os.pathsep.join([folder, env.get(\"PYTHONPATH\", \"\")]).rstrip(os.pathsep)\n    code = subprocess.call(['tox', '-r', '--notest'], env=env)\n    raise SystemExit(code if code else check_tox_preparation(receipts))\nREA_TOX_PREPARE",
+          "cwd": ".",
+          "env": {
+            "BROWSER": "firefox",
+            "CI": "true",
+            "CONTINUOUS_INTEGRATION": "true",
+            "GECKODRIVER": "0.24.0",
+            "MOZ_HEADLESS": "1",
+            "PATH": "/opt/geckodriver:/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "PIP_RETRIES": "10",
+            "PIP_TIMEOUT": "30",
+            "TOXENV": "py312-dj50",
+            "TRAVIS": "true",
+            "TRAVIS_BUILD_DIR": "/workspace",
+            "TRAVIS_OS_NAME": "linux",
+            "TRAVIS_PYTHON_VERSION": "3.12"
+          },
+          "requires": [
+            "native-runner-tool:1"
+          ]
+        }
+      ],
+      "removed_steps": [],
+      "env_updates": {},
+      "test_env_updates": {
+        "PATH": "/opt/geckodriver:/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+      },
+      "native_dependencies": [],
+      "test_runtime_updates": {}
+    },
+    "previous_outcome": {
+      "stage": "verification",
+      "completed_steps": 22,
+      "verdict": {
+        "env_status": "unknown",
+        "test_status": "blocked",
+        "import_status": "passed",
+        "collection_status": "passed",
+        "categories": [
+          "optional_imports",
+          "unclassified_failure"
+        ]
+      },
+      "layers": {
+        "imports": {},
+        "collect": {
+          "returncode": 0,
+          "report_available": true,
+          "report_complete": true,
+          "failures_truncated": false,
+          "collected": 56,
+          "completed": 0,
+          "passed": 0,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "xfailed": 0,
+          "timed_out": false,
+          "selection_sha256": "2c4a5bb68f48adc432e420c29cd6838ec1ed3377c3f6819c50aa52cf8b182643"
+        },
+        "run": {
+          "returncode": 1,
+          "report_available": true,
+          "report_complete": true,
+          "failures_truncated": false,
+          "collected": 56,
+          "completed": 56,
+          "passed": 26,
+          "failed": 0,
+          "errors": 30,
+          "skipped": 0,
+          "xfailed": 0,
+          "timed_out": false,
+          "selection_sha256": "2c4a5bb68f48adc432e420c29cd6838ec1ed3377c3f6819c50aa52cf8b182643"
+        }
+      }
+    },
+    "current_outcome": {
+      "stage": "verification",
+      "completed_steps": 23,
+      "verdict": {
+        "env_status": "unknown",
+        "test_status": "failed",
+        "import_status": "passed",
+        "collection_status": "passed",
+        "categories": [
+          "optional_imports",
+          "unclassified_failure"
+        ]
+      },
+      "layers": {
+        "imports": {},
+        "collect": {
+          "returncode": 0,
+          "report_available": true,
+          "report_complete": true,
+          "failures_truncated": false,
+          "collected": 56,
+          "completed": 0,
+          "passed": 0,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "xfailed": 0,
+          "timed_out": false,
+          "selection_sha256": "2c4a5bb68f48adc432e420c29cd6838ec1ed3377c3f6819c50aa52cf8b182643"
+        },
+        "run": {
+          "returncode": 1,
+          "report_available": true,
+          "report_complete": true,
+          "failures_truncated": false,
+          "collected": 56,
+          "completed": 56,
+          "passed": 53,
+          "failed": 3,
+          "errors": 0,
+          "skipped": 0,
+          "xfailed": 0,
+          "timed_out": false,
+          "selection_sha256": "2c4a5bb68f48adc432e420c29cd6838ec1ed3377c3f6819c50aa52cf8b182643"
+        }
+      }
+    },
+    "verified_test_transitions": {
+      "verified": true,
+      "proof": "same_complete_selection_with_closed_outcomes",
+      "resolved_tests": {
+        "table": 0
+      },
+      "newly_failing_tests": [],
+      "remaining_failing_tests": {
+        "table": 1
+      },
+      "instruction": "Resolved tests passed in this candidate; new failures are separate obligations. A partially successful combination is not globally disproven. Preserve its verified gains while repairing the new or remaining failures, then repeat the original full suite."
+    },
+    "instruction": "Previous findings describe the PREVIOUS candidate only. No diagnosis is automatically reused or marked resolved. These are requested recipe changes; compare observed inventories and logs to determine whether they actually took effect. Unchanged failure text after an intervention is new experimental evidence, not a reason to skip diagnosis. Reconsider the old hypothesis. Disappearing failures are not passes unless verified_test_transitions proves them. Preserve partial gains and diagnose every remaining/new failure in its current owner.",
+    "previous_findings": {
+      "findings": [],
+      "other_findings_index": {
+        "table": 2
+      },
+      "uncertainties": [
+        "The geckodriver process's own output and the exact underlying reason for its nonzero exit are not shown.",
+        "The traceback shows retry behavior but does not establish whether any attempts succeeded; the reported browser-fixture error remained for the affected tests.",
+        "The complete run report confirms 30 errors, but this source does not enumerate all their node IDs.",
+        "The supplied traces do not show geckodriver’s own output or establish the exact reason it exited nonzero.",
+        "The supplied traces do not show geckodriver's own output, so the precise reason it exited nonzero is unknown.",
+        "Neither supplied traceback includes geckodriver's own diagnostic output, so the reason it exits with status 1 is unknown.",
+        "The complete run report records 30 errors and 26 passes; the supplied excerpts show browser setup failures but do not enumerate every error's cause.",
+        "The collect-mode result reports 56 collected and zero executed, which is expected for collection-only mode and does not indicate a separate missing test session.",
+        "The supplied excerpts do not show geckodriver's own diagnostic output, so the reason it exits with status 1 is unknown.",
+        "The complete run report records 30 errors and 26 passes; the cited excerpts establish browser setup failures but do not enumerate every error's cause.",
+        "The supplied traceback excerpts do not include geckodriver's own diagnostic output, so the reason for its status-1 exit is unknown.",
+        "The traces show retry attempts but do not establish a successful retry; the reported browser-setup errors remained.",
+        "The geckodriver process's own output and the precise reason for its status-1 exit are not shown.",
+        "The run report gives complete aggregate counts, but the supplied excerpts do not establish the cause of each of the 30 errors individually.",
+        "The geckodriver process's own diagnostic output and the precise cause of its exit are not shown.",
+        "The supplied trace does not enumerate the causes of all 30 reported errors.",
+        "The geckodriver process's own diagnostic output and the precise reason for its status-1 exit are not shown.",
+        "The process diagnostic snapshot has unverified error ownership; it does not establish another test failure.",
+        "The geckodriver process's own diagnostic output is not included, so the specific reason for its status-1 exit is unknown.",
+        "The supplied test-level exception establishes a browser setup failure, but does not establish the cause of every one of the 30 reported errors.",
+        "The driver’s own diagnostic output is not shown, so the precise reason for its status-1 exit is unknown.",
+        "The geckodriver process’s own diagnostic output is not included, so the precise reason for its status-1 exits is unknown.",
+        "The complete run report records 30 errors, but these excerpts do not establish the cause of each error.",
+        "The observed repeated driver attempts do not establish that any retry recovered the affected test.",
+        "The geckodriver process's own diagnostic output and the precise cause of its status-1 exits are not shown.",
+        "These process records do not establish that any driver attempt recovered, nor do they explain the causes of all reported test errors.",
+        "The geckodriver process's own diagnostic output is not supplied, so the precise reason for its status-1 exit is unknown.",
+        "The complete report records 30 errors, but the supplied excerpts do not establish the cause of every error individually.",
+        "The complete run report records 56 tests completed with 30 errors and 26 passes, and the run exited with code 1. The failed tests are already represented in current_failure_index; the supplied current sources do not include their tracebacks or establish additional causes.",
+        "The import scan reports no syntax or spec errors and no required imports missing; optional-import results are not detailed here and do not establish another failure.",
+        "The supplied evidence does not include geckodriver's own diagnostic output, so the precise cause of its status-1 exit is unknown.",
+        "The aggregate report records 30 errors, but the cited traceback establishes a browser-fixture failure only for the shown test; it does not establish the cause of every error."
+      ],
+      "instruction": "These are prior model hypotheses, not additional observed failures or current citable sources. Check the new originals independently for corroboration, contradictions and distinct causes. A repeated symptom does not prove a common cause. Do not repeat a finding solely because another wrapper prints it; preserve any new or conflicting facts. Use continues_issue_id for additional support of the same cause in the same execution_scope, category and role. New citations and affected tests extend the existing finding. other_findings_index lists every other observed problem, not resolved or waived failures.",
+      "full_findings_archive": {
+        "kind": "log",
+        "name": "evidence-542c6a56053d45b794f0e9eee72f4079"
+      }
+    },
+    "previous_failures": [],
+    "previous_failures_other_index": {
+      "table": 3
+    },
+    "current_failures": [],
+    "current_failures_other_index": [
+      {
+        "failure_ref": "run:0",
+        "nodeid": "test_project/select2_generic_foreign_key/test_functional.py::AdminGenericForeignKeyTestCase::test_can_select_option"
+      },
+      {
+        "failure_ref": "run:1",
+        "nodeid": "test_project/select2_generic_foreign_key/test_functional.py::AdminGenericForeignKeyTestCase::test_can_select_option_in_first_extra_inline"
+      },
+      {
+        "failure_ref": "run:2",
+        "nodeid": "test_project/select2_generic_foreign_key/test_functional.py::AdminGenericForeignKeyTestCase::test_can_select_option_in_first_inline"
+      }
+    ]
+  },
+  "tables": [
+    {
+      "path": [
+        "verified_test_transitions",
+        "resolved_tests"
+      ],
+      "defaults": {
+        "python": "/workspace/.tox/py312-dj50/bin/python",
+        "session": "py312-dj50"
+      },
+      "columns": [
+        "id",
+        "nodeid",
+        "evidence_refs"
+      ],
+      "rows": [
+        [
+          "902a7aeead3f5bcc7961a57a",
+          "test_project/secure_data/test_functional.py::AdminLinkedDataTest::test_filtered_options",
+          [
+            "run:0"
+          ]
+        ],
+        [
+          "69097d676c626ed931aaa301",
+          "test_project/rename_forward/test_functional.py::RenameForwardAdminLinkedDataTestTest::test_can_select_option_in_first_extra_inline",
+          [
+            "run:1"
+          ]
+        ],
+        [
+          "d43a0dd6b2496baa1293225c",
+          "test_project/rename_forward/test_functional.py::RenameForwardAdminLinkedDataTestTest::test_filter_option_in_first_inline",
+          [
+            "run:2"
+          ]
+        ],
+        [
+          "bc6da0201b070e568ac3ed7b",
+          "test_project/rename_forward/test_functional.py::RenameForwardAdminLinkedDataTestTest::test_filter_options",
+          [
+            "run:3"
+          ]
+        ],
+        [
+          "3833cf8a38ac1722e6323324",
+          "test_project/select2_foreign_key/test_functional.py::AdminForeignKeyTestCase::test_can_add_another_option",
+          [
+            "run:4"
+          ]
+        ],
+        [
+          "625cedc01e77142ea93ab5a9",
+          "test_project/select2_foreign_key/test_functional.py::AdminForeignKeyTestCase::test_can_change_selected_option",
+          [
+            "run:5"
+          ]
+        ],
+        [
+          "8c38f05fa841a3c9c3463459",
+          "test_project/select2_foreign_key/test_functional.py::AdminForeignKeyTestCase::test_can_select_option",
+          [
+            "run:6"
+          ]
+        ],
+        [
+          "8856f4307cade3adc6e6d15a",
+          "test_project/select2_foreign_key/test_functional.py::AdminForeignKeyTestCase::test_can_select_option_in_first_extra_inline",
+          [
+            "run:7"
+          ]
+        ],
+        [
+          "a5c40fdb63c74e9b21506e19",
+          "test_project/select2_foreign_key/test_functional.py::AdminForeignKeyTestCase::test_can_select_option_in_first_inline",
+          [
+            "run:8"
+          ]
+        ],
+        [
+          "53066f6b2a7fca026eda74fa",
+          "test_project/select2_foreign_key/test_functional.py::AdminForeignKeyTestCase::test_can_unselect_option",
+          [
+            "run:9"
+          ]
+        ],
+        [
+          "09885b36da8c9dadd09b14d0",
+          "test_project/select2_list/test_functional.py::AdminSelect2List::test_can_change_selected_option",
+          [
+            "run:13"
+          ]
+        ],
+        [
+          "0d6a823fa5c566be1374d6d8",
+          "test_project/select2_list/test_functional.py::AdminSelect2List::test_can_create_new_option",
+          [
+            "run:14"
+          ]
+        ],
+        [
+          "3a1c95c6af62b4299facd3e0",
+          "test_project/select2_list/test_functional.py::AdminSelect2List::test_can_select_option",
+          [
+            "run:15"
+          ]
+        ],
+        [
+          "eef49cc3554b103b13568fe7",
+          "test_project/select2_list/test_functional.py::AdminSelect2List::test_can_select_option_in_first_extra_inline",
+          [
+            "run:16"
+          ]
+        ],
+        [
+          "06502e5679a02293fce4ae3c",
+          "test_project/select2_list/test_functional.py::AdminSelect2List::test_can_select_option_in_first_inline",
+          [
+            "run:17"
+          ]
+        ],
+        [
+          "c70a081ce51adc22dcb77cab",
+          "test_project/select2_many_to_many/test_functional.py::AdminManyToManyTestCase::test_can_create_option_on_the_fly_and_select_existing_option",
+          [
+            "run:18"
+          ]
+        ],
+        [
+          "0807e92268975f24e9c5d963",
+          "test_project/select2_one_to_one/test_functional.py::AdminOneToOneTestCase::test_can_create_option_on_the_fly",
+          [
+            "run:19"
+          ]
+        ],
+        [
+          "6b259c01b16a00a1908b8c8b",
+          "test_project/select2_one_to_one/test_functional.py::AdminOneToOneTestCase::test_create_option_validation",
+          [
+            "run:20"
+          ]
+        ],
+        [
+          "d73f912a97f163ece99a30b9",
+          "test_project/select2_taggit/test_functional.py::TaggitSelect2AdminTest::test_can_select_option_in_first_inline",
+          [
+            "run:21"
+          ]
+        ],
+        [
+          "7ec32a6c4db9fd505e8670f2",
+          "test_project/select2_taggit/test_functional.py::TaggitSelect2AdminTest::test_can_select_options",
+          [
+            "run:22"
+          ]
+        ],
+        [
+          "ece61f3688af657b3332fdb8",
+          "test_project/select2_nestedadmin/test_functional.py::AdminNestedLinkedDataTest::test_linked_value_is_forwarded_for_nested_admin",
+          [
+            "run:23"
+          ]
+        ],
+        [
+          "5b2e4d07936af7b9c37864c5",
+          "test_project/select2_djhacker_formfield/test_functional.py::AdminForeignKeyTestCase::test_can_add_another_option",
+          [
+            "run:24"
+          ]
+        ],
+        [
+          "a8b1ae098c7b9c8fb079e3f1",
+          "test_project/select2_djhacker_formfield/test_functional.py::AdminForeignKeyTestCase::test_can_change_selected_option",
+          [
+            "run:25"
+          ]
+        ],
+        [
+          "0128c095dc4628b849293d6f",
+          "test_project/select2_djhacker_formfield/test_functional.py::AdminForeignKeyTestCase::test_can_select_option",
+          [
+            "run:26"
+          ]
+        ],
+        [
+          "e5f7ff19ba63920cd426177a",
+          "test_project/select2_djhacker_formfield/test_functional.py::AdminForeignKeyTestCase::test_can_select_option_in_first_extra_inline",
+          [
+            "run:27"
+          ]
+        ],
+        [
+          "72117ca56c39cb22e92a3160",
+          "test_project/select2_djhacker_formfield/test_functional.py::AdminForeignKeyTestCase::test_can_select_option_in_first_inline",
+          [
+            "run:28"
+          ]
+        ],
+        [
+          "5455ed7d77db2565c88b83ad",
+          "test_project/select2_djhacker_formfield/test_functional.py::AdminForeignKeyTestCase::test_can_unselect_option",
+          [
+            "run:29"
+          ]
+        ]
+      ]
+    },
+    {
+      "path": [
+        "verified_test_transitions",
+        "remaining_failing_tests"
+      ],
+      "defaults": {
+        "python": "/workspace/.tox/py312-dj50/bin/python",
+        "session": "py312-dj50"
+      },
+      "columns": [
+        "id",
+        "nodeid",
+        "evidence_refs"
+      ],
+      "rows": [
+        [
+          "3f21656d7bbec13250e06732",
+          "test_project/select2_generic_foreign_key/test_functional.py::AdminGenericForeignKeyTestCase::test_can_select_option",
+          [
+            "run:0"
+          ]
+        ],
+        [
+          "c740732d506b5ee06846ac32",
+          "test_project/select2_generic_foreign_key/test_functional.py::AdminGenericForeignKeyTestCase::test_can_select_option_in_first_extra_inline",
+          [
+            "run:1"
+          ]
+        ],
+        [
+          "d4bb8e7ef9c9be31a19f148a",
+          "test_project/select2_generic_foreign_key/test_functional.py::AdminGenericForeignKeyTestCase::test_can_select_option_in_first_inline",
+          [
+            "run:2"
+          ]
+        ]
+      ]
+    },
+    {
+      "path": [
+        "previous_findings",
+        "other_findings_index"
+      ],
+      "defaults": {},
+      "columns": [
+        "id",
+        "execution_scope",
+        "category",
+        "role",
+        "subject"
+      ],
+      "rows": [
+        [
+          "diagnosis:13820b9c760fc132",
+          "1ade7cd5f01a0ac3",
+          "service_configuration",
+          "blocking",
+          "geckodriver/Firefox browser service"
+        ],
+        [
+          "diagnosis:a10da9abff7b16cd",
+          "f3495b353233de07",
+          "service_configuration",
+          "blocking",
+          "geckodriver/Firefox browser service"
+        ],
+        [
+          "diagnosis:e4264b1dc6996bd8",
+          "da3b8faa11e379d3",
+          "service_configuration",
+          "blocking",
+          "geckodriver/Firefox browser service"
+        ],
+        [
+          "diagnosis:06b9085e41ca0ba2",
+          "490492357c979f36",
+          "service_configuration",
+          "blocking",
+          "geckodriver/Firefox browser service"
+        ],
+        [
+          "diagnosis:f5e7f5546313452e",
+          "da3b8faa11e379d3",
+          "test_runner_or_fixture",
+          "warning",
+          "pytest-splinter fixture"
+        ],
+        [
+          "diagnosis:f44a4bbb2cf9b3ba",
+          "da3b8faa11e379d3",
+          "dependency_api_mismatch",
+          "warning",
+          "DAL widget Django API usage"
+        ],
+        [
+          "diagnosis:ba7e9889400116d9",
+          "490492357c979f36",
+          "test_runner_or_fixture",
+          "warning",
+          "pytest-splinter fixture"
+        ],
+        [
+          "diagnosis:34ec369bf3b3ada6",
+          "490492357c979f36",
+          "dependency_api_mismatch",
+          "warning",
+          "DAL widget Django API usage"
+        ],
+        [
+          "diagnosis:8f5948e9af5f4fea",
+          "490492357c979f36",
+          "service_configuration",
+          "blocking",
+          "geckodriver/Firefox browser service"
+        ],
+        [
+          "diagnosis:f2df02c8628c16b6",
+          "fa6496078712e94a",
+          "service_configuration",
+          "blocking",
+          "geckodriver/Firefox browser service"
+        ],
+        [
+          "diagnosis:6e0c274f4f17648e",
+          "38e1dd8576574f5e",
+          "service_configuration",
+          "blocking",
+          "Firefox/geckodriver browser fixture"
+        ],
+        [
+          "diagnosis:ad7ad391b89a8828",
+          "da3b8faa11e379d3",
+          "service_configuration",
+          "blocking",
+          "Firefox/geckodriver browser fixture"
+        ],
+        [
+          "diagnosis:baa1475cde904aa2",
+          "38e1dd8576574f5e",
+          "service_configuration",
+          "warning",
+          "geckodriver/Firefox compatibility"
+        ],
+        [
+          "diagnosis:1683acbe4685c243",
+          "28f02ad5093dcda7",
+          "service_configuration",
+          "blocking",
+          "geckodriver/Firefox browser service"
+        ],
+        [
+          "diagnosis:e683bcee18ec81bb",
+          "51f492d7785f4b81",
+          "service_configuration",
+          "blocking",
+          "geckodriver/Firefox browser service"
+        ]
+      ]
+    },
+    {
+      "path": [
+        "previous_failures_other_index"
+      ],
+      "defaults": {},
+      "columns": [
+        "failure_ref",
+        "nodeid"
+      ],
+      "rows": [
+        [
+          "run:0",
+          "test_project/secure_data/test_functional.py::AdminLinkedDataTest::test_filtered_options"
+        ],
+        [
+          "run:1",
+          "test_project/rename_forward/test_functional.py::RenameForwardAdminLinkedDataTestTest::test_can_select_option_in_first_extra_inline"
+        ],
+        [
+          "run:2",
+          "test_project/rename_forward/test_functional.py::RenameForwardAdminLinkedDataTestTest::test_filter_option_in_first_inline"
+        ],
+        [
+          "run:3",
+          "test_project/rename_forward/test_functional.py::RenameForwardAdminLinkedDataTestTest::test_filter_options"
+        ],
+        [
+          "run:4",
+          "test_project/select2_foreign_key/test_functional.py::AdminForeignKeyTestCase::test_can_add_another_option"
+        ],
+        [
+          "run:5",
+          "test_project/select2_foreign_key/test_functional.py::AdminForeignKeyTestCase::test_can_change_selected_option"
+        ],
+        [
+          "run:6",
+          "test_project/select2_foreign_key/test_functional.py::AdminForeignKeyTestCase::test_can_select_option"
+        ],
+        [
+          "run:7",
+          "test_project/select2_foreign_key/test_functional.py::AdminForeignKeyTestCase::test_can_select_option_in_first_extra_inline"
+        ],
+        [
+          "run:8",
+          "test_project/select2_foreign_key/test_functional.py::AdminForeignKeyTestCase::test_can_select_option_in_first_inline"
+        ],
+        [
+          "run:9",
+          "test_project/select2_foreign_key/test_functional.py::AdminForeignKeyTestCase::test_can_unselect_option"
+        ],
+        [
+          "run:10",
+          "test_project/select2_generic_foreign_key/test_functional.py::AdminGenericForeignKeyTestCase::test_can_select_option"
+        ],
+        [
+          "run:11",
+          "test_project/select2_generic_foreign_key/test_functional.py::AdminGenericForeignKeyTestCase::test_can_select_option_in_first_extra_inline"
+        ],
+        [
+          "run:12",
+          "test_project/select2_generic_foreign_key/test_functional.py::AdminGenericForeignKeyTestCase::test_can_select_option_in_first_inline"
+        ],
+        [
+          "run:13",
+          "test_project/select2_list/test_functional.py::AdminSelect2List::test_can_change_selected_option"
+        ],
+        [
+          "run:14",
+          "test_project/select2_list/test_functional.py::AdminSelect2List::test_can_create_new_option"
+        ],
+        [
+          "run:15",
+          "test_project/select2_list/test_functional.py::AdminSelect2List::test_can_select_option"
+        ],
+        [
+          "run:16",
+          "test_project/select2_list/test_functional.py::AdminSelect2List::test_can_select_option_in_first_extra_inline"
+        ],
+        [
+          "run:17",
+          "test_project/select2_list/test_functional.py::AdminSelect2List::test_can_select_option_in_first_inline"
+        ],
+        [
+          "run:18",
+          "test_project/select2_many_to_many/test_functional.py::AdminManyToManyTestCase::test_can_create_option_on_the_fly_and_select_existing_option"
+        ],
+        [
+          "run:19",
+          "test_project/select2_one_to_one/test_functional.py::AdminOneToOneTestCase::test_can_create_option_on_the_fly"
+        ],
+        [
+          "run:20",
+          "test_project/select2_one_to_one/test_functional.py::AdminOneToOneTestCase::test_create_option_validation"
+        ],
+        [
+          "run:21",
+          "test_project/select2_taggit/test_functional.py::TaggitSelect2AdminTest::test_can_select_option_in_first_inline"
+        ],
+        [
+          "run:22",
+          "test_project/select2_taggit/test_functional.py::TaggitSelect2AdminTest::test_can_select_options"
+        ],
+        [
+          "run:23",
+          "test_project/select2_nestedadmin/test_functional.py::AdminNestedLinkedDataTest::test_linked_value_is_forwarded_for_nested_admin"
+        ],
+        [
+          "run:24",
+          "test_project/select2_djhacker_formfield/test_functional.py::AdminForeignKeyTestCase::test_can_add_another_option"
+        ],
+        [
+          "run:25",
+          "test_project/select2_djhacker_formfield/test_functional.py::AdminForeignKeyTestCase::test_can_change_selected_option"
+        ],
+        [
+          "run:26",
+          "test_project/select2_djhacker_formfield/test_functional.py::AdminForeignKeyTestCase::test_can_select_option"
+        ],
+        [
+          "run:27",
+          "test_project/select2_djhacker_formfield/test_functional.py::AdminForeignKeyTestCase::test_can_select_option_in_first_extra_inline"
+        ],
+        [
+          "run:28",
+          "test_project/select2_djhacker_formfield/test_functional.py::AdminForeignKeyTestCase::test_can_select_option_in_first_inline"
+        ],
+        [
+          "run:29",
+          "test_project/select2_djhacker_formfield/test_functional.py::AdminForeignKeyTestCase::test_can_unselect_option"
+        ]
+      ]
+    }
+  ]
+}
