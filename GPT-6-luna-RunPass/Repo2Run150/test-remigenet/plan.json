@@ -1,0 +1,160 @@
+{
+  "python_version": "3.9",
+  "manager": "poetry",
+  "rationale": "The selected runner executes only `tests/test_tensorflow.py`, `tests/test_torch.py`, and `tests/test_jax.py` in sequence (`run_tests.py`: `backends = ['tensorflow', 'torch', 'jax']`). Their inspected tests exercise in-process model operations and use `tempfile.TemporaryDirectory()` for save/load; no service endpoints or service fixtures appear. The empty service list is therefore appropriate for this workflow. The plan retains the CI-selected Python 3.9, Poetry installation order, and original workflow command.",
+  "tool_versions": {
+    "pip": "25.1.1",
+    "uv": "0.6.17",
+    "poetry": "2.1.2",
+    "pdm": "2.24.0",
+    "pipenv": "2024.4.1",
+    "hatch": "1.14.0",
+    "micromamba": "2.10.0",
+    "pytest": "8.3.5",
+    "tox": "4.25.0",
+    "nox": "2025.2.9",
+    "pipx": "1.7.1"
+  },
+  "environment_mode": "phase_scoped_v1",
+  "env": {
+    "PATH": "/opt/env-agent-tools/bin:/opt/venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "POETRY_VERSION": "2.1.2",
+    "SHELL": "/bin/bash",
+    "VIRTUAL_ENV": "/opt/venv"
+  },
+  "steps": [
+    {
+      "id": "prepare-build-wheel-directory",
+      "command": "mkdir -p /opt/env-agent-wheels && cp -a /opt/env-agent-inputs/wheels/. /opt/env-agent-wheels/ # frozen-wheel-recipe:83c3aad04ab02e98e08504feeffe4db63a54c88170fbc08c9751a2f778d70ceb",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "configure-debian-https",
+      "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-artifact-tools",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-native-build-prerequisites",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "create-project-env",
+      "command": "/usr/local/bin/python -m venv /opt/venv",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "bootstrap-poetry",
+      "command": "/usr/local/bin/python -m venv /opt/tools/poetry && /opt/tools/pip/bin/python -m pip --python /opt/tools/poetry/bin/python install --no-input poetry==2.1.2 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/poetry/bin/poetry /opt/env-agent-tools/bin/poetry",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "ci-test-prereq-01",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/tools/poetry/bin/python install poetry",
+      "cwd": ".",
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true"
+      },
+      "provides": [
+        "ci-step:3"
+      ]
+    },
+    {
+      "id": "controller-tool-keypath-poetry",
+      "command": "/opt/tools/poetry/bin/python -I -c 'def runtime_tool_probe(tool, modules, installer_python=None):\n    \"\"\"Observe this interpreter and exercise its installed tool/plugin cohort.\n\n    Self-contained for delivery to an isolated tool interpreter. Probe files are\n    temporary; repository configuration, commands and tests are never replaced.\n    A passing probe covers only the named capabilities, not project acceptance.\n    \"\"\"\n    import hashlib\n    import importlib\n    try:\n        import importlib.metadata as metadata\n    except ImportError:\n        import importlib_metadata as metadata\n    import json\n    import os\n    from pathlib import Path\n    import platform\n    import signal\n    import subprocess\n    import sys\n    import tempfile\n    import traceback\n\n    def digest(value):\n        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()\n\n    groups = {'\"'\"'tox'\"'\"': ['\"'\"'tox'\"'\"'], '\"'\"'nox'\"'\"': [], '\"'\"'pdm'\"'\"': ['\"'\"'pdm'\"'\"'],\n              '\"'\"'poetry'\"'\"': ['\"'\"'poetry.plugin'\"'\"', '\"'\"'poetry.application.plugin'\"'\"'],\n              '\"'\"'hatch'\"'\"': ['\"'\"'hatch'\"'\"'], '\"'\"'pipenv'\"'\"': []}.get(tool, [])\n    packages, plugins = [], []\n    for dist in metadata.distributions():\n        package = {'\"'\"'name'\"'\"': dist.metadata.get('\"'\"'Name'\"'\"'), '\"'\"'version'\"'\"': dist.version}\n        if not package['\"'\"'name'\"'\"']:\n            continue\n        packages.append(package)\n        for entry in dist.entry_points:\n            if entry.group in groups:\n                plugins.append({**package, '\"'\"'group'\"'\"': entry.group, '\"'\"'entry_point'\"'\"': entry.name,\n                                '\"'\"'value'\"'\"': entry.value, '\"'\"'requires_dist'\"'\"': list(dist.requires or [])})\n    packages.sort(key=lambda value: (value['\"'\"'name'\"'\"'].lower(), value['\"'\"'version'\"'\"']))\n    plugins.sort(key=lambda value: (value['\"'\"'group'\"'\"'], value['\"'\"'name'\"'\"'], value['\"'\"'entry_point'\"'\"']))\n    policy = {key: value for key, value in os.environ.items()\n              if key.startswith(('\"'\"'PIP_'\"'\"', '\"'\"'UV_'\"'\"', '\"'\"'TOX_'\"'\"', '\"'\"'NOX_'\"'\"', '\"'\"'PDM_'\"'\"', '\"'\"'POETRY_'\"'\"', '\"'\"'HATCH_'\"'\"', '\"'\"'PIPENV_'\"'\"',\n                                 '\"'\"'PYTHON'\"'\"', '\"'\"'VIRTUALENV_'\"'\"')) or key in {'\"'\"'PATH'\"'\"', '\"'\"'VIRTUAL_ENV'\"'\"'}}\n    identity = {'\"'\"'tool'\"'\"': tool, '\"'\"'python'\"'\"': sys.executable, '\"'\"'environment'\"'\"': sys.prefix,\n                '\"'\"'python_version'\"'\"': platform.python_version(), '\"'\"'platform'\"'\"': sys.platform,\n                '\"'\"'machine'\"'\"': platform.machine(), '\"'\"'packages_sha256'\"'\"': digest(packages),\n                '\"'\"'policy_sha256'\"'\"': digest(policy), '\"'\"'probe_schema'\"'\"': 1}\n    record = {'\"'\"'kind'\"'\"': '\"'\"'tool_compatibility'\"'\"', **identity, '\"'\"'combination_id'\"'\"': digest([identity, plugins]),\n              '\"'\"'plugins'\"'\"': plugins, '\"'\"'capabilities'\"'\"': [], '\"'\"'status'\"'\"': '\"'\"'checking'\"'\"',\n              '\"'\"'scope'\"'\"': '\"'\"'temporary_capability_probe_not_repository_test_result'\"'\"'}\n    print(json.dumps({'\"'\"'kind'\"'\"': '\"'\"'tool_dependency_inventory'\"'\"', **identity, '\"'\"'packages'\"'\"': packages}), flush=True)\n    print(json.dumps(record), flush=True)\n    stage = '\"'\"'tool_metadata'\"'\"'\n\n    def invoke(argv, directory, *, environment=None, capability, plugin_receipt=None):\n        nonlocal stage\n        stage = capability\n        with subprocess.Popen(argv, cwd=directory, env=environment, start_new_session=True,\n                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:\n            try:\n                stdout, stderr = process.communicate(timeout=60)\n            except subprocess.TimeoutExpired:\n                # Native tools create children too; a timed-out check must not\n                # leave installers or environment creation running behind it.\n                try:\n                    os.killpg(process.pid, signal.SIGKILL)\n                except ProcessLookupError:\n                    pass\n                stdout, stderr = process.communicate()\n                record['\"'\"'native_error_tail'\"'\"'] = (stdout + stderr)[-6000:]\n                raise\n            result = subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)\n        if result.stdout:\n            print(result.stdout, end='\"'\"''\"'\"' if result.stdout.endswith('\"'\"'\\n'\"'\"') else '\"'\"'\\n'\"'\"', flush=True)\n        if result.stderr:\n            print(result.stderr, end='\"'\"''\"'\"' if result.stderr.endswith('\"'\"'\\n'\"'\"') else '\"'\"'\\n'\"'\"', file=sys.stderr, flush=True)\n        observed = {'\"'\"'capability'\"'\"': capability, '\"'\"'returncode'\"'\"': result.returncode,\n                    '\"'\"'status'\"'\"': '\"'\"'passed'\"'\"' if result.returncode == 0 else '\"'\"'failed'\"'\"'}\n        if plugin_receipt is not None:\n            if plugin_receipt.is_file():\n                observed['\"'\"'loaded_plugins'\"'\"'] = json.loads(plugin_receipt.read_text())\n            elif result.returncode == 0:\n                raise RuntimeError('\"'\"'Native tool exited without completing the plugin observation'\"'\"')\n        record['\"'\"'capabilities'\"'\"'].append(observed)\n        if result.returncode:\n            record['\"'\"'native_error_tail'\"'\"'] = (result.stdout + result.stderr)[-6000:]\n            raise RuntimeError('\"'\"'Tool capability failed: '\"'\"' + capability + '\"'\"' (exit '\"'\"' + str(result.returncode) + '\"'\"')'\"'\"')\n\n    try:\n        dist = metadata.distribution(tool)\n        record['\"'\"'version'\"'\"'] = dist.version\n        files = {str(path) for path in dist.files or []}\n        selected = [name for name in modules if name.replace('\"'\"'.'\"'\"', '\"'\"'/'\"'\"') + '\"'\"'.py'\"'\"' in files\n                    or name.replace('\"'\"'.'\"'\"', '\"'\"'/'\"'\"') + '\"'\"'/__init__.py'\"'\"' in files]\n        stage = '\"'\"'keypath_imports'\"'\"'\n        for name in selected:\n            importlib.import_module(name)\n        record['\"'\"'capabilities'\"'\"'].append({'\"'\"'capability'\"'\"': stage, '\"'\"'modules'\"'\"': selected,\n                                      '\"'\"'status'\"'\"': '\"'\"'passed'\"'\"' if selected else '\"'\"'unverified'\"'\"'})\n        with tempfile.TemporaryDirectory(prefix='\"'\"'rea-tool-probe-'\"'\"', dir='\"'\"'/tmp'\"'\"') as folder:\n            root = Path(folder)\n            if installer_python:\n                invoke([installer_python, '\"'\"'-m'\"'\"', '\"'\"'pip'\"'\"', '\"'\"'--python'\"'\"', sys.executable, '\"'\"'check'\"'\"'], root,\n                       capability='\"'\"'declared_dependency_consistency'\"'\"')\n            # Plugin discovery belongs to the host CLI. Observe modules actually\n            # loaded by that process, rather than calling entry points ourselves.\n            launcher = root / '\"'\"'observe_tool.py'\"'\"'\n            receipt = root / '\"'\"'loaded-plugins.json'\"'\"'\n            launcher.write_text('\"'\"'import json, runpy, sys\\n'\"'\"'\n                '\"'\"'tool, receipt, plugins = sys.argv[1:4]\\n'\"'\"'\n                '\"'\"'sys.argv = [tool] + sys.argv[4:]\\n'\"'\"'\n                '\"'\"'try:\\n    runpy.run_module(tool, run_name=\"__main__\", alter_sys=True)\\n'\"'\"'\n                '\"'\"'finally:\\n'\"'\"'\n                '\"'\"'    loaded = [p for p in json.loads(plugins) if p[\"value\"].split(\":\", 1)[0] in sys.modules]\\n'\"'\"'\n                '\"'\"'    with open(receipt, \"w\") as f: json.dump(loaded, f)\\n'\"'\"')\n            environment = dict(os.environ)\n            # The synthetic operation must not be redirected into a checkout\n            # by user-level native configuration selectors. Actual repository\n            # execution still receives its original configuration/environment.\n            removed = [key for key in environment if key.startswith(('\"'\"'TOX_'\"'\"', '\"'\"'NOX_'\"'\"')) or key == '\"'\"'TOXENV'\"'\"']\n            for key in removed:\n                environment.pop(key)\n            record['\"'\"'probe_only_removed_selectors'\"'\"'] = sorted(removed)\n            environment.update(PIP_NO_INDEX='\"'\"'1'\"'\"', PIP_DISABLE_PIP_VERSION_CHECK='\"'\"'1'\"'\"',\n                               VIRTUALENV_DOWNLOAD='\"'\"'0'\"'\"', VIRTUALENV_OVERRIDE_APP_DATA=str(root / '\"'\"'virtualenv-cache'\"'\"'))\n            environment['\"'\"'PATH'\"'\"'] = str(Path(sys.executable).parent) + os.pathsep + environment.get('\"'\"'PATH'\"'\"', '\"'\"''\"'\"')\n            argv = [sys.executable, str(launcher), tool, str(receipt), json.dumps(plugins)]\n            native_report = root / '\"'\"'native-report.json'\"'\"'\n            if tool == '\"'\"'tox'\"'\"':\n                config = root / '\"'\"'tox.ini'\"'\"'\n                config.write_text('\"'\"'[tox]\\nenvlist = rea-probe\\nskipsdist = true\\n'\"'\"'\n                    '\"'\"'[testenv]\\nbasepython = '\"'\"' + sys.executable + '\"'\"'\\n'\"'\"'\n                    '\"'\"'skip_install = true\\npackage = skip\\n'\"'\"')\n                invoke([*argv, '\"'\"'-c'\"'\"', str(config), '\"'\"'-e'\"'\"', '\"'\"'rea-probe'\"'\"', '\"'\"'--notest'\"'\"',\n                        '\"'\"'--result-json'\"'\"', str(native_report)], root, environment=environment,\n                       capability='\"'\"'environment_setup_and_dependency_report'\"'\"', plugin_receipt=receipt)\n                stage = '\"'\"'native_report_validation'\"'\"'\n                report = json.loads(native_report.read_text())\n                native = report['\"'\"'testenvs'\"'\"']['\"'\"'rea-probe'\"'\"']\n                # Older tox reports commands rather than an aggregate result.\n                result = native.get('\"'\"'result'\"'\"')\n                if (not native.get('\"'\"'python'\"'\"') or '\"'\"'installed_packages'\"'\"' not in native\n                        or result is not None and (result.get('\"'\"'success'\"'\"') is not True or result.get('\"'\"'skipped'\"'\"'))):\n                    raise RuntimeError('\"'\"'Native tool report does not prove completed environment preparation'\"'\"')\n            elif tool == '\"'\"'nox'\"'\"':\n                config = root / '\"'\"'noxfile.py'\"'\"'\n                config.write_text('\"'\"'import nox, sys\\n@nox.session(python=False)\\n'\"'\"'\n                    '\"'\"'def compatibility(session):\\n'\"'\"'\n                    '\"'\"'    session.run(sys.executable, \"-c\", \"print(42)\", external=True)\\n'\"'\"')\n                invoke([*argv, '\"'\"'-f'\"'\"', str(config), '\"'\"'-s'\"'\"', '\"'\"'compatibility'\"'\"', '\"'\"'--report'\"'\"', str(native_report)], root,\n                       environment=environment, capability='\"'\"'native_session_dispatch'\"'\"', plugin_receipt=receipt)\n                stage = '\"'\"'native_report_validation'\"'\"'\n                sessions = json.loads(native_report.read_text()).get('\"'\"'sessions'\"'\"', [])\n                if not sessions or any(session.get('\"'\"'result'\"'\"') != '\"'\"'success'\"'\"' for session in sessions):\n                    raise RuntimeError('\"'\"'Native tool report does not prove completed session dispatch'\"'\"')\n            else:\n                invoke([*argv, '\"'\"'--version'\"'\"'], root, environment=environment,\n                       capability='\"'\"'cli_startup'\"'\"', plugin_receipt=receipt)\n        record['\"'\"'status'\"'\"'] = '\"'\"'passed'\"'\"' if selected else '\"'\"'unverified'\"'\"'\n    except Exception as exc:\n        record.update(status='\"'\"'unverified'\"'\"' if isinstance(exc, subprocess.TimeoutExpired) else '\"'\"'failed'\"'\"',\n                      failed_capability=stage, error_type=type(exc).__name__, error=str(exc))\n        traceback.print_exc()\n        print(json.dumps(record), flush=True)\n        raise SystemExit(1)\n    print(json.dumps(record), flush=True)\n\nruntime_tool_probe('\"'\"'poetry'\"'\"', ['\"'\"'poetry.utils.authenticator'\"'\"', '\"'\"'poetry.repositories.http_repository'\"'\"'], installer_python=\"/opt/tools/pip/bin/python\")'",
+      "cwd": ".",
+      "env": {
+        "PYTHONHOME": "",
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONPATH": ""
+      },
+      "requires": [
+        "tool-install-boundary:poetry:ci-test-prereq-01"
+      ]
+    },
+    {
+      "id": "ci-test-prereq-02",
+      "command": "poetry install",
+      "cwd": ".",
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "POETRY_INSTALLER_MAX_WORKERS": "4",
+        "POETRY_NO_INTERACTION": "1",
+        "POETRY_REQUESTS_MAX_RETRIES": "5",
+        "POETRY_VIRTUALENVS_CREATE": "false",
+        "VIRTUAL_ENV": "/opt/venv"
+      },
+      "provides": [
+        "ci-step:3"
+      ]
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '9']: raise RuntimeError(('Python version changed', version))\nconstraints = ['<3.13,>=3.9']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-ensure-pytest",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && cp -a /opt/env-agent-inputs/wheels/. /opt/env-agent-wheels/ # frozen-wheel-recipe:f447331528cf6842d0c6a960f234cc836ffaf55f4cea8d71732ac1471eb8db57",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "restore-frozen-index-d528968d430c6367",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/tools/poetry/bin/python install --no-input --no-deps anyio===4.12.1 backports-tarfile===1.2.0 build===1.4.4 cachecontrol===0.14.3 certifi===2026.11.20 cffi===2.0.0 charset-normalizer===3.5.3 cleo===2.1.0 crashtest===0.4.1 cryptography===51.0.1 distlib===0.4.4 dulwich===0.22.8 exceptiongroup===1.3.2 fastjsonschema===2.21.2 filelock===3.19.1 findpython===0.6.3 h11===0.16.0 httpcore===1.0.9 httpx===0.28.1 idna===3.20 importlib-metadata===8.7.1 installer===0.7.0 jaraco-classes===3.4.0 jaraco-context===6.1.1 jaraco-functools===4.4.0 jeepney===0.9.0 keyring===25.7.0 more-itertools===10.8.0 msgpack===1.1.2 packaging===26.3 pbs-installer===2025.12.17 pip===23.0.1 pkginfo===1.13.3 platformdirs===4.4.0 poetry===2.1.2 poetry-core===2.1.2 pycparser===2.23 pyproject-hooks===1.3.3 rapidfuzz===3.13.0 requests===2.32.5 requests-toolbelt===1.0.0 secretstorage===3.3.3 setuptools===79.0.1 shellingham===1.5.4 tomli===2.5.0 tomlkit===0.15.3 trove-classifiers===2026.9.21.13 typing-extensions===4.16.0 urllib3===2.6.3 virtualenv===20.39.1 zipp===3.23.1 zstandard===0.25.0 && /opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --no-deps absl-py===2.1.0 astunparse===1.6.3 certifi===2024.8.30 charset-normalizer===3.4.0 exceptiongroup===1.2.2 execnet===2.1.1 filelock===3.16.1 flatbuffers===24.3.25 fsspec===2024.9.0 gast===0.6.0 google-pasta===0.2.0 grpcio===1.66.2 h5py===3.12.1 idna===3.10 importlib-metadata===8.5.0 iniconfig===2.0.0 jax===0.4.30 jaxlib===0.4.30 jinja2===3.1.4 keras===3.6.0 keras-efficient-kan===0.1.9 libclang===18.1.1 markdown===3.7 markdown-it-py===3.0.0 markupsafe===3.0.1 mdurl===0.1.2 ml-dtypes===0.4.1 mpmath===1.3.0 namex===0.0.8 networkx===3.2.1 numpy===2.0.0 nvidia-cublas-cu12===12.1.3.1 nvidia-cuda-cupti-cu12===12.1.105 nvidia-cuda-nvrtc-cu12===12.1.105 nvidia-cuda-runtime-cu12===12.1.105 nvidia-cudnn-cu12===9.1.0.70 nvidia-cufft-cu12===11.0.2.54 nvidia-curand-cu12===10.3.2.106 nvidia-cusolver-cu12===11.4.5.107 nvidia-cusparse-cu12===12.1.0.106 nvidia-nccl-cu12===2.20.5 nvidia-nvjitlink-cu12===12.6.77 nvidia-nvtx-cu12===12.1.105 opt-einsum===3.4.0 optree===0.13.0 packaging===24.1 pip===23.0.1 pluggy===1.5.0 protobuf===5.28.2 pygments===2.18.0 pytest===7.4.4 pytest-xdist===3.6.1 requests===2.32.3 rich===13.9.2 scipy===1.13.1 setuptools===75.1.0 six===1.16.0 sympy===1.13.3 tensorboard===2.18.0 tensorboard-data-server===0.7.2 tensorflow===2.18.0rc1 tensorflow-io-gcs-filesystem===0.37.1 termcolor===2.5.0 tomli===2.0.2 torch===2.4.1 triton===3.0.0 typing-extensions===4.12.2 urllib3===2.2.3 werkzeug===3.0.4 wheel===0.44.0 wrapt===1.16.0 zipp===3.20.2 && /opt/tools/pip/bin/python -m pip --python /opt/tools/pip/bin/python install --no-input --no-deps pip===25.1.1 setuptools===79.0.1",
+      "cwd": ".",
+      "env": {
+        "PIP_CONSTRAINT": "",
+        "PIP_EDITABLE": "",
+        "PIP_REQUIREMENT": ""
+      }
+    }
+  ],
+  "test": {
+    "python": "/opt/venv/bin/python",
+    "cwd": ".",
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "runner": "command",
+    "command": "/usr/local/bin/python /opt/env-agent/probe.py script-workflow --spec '{\"file\":\".github/workflows/tkan_ci.yml\",\"job\":\"test\",\"protocol\":\"ci_script_workflow\",\"schema_version\":1,\"sources\":{\".github/workflows/tkan_ci.yml\":\"6b01e88f1e48010c80e69b88b26bcc09368969262826673e732aa8867fc209c5\",\"pyproject.toml\":\"1da6d297d1bc93c12437fa5e40c63689e5539a2ad75904378a06b027c9e43bc0\",\"run_tests.py\":\"314baa85fe3cbb41e3d32de386a17f69f9caedd471c8844985560b2da2f25798\"},\"stages\":[{\"ci_step_index\":4,\"command\":\"poetry run python run_tests.py\",\"cwd\":\".\",\"env\":{\"CI\":\"true\",\"GITHUB_ACTIONS\":\"true\"},\"id\":\"step-4\",\"name\":\"Run tests\",\"scripts\":[{\"cwd\":\".\",\"env\":{\"CI\":\"true\",\"GITHUB_ACTIONS\":\"true\"},\"path\":\"run_tests.py\",\"python\":[\"poetry\",\"run\",\"python\"]}],\"shell\":\"bash\"}]}'",
+    "per_test_timeout": 300,
+    "env": {},
+    "services": []
+  },
+  "warnings": [
+    "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+    "Using repository test entry .github/workflows/tkan_ci.yml: /usr/local/bin/python /opt/env-agent/probe.py script-workflow --spec '{\"file\":\".github/workflows/tkan_ci.yml\",\"job\":\"test\",\"protocol\":\"ci_script_workflow\",\"schema_version\":1,\"sources\":{\".github/workflows/tkan_ci.yml\":\"6b01e88f1e48010c80e69b88b26bcc09368969262826673e732aa8867fc209c5\",\"pyproject.toml\":\"1da6d297d1bc93c12437fa5e40c63689e5539a2ad75904378a06b027c9e43bc0\",\"run_tests.py\":\"314baa85fe3cbb41e3d32de386a17f69f9caedd471c8844985560b2da2f25798\"},\"stages\":[{\"ci_step_index\":4,\"command\":\"poetry run python run_tests.py\",\"cwd\":\".\",\"env\":{\"CI\":\"true\",\"GITHUB_ACTIONS\":\"true\"},\"id\":\"step-4\",\"name\":\"Run tests\",\"scripts\":[{\"cwd\":\".\",\"env\":{\"CI\":\"true\",\"GITHUB_ACTIONS\":\"true\"},\"path\":\"run_tests.py\",\"python\":[\"poetry\",\"run\",\"python\"]}],\"shell\":\"bash\"}]}'"
+  ]
+}
