@@ -1,0 +1,91 @@
+{
+  "groups": [
+    {
+      "behavior_id": "behavior:3c70f1f7b0019385",
+      "intentional_invalid_inputs": [
+        {
+          "input": "The output dataset already exists, but optimize is called without mode='append' or mode='overwrite'.",
+          "expected_handling": "The test expects a RuntimeError; this is a deliberate negative case, not the reported failure."
+        },
+        {
+          "input": "mode='some-random-mode'",
+          "expected_handling": "optimize validates this argument in the parent and raises the expected ValueError before processing."
+        }
+      ],
+      "observed_failure": {
+        "input": "A valid append call with inputs=list(range(10, 15)) and num_workers=os.cpu_count().",
+        "mismatch": "The dataset length is correct, but the observed sequence puts (13, 169) and (14, 196) before (10, 100) through (12, 144)."
+      },
+      "causal_hypothesis": "The ordering mismatch is consistent with a parallel-processing ordering boundary: worker assignment and per-worker chunk output are later assembled into the dataset index, and the resulting dataset order need not match the caller's original input order. The test chooses a machine-dependent worker count for only five inputs. Source also shows reorder_files defaults to True; where path inputs take the weighted branch, that assignment explicitly permutes work. The precise branch and worker-to-chunk ordering that produced this observed permutation are not established, so this remains a falsifiable hypothesis rather than a proven implementation defect.",
+      "causal_chain": {
+        "parent_api_conversion": "optimize accepts the input sequence, worker count, and append mode, checks existing-dataset/mode conditions, constructs the processing recipe, and calls DataProcessor. The invalid-mode ValueError is a direct parent-side validation.",
+        "child_argv": "No child argv is recorded. The test-thread subprocess audit does not establish whether multiprocessing workers ran or what they received.",
+        "child_exit": "Worker exits and outputs are unknown; the parent completed enough processing to construct a dataset of length ten.",
+        "parent_translation": "The ordering mismatch is surfaced by the test's dataset-content assertion as an AssertionError. No evidence shows the parent translated a child exception into this failure."
+      },
+      "intervention_lane_comparison": [
+        {
+          "lane_id": "owner-0:torch",
+          "supports": "The observed CPU torch/torchvision pair was used in a completed full-suite run where this ordering failure remained.",
+          "against_or_unknown": "That weighs against the framework pair being sufficient to explain the ordering mismatch; it does not identify the responsible processing step."
+        },
+        {
+          "lane_id": "owner-0:coupled",
+          "supports": "No recorded intervention comparison isolates another dependency as the source of this ordering.",
+          "against_or_unknown": "Publisher metadata and installed-version observations do not demonstrate that changing a dependency changes worker assignment or chunk assembly."
+        }
+      ],
+      "alternatives": [
+        {
+          "lane_id": "owner-0:torch",
+          "supports": "A dependency can affect runtime behavior in principle.",
+          "against_or_unknown": "No versioned API evidence ties the observed sequence to torch, and the mismatch persisted with the aligned CPU pair."
+        },
+        {
+          "lane_id": "owner-0:coupled",
+          "supports": "The parent, worker, writer, and dataset-reader boundary spans multiple components.",
+          "against_or_unknown": "The exact runtime worker mapping and merged index for this failure are unavailable; do not infer them from the final assertion alone."
+        }
+      ]
+    },
+    {
+      "behavior_id": "behavior:70864a79d18e11cd",
+      "intentional_invalid_inputs": [],
+      "observed_failure": {
+        "input": "The test requests the Gutenberg text file at pg24440.txt.",
+        "mismatch": "The response has HTTP status 503 Service Unavailable."
+      },
+      "causal_hypothesis": "The test failed while acquiring its required external input: requests.get returned a 503 response, and raise_for_status converted that unsuccessful response into HTTPError. The evidence does not distinguish a transient outage from persistent endpoint or network-path unavailability. This observed failure is upstream of optimize's processing and does not establish a requests compatibility defect.",
+      "causal_chain": {
+        "parent_api_conversion": "The test calls requests.get(url, stream=True, timeout=10), then explicitly calls the returned response's raise_for_status().",
+        "child_argv": "No processing child argv is observed; execution fails during the download loop before optimize is called.",
+        "child_exit": "No optimize worker was reached according to the observed test path; child-process exits are not recorded.",
+        "parent_translation": "requests.Response.raise_for_status raises requests.exceptions.HTTPError for the 503. The exception propagates out of the test and pytest reports the failure."
+      },
+      "intervention_lane_comparison": [
+        {
+          "lane_id": "owner-0:requests",
+          "supports": "requests is the caller of raise_for_status, and the traceback identifies that conversion as where the HTTPError is raised.",
+          "against_or_unknown": "That identifies the status-to-exception translation, not why the endpoint returned 503. No publisher evidence shows a Requests version change would make this response successful."
+        },
+        {
+          "lane_id": "owner-0:coupled",
+          "supports": "The failure occurs at the external-service boundary, before the repository processing pipeline.",
+          "against_or_unknown": "No evidence establishes whether the endpoint, proxy, or network path caused the unavailable response."
+        }
+      ],
+      "alternatives": [
+        {
+          "lane_id": "owner-0:requests",
+          "supports": "The visible exception originates in Requests' response handling.",
+          "against_or_unknown": "A visible child or library error alone does not identify its upstream cause; here the observed upstream fact is the HTTP 503, while its cause remains unknown."
+        },
+        {
+          "lane_id": "owner-0:coupled",
+          "supports": "The required input comes from an external URL and is fetched before local processing.",
+          "against_or_unknown": "No second intervention lane or repeated request observation establishes whether the outage was transient."
+        }
+      ]
+    }
+  ]
+}
