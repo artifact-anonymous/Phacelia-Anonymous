@@ -1,0 +1,410 @@
+{
+  "plan": {
+    "python_version": "3.8",
+    "manager": "pip",
+    "rationale": "The failed install specifically requires pre-commit==3.7.0, while its reported index version list ends at 3.5.0. The recorded official artifact check says the 3.7.0 PyPI artifact exists. Fetch its universal wheel, verify it against PyPI’s published SHA-256, install it into the observed failing interpreter, and pass an external constraints file specifying pre-commit==3.7.0 to the unchanged requirements install. This tests whether the missing index candidate is the obstacle without changing repository requirements.",
+    "tool_versions": {
+      "pip": "25.0.1",
+      "uv": "0.6.17",
+      "poetry": "1.8.5",
+      "pdm": "2.20.1",
+      "pipenv": "2024.4.1",
+      "hatch": "1.13.0",
+      "micromamba": "2.0.5",
+      "pytest": "8.3.5"
+    },
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "PIP_CACHE_DIR": "/opt/env-agent-cache/pip",
+      "PIP_DEFAULT_TIMEOUT": "120",
+      "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+      "PIP_FIND_LINKS": "/opt/env-agent-wheels",
+      "PIP_NO_CACHE_DIR": "",
+      "PIP_NO_INPUT": "1",
+      "PIP_RETRIES": "5",
+      "POETRY_CACHE_DIR": "/opt/env-agent-cache/poetry",
+      "SHELL": "/bin/bash",
+      "UV_CACHE_DIR": "/opt/env-agent-cache/uv",
+      "UV_NO_CACHE": "false",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.0.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -U wheel",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -U setuptools",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-03",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install tox",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:5"
+        ]
+      },
+      {
+        "id": "prepare-pre-commit-3-7-0-wheel",
+        "command": "/usr/local/bin/python - <<'PY'\nimport hashlib\nimport json\nimport subprocess\nimport urllib.request\n\nwith urllib.request.urlopen('https://pypi.org/pypi/pre-commit/3.7.0/json', timeout=120) as response:\n    metadata = json.load(response)\nassert metadata['info']['version'] == '3.7.0'\nfilename = 'pre_commit-3.7.0-py2.py3-none-any.whl'\nartifacts = [item for item in metadata['urls'] if item['filename'] == filename]\nif len(artifacts) != 1:\n    raise RuntimeError('Expected the universal pre-commit 3.7.0 wheel in PyPI metadata')\nartifact = artifacts[0]\nwith urllib.request.urlopen(artifact['url'], timeout=120) as response:\n    content = response.read()\nif hashlib.sha256(content).hexdigest() != artifact['digests']['sha256']:\n    raise RuntimeError('Wheel SHA-256 does not match PyPI metadata')\nwith open('/opt/env-agent-wheels/pre_commit-3.7.0-py2.py3-none-any.whl', 'wb') as output:\n    output.write(content)\nwith open('/opt/env-agent-wheels/pre-commit-constraints.txt', 'w') as constraints:\n    constraints.write('pre-commit==3.7.0\\n')\nsubprocess.run(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', '--no-deps', '/opt/env-agent-wheels/pre_commit-3.7.0-py2.py3-none-any.whl'], check=True)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --constraint /opt/env-agent-wheels/pre-commit-constraints.txt -r requirements/dev.txt -r requirements/tests.txt -e .",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '8']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-tests-1",
+        "command": "/usr/local/bin/python - <<'REA_TOX_PREPARE'\n# argv: [\"tox\", \"-e\", \"py38\"]\nimport os, pathlib, subprocess, tempfile\nwith tempfile.TemporaryDirectory(prefix=\"rea-tox-prepare-\") as folder:\n    pathlib.Path(folder, \"sitecustomize.py\").write_text('import importlib.machinery, importlib.util, os, sys\\npaths = [p for p in sys.path if os.path.realpath(p) != os.path.realpath(os.path.dirname(__file__))]\\nspec = importlib.machinery.PathFinder.find_spec(\"sitecustomize\", paths)\\nif spec is not None:\\n    spec.loader.exec_module(importlib.util.module_from_spec(spec))\\ndef _install_tox_setup_adapter(*, preparing=False):\\n    \"\"\"Reuse only a successful, unchanged tox-pdm dependency installation.\\n\\n    Embedded in preparation and loaded by the validation sitecustomize. Test\\n    commands and tox environment/package setup retain their native behavior.\\n    \"\"\"\\n    import hashlib\\n    try:\\n        from importlib import metadata as _metadata\\n    except ImportError:\\n        try:\\n            import importlib_metadata as _metadata\\n        except ImportError:\\n            return  # Optional tox-pdm cache; native setup still runs normally.\\n    import json\\n    import os\\n    from pathlib import Path\\n    import sys\\n    import time\\n\\n    argv = getattr(sys, \\'orig_argv\\', [])\\n    if not (Path(sys.argv[0]).name in {\\'tox\\', \\'tox.exe\\'} or\\n            any(argv[i:i + 2] == [\\'-m\\', \\'tox\\'] for i in range(len(argv) - 1))):\\n        return\\n    try:\\n        from tox_pdm.plugin import PdmRunner\\n        from tox.execute.api import Outcome\\n        from tox.execute.request import ExecuteRequest\\n    except ImportError:\\n        return\\n    if getattr(PdmRunner.execute, \\'_repo_env_setup_adapter\\', False):\\n        return\\n    original = PdmRunner.execute\\n\\n    def execute(self, cmd, stdin, show=None, cwd=None, run_id=\\'\\', executor=None):\\n        def native():\\n            return original(self, cmd, stdin, show, cwd, run_id, executor)\\n        # Only tox-pdm\\'s own dependency phase qualifies. Commands, commands_pre\\n        # and custom executors must always execute, even if they invoke PDM.\\n        if (run_id != \\'install_deps\\' or executor is not None or len(cmd) < 3\\n                or str(cmd[0]) != self.options.pdm or list(cmd[1:3]) != [\\'sync\\', \\'--no-self\\']):\\n            return native()\\n        receipt = Path(self.env_dir) / \\'.repo-env-pdm-setup.json\\'\\n        try:\\n            root = Path(self.core[\\'tox_root\\'])\\n            inputs = {}\\n            for name in (\\'pyproject.toml\\', \\'pdm.lock\\', \\'pdm.toml\\', \\'.pdm.toml\\', \\'tox.ini\\', \\'setup.cfg\\', \\'.pdm-python\\'):\\n                path = root / name\\n                if path.exists():\\n                    if path.stat().st_size > 8_000_000:\\n                        return native()\\n                    inputs[name] = hashlib.sha256(path.read_bytes()).hexdigest()\\n            if \\'pdm.lock\\' not in inputs:\\n                return native()\\n            environment = self.environment_variables\\n            policy = {k: v for k, v in environment.items()\\n                      if k.startswith((\\'PDM_\\', \\'PIP_\\', \\'UV_\\')) or k == \\'VIRTUAL_ENV\\'}\\n            for key in (\\'PIP_CONSTRAINT\\', \\'PIP_BUILD_CONSTRAINT\\', \\'PIP_REQUIREMENT\\',\\n                        \\'UV_CONSTRAINT\\', \\'UV_BUILD_CONSTRAINT\\'):\\n                for name in policy.get(key, \\'\\').split():\\n                    path = Path(cwd or root) / name\\n                    if not path.is_file() or path.stat().st_size > 8_000_000:\\n                        return native()\\n                    inputs[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()\\n            identity = {\\'command\\': [str(arg) for arg in cmd], \\'cwd\\': str(cwd or root),\\n                \\'environment\\': str(self.env_dir), \\'policy\\': policy, \\'inputs\\': inputs,\\n                \\'venv\\': (Path(self.env_dir) / \\'pyvenv.cfg\\').read_text(),\\n                \\'tools\\': {name: _metadata.version(name) for name in (\\'tox\\', \\'tox-pdm\\')}}\\n            key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()\\n            saved = json.loads(receipt.read_text()) if receipt.is_file() and receipt.stat().st_size < 4096 else {}\\n        except (OSError, ValueError, KeyError, AttributeError, _metadata.PackageNotFoundError):\\n            return native()\\n        if not preparing and saved == {\\'schema_version\\': 1, \\'key\\': key, \\'exit_code\\': 0}:\\n            notice = \\'[repo-env-setup] Reusing prepared PDM dependencies in \\' + str(self.env_dir)\\n            print(notice, file=sys.stderr, flush=True)\\n            now = time.monotonic()\\n            return Outcome(ExecuteRequest(cmd, Path(cwd or root), environment, stdin, run_id),\\n                False, 0, \\'\\', notice + \\'\\\\n\\', now, now, [str(arg) for arg in cmd],\\n                {\\'repo_env_setup\\': \\'reused_preparation\\', \\'receipt_sha256\\': key})\\n        # Never retain an earlier success if a new preparation fails.\\n        try:\\n            receipt.unlink()\\n        except FileNotFoundError:\\n            pass\\n        outcome = native()\\n        if preparing and outcome.exit_code == 0:\\n            receipt.write_text(json.dumps({\\'schema_version\\': 1, \\'key\\': key, \\'exit_code\\': 0}))\\n        return outcome\\n\\n    execute._repo_env_setup_adapter = True\\n    PdmRunner.execute = execute\\n\\n_install_tox_setup_adapter(preparing=True)\\n')\n    env = dict(os.environ)\n    env[\"PYTHONPATH\"] = os.pathsep.join([folder, env.get(\"PYTHONPATH\", \"\")]).rstrip(os.pathsep)\n    raise SystemExit(subprocess.call(['tox', '-e', 'py38', '--notest'], env=env))\nREA_TOX_PREPARE",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests",
+        "examples"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "tox -e py38",
+      "per_test_timeout": 120,
+      "env": {},
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/tests.yml: tox -e py38"
+    ]
+  },
+  "feedback": {
+    "stage": "provisioning",
+    "mode": "checkpointed_exploration",
+    "failed_step": "prepare-pre-commit-3-7-0-wheel",
+    "failed_step_index": 6,
+    "completed_steps": 6,
+    "reused_steps": 6,
+    "returncode": 1,
+    "command_returncode": 1,
+    "integrity": null,
+    "timed_out": false,
+    "cancelled": false,
+    "log_tail": "Looking in links: /opt/env-agent-wheels\nProcessing /opt/env-agent-wheels/pre_commit-3.7.0-py2.py3-none-any.whl\nINFO: pip is looking at multiple versions of pre-commit to determine which version is compatible with other requirements. This could take a while.\nERROR: Package 'pre-commit' requires a different Python: 3.8.20 not in '>=3.9'\nTraceback (most recent call last):\n  File \"<stdin>\", line 22, in <module>\n  File \"/usr/local/lib/python3.8/subprocess.py\", line 516, in run\n    raise CalledProcessError(retcode, process.args,\nsubprocess.CalledProcessError: Command '['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', '--no-deps', '/opt/env-agent-wheels/pre_commit-3.7.0-py2.py3-none-any.whl']' returned non-zero exit status 1.\n",
+    "failure_detail": "subprocess.CalledProcessError: Command '['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', '--no-deps', '/opt/env-agent-wheels/pre_commit-3.7.0-py2.py3-none-any.whl']' returned non-zero exit status 1.",
+    "build_context": {},
+    "log_path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-apiflask/logs/run.log",
+    "output_truncated": false,
+    "log_truncated": false,
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-9c4f6c0ccc8e44ccad2dab0ed88dc091",
+        "kind": "command_output",
+        "name": "builder-03-explore-step-07-prepare-pre-commit-3-7-0-wheel",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-apiflask/logs/evidence/evidence-9c4f6c0ccc8e44ccad2dab0ed88dc091.txt",
+        "sha256": "29fc03ba80221e9412540f217c1037f07693f25f0d85d980acf175f6b2c20513",
+        "bytes": 769,
+        "original_bytes": 769,
+        "truncated": false,
+        "source_output_truncated": false
+      }
+    ],
+    "failed_command": {
+      "id": "prepare-pre-commit-3-7-0-wheel",
+      "command": "/usr/local/bin/python - <<'PY'\nimport hashlib\nimport json\nimport subprocess\nimport urllib.request\n\nwith urllib.request.urlopen('https://pypi.org/pypi/pre-commit/3.7.0/json', timeout=120) as response:\n    metadata = json.load(response)\nassert metadata['info']['version'] == '3.7.0'\nfilename = 'pre_commit-3.7.0-py2.py3-none-any.whl'\nartifacts = [item for item in metadata['urls'] if item['filename'] == filename]\nif len(artifacts) != 1:\n    raise RuntimeError('Expected the universal pre-commit 3.7.0 wheel in PyPI metadata')\nartifact = artifacts[0]\nwith urllib.request.urlopen(artifact['url'], timeout=120) as response:\n    content = response.read()\nif hashlib.sha256(content).hexdigest() != artifact['digests']['sha256']:\n    raise RuntimeError('Wheel SHA-256 does not match PyPI metadata')\nwith open('/opt/env-agent-wheels/pre_commit-3.7.0-py2.py3-none-any.whl', 'wb') as output:\n    output.write(content)\nwith open('/opt/env-agent-wheels/pre-commit-constraints.txt', 'w') as constraints:\n    constraints.write('pre-commit==3.7.0\\n')\nsubprocess.run(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', '--no-deps', '/opt/env-agent-wheels/pre_commit-3.7.0-py2.py3-none-any.whl'], check=True)\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    "execution_environment": {
+      "base_image": "python:3.8-slim-bookworm@sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f",
+      "platform": "linux/amd64",
+      "installation_cache": {
+        "volume": null,
+        "volumes": {
+          "pip": "repo-env-agent-install-1a7bc1558e1ede2e710bfd2917d482c8-pip",
+          "uv": "repo-env-agent-install-1a7bc1558e1ede2e710bfd2917d482c8-uv",
+          "poetry": "repo-env-agent-install-1a7bc1558e1ede2e710bfd2917d482c8-poetry",
+          "apt": "repo-env-agent-install-1a7bc1558e1ede2e710bfd2917d482c8-apt"
+        },
+        "reused": true,
+        "layout": "installer_directories_v2",
+        "policy": "shared",
+        "contents": "installer_downloads_and_built_artifacts"
+      },
+      "os_release": {
+        "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+        "VERSION_ID": "12",
+        "VERSION_CODENAME": "bookworm",
+        "ID": "debian"
+      },
+      "inventories": [
+        {
+          "python": "/opt/tools/pip/bin/python",
+          "source": "failure_output_environment",
+          "available": true,
+          "inventory": {
+            "python": {
+              "version": "3.8.20",
+              "executable": "/opt/tools/pip/bin/python",
+              "prefix": "/opt/tools/pip"
+            },
+            "packages": [
+              {
+                "name": "setuptools",
+                "version": "56.0.0"
+              },
+              {
+                "name": "pip",
+                "version": "25.0.1"
+              }
+            ]
+          }
+        },
+        {
+          "python": "/opt/venv/bin/python",
+          "source": "failure_output_environment",
+          "available": true,
+          "inventory": {
+            "python": {
+              "version": "3.8.20",
+              "executable": "/opt/venv/bin/python",
+              "prefix": "/opt/venv"
+            },
+            "packages": [
+              {
+                "name": "typing_extensions",
+                "version": "4.13.2"
+              },
+              {
+                "name": "colorama",
+                "version": "0.4.6"
+              },
+              {
+                "name": "distlib",
+                "version": "0.4.4"
+              },
+              {
+                "name": "pip",
+                "version": "23.0.1"
+              },
+              {
+                "name": "cachetools",
+                "version": "5.5.2"
+              },
+              {
+                "name": "tomli",
+                "version": "2.5.0"
+              },
+              {
+                "name": "packaging",
+                "version": "26.2"
+              },
+              {
+                "name": "python-discovery",
+                "version": "1.6.1"
+              },
+              {
+                "name": "pluggy",
+                "version": "1.5.0"
+              },
+              {
+                "name": "platformdirs",
+                "version": "4.3.6"
+              },
+              {
+                "name": "wheel",
+                "version": "0.45.1"
+              },
+              {
+                "name": "setuptools",
+                "version": "75.3.4"
+              },
+              {
+                "name": "tox",
+                "version": "4.25.0"
+              },
+              {
+                "name": "chardet",
+                "version": "5.2.0"
+              },
+              {
+                "name": "pyproject-api",
+                "version": "1.8.0"
+              },
+              {
+                "name": "virtualenv",
+                "version": "21.4.3"
+              },
+              {
+                "name": "filelock",
+                "version": "3.16.1"
+              }
+            ]
+          }
+        }
+      ],
+      "inventory": {
+        "python": {
+          "version": "3.8.20",
+          "executable": "/opt/tools/pip/bin/python",
+          "prefix": "/opt/tools/pip"
+        },
+        "packages": [
+          {
+            "name": "setuptools",
+            "version": "56.0.0"
+          },
+          {
+            "name": "pip",
+            "version": "25.0.1"
+          }
+        ]
+      },
+      "inventory_owner": {
+        "python": "/opt/tools/pip/bin/python",
+        "source": "failure_output_environment",
+        "available": true
+      }
+    },
+    "critic": {
+      "category": "unknown_provisioning_failure",
+      "retryable": true,
+      "diagnosis": "failure is not covered by deterministic rules",
+      "suggested_action": "use the execution log and repository evidence to propose a minimal repair",
+      "evidence": "",
+      "source": "deterministic_critic"
+    },
+    "transport_history": [],
+    "transport_evidence": {
+      "failed_packages": [],
+      "interruptions": [],
+      "incomplete_reads": [],
+      "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+      "detail": "subprocess.CalledProcessError: Command '['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', '--no-deps', '/opt/env-agent-wheels/pre_commit-3.7.0-py2.py3-none-any.whl']' returned non-zero exit status 1.",
+      "proxy_failure": false,
+      "apt_state_incomplete": false
+    },
+    "last_activity": null,
+    "timeout_reason": null,
+    "transport_repair_requested": null,
+    "transport_retries_exhausted": false,
+    "exploration_runs": 1,
+    "repair_routing": {
+      "allowed": true,
+      "owner": "builder",
+      "reason": "diagnose_environment_with_llm"
+    },
+    "diagnostic_sources": [
+      {
+        "source_id": "evidence-9c4f6c0ccc8e44ccad2dab0ed88dc091",
+        "label": "failed-installation-command",
+        "context": {
+          "stage": "provisioning",
+          "step": {
+            "id": "prepare-pre-commit-3-7-0-wheel",
+            "command": "/usr/local/bin/python - <<'PY'\nimport hashlib\nimport json\nimport subprocess\nimport urllib.request\n\nwith urllib.request.urlopen('https://pypi.org/pypi/pre-commit/3.7.0/json', timeout=120) as response:\n    metadata = json.load(response)\nassert metadata['info']['version'] == '3.7.0'\nfilename = 'pre_commit-3.7.0-py2.py3-none-any.whl'\nartifacts = [item for item in metadata['urls'] if item['filename'] == filename]\nif len(artifacts) != 1:\n    raise RuntimeError('Expected the universal pre-commit 3.7.0 wheel in PyPI metadata')\nartifact = artifacts[0]\nwith urllib.request.urlopen(artifact['url'], timeout=120) as response:\n    content = response.read()\nif hashlib.sha256(content).hexdigest() != artifact['digests']['sha256']:\n    raise RuntimeError('Wheel SHA-256 does not match PyPI metadata')\nwith open('/opt/env-agent-wheels/pre_commit-3.7.0-py2.py3-none-any.whl', 'wb') as output:\n    output.write(content)\nwith open('/opt/env-agent-wheels/pre-commit-constraints.txt', 'w') as constraints:\n    constraints.write('pre-commit==3.7.0\\n')\nsubprocess.run(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', '--no-deps', '/opt/env-agent-wheels/pre_commit-3.7.0-py2.py3-none-any.whl'], check=True)\nPY",
+            "cwd": ".",
+            "env": {}
+          },
+          "returncode": 1,
+          "timed_out": false,
+          "execution_environment": {
+            "base_image": "python:3.8-slim-bookworm@sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f",
+            "platform": "linux/amd64",
+            "os_release": {
+              "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+              "VERSION_ID": "12",
+              "VERSION_CODENAME": "bookworm",
+              "ID": "debian"
+            },
+            "inventory_owner": {
+              "python": "/opt/tools/pip/bin/python",
+              "source": "failure_output_environment",
+              "available": true
+            },
+            "interpreters": [
+              {
+                "python": "/opt/tools/pip/bin/python",
+                "source": "failure_output_environment",
+                "available": true,
+                "python_metadata": {
+                  "version": "3.8.20",
+                  "executable": "/opt/tools/pip/bin/python",
+                  "prefix": "/opt/tools/pip"
+                }
+              },
+              {
+                "python": "/opt/venv/bin/python",
+                "source": "failure_output_environment",
+                "available": true,
+                "python_metadata": {
+                  "version": "3.8.20",
+                  "executable": "/opt/venv/bin/python",
+                  "prefix": "/opt/venv"
+                }
+              }
+            ]
+          }
+        },
+        "candidate_plan_sha256": "b5fcc9d4db7ed81486dfc27b2cb8f16e75fa849c0917c32c4a654b582a9efbfe",
+        "source_complete": true
+      }
+    ],
+    "candidate_plan_sha256": "b5fcc9d4db7ed81486dfc27b2cb8f16e75fa849c0917c32c4a654b582a9efbfe"
+  },
+  "execution_index": 3
+}
