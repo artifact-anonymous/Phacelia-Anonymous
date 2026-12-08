@@ -1,0 +1,581 @@
+{
+  "plan": {
+    "python_version": "3.10.6",
+    "manager": "pip",
+    "rationale": "The failed step refreshed package indexes successfully, then received 404 responses for 18 Bullseye security archives at security.debian.org; retrying the same source after another update is not supported by that evidence. Route the existing Bullseye security suite to Debian’s archive and allow its archived Release metadata to be past its freshness date, while retaining signature verification and the original package installation and test scope.",
+    "tool_versions": {
+      "pip": "25.1.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "sed -i 's|https://deb.debian.org/debian-security|https://archive.debian.org/debian-security|g' /etc/apt/sources.list && grep -q '^deb https://archive.debian.org/debian-security bullseye-security main$' /etc/apt/sources.list && mkdir -p /opt/env-agent-cache/apt/archives/partial && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Acquire::Check-Valid-Until=false -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "version-source-git"
+        ]
+      },
+      {
+        "id": "controller-version-source",
+        "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': '4ed6f8c66f8d495970e848d41270a3e399a776487b331a05def8dc95ed5a5ee9', 'commit': 'ca2a6c95db4f63eaf18dd567dae10d18cb5d587f'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "version-source-git"
+        ],
+        "provides": [
+          "version-source-ready"
+        ]
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Acquire::Check-Valid-Until=false -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Acquire::Check-Valid-Until=false -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Acquire::Check-Valid-Until=false -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Acquire::Check-Valid-Until=false -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Acquire::Check-Valid-Until=false -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Acquire::Check-Valid-Until=false -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Acquire::Check-Valid-Until=false -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Acquire::Check-Valid-Until=false -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .[test]",
+        "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+          "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+          "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "/usr/local/bin/python -c 'import json,os,re,shlex,stat,subprocess,sys,tempfile\np=json.loads(sys.argv[1])\npattern=re.compile(r'\"'\"'\\$\\{\\{\\s*env\\.([A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\}'\"'\"')\ndef replace(match):\n    name=match.group(1)\n    value=os.environ.get(name)\n    if value is None or len(value)>4096 or not re.fullmatch(r'\"'\"'[A-Za-z0-9_./:+@= -]*'\"'\"',value):\n        raise ValueError('\"'\"'Missing or unsupported CI runtime environment binding: '\"'\"'+name)\n    return value\nsource=pattern.sub(replace,p['\"'\"'command'\"'\"'])\nwith tempfile.TemporaryDirectory(prefix='\"'\"'repo-env-files-'\"'\"',dir='\"'\"'/tmp'\"'\"') as directory:\n    env=dict(os.environ)\n    for key in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        env[key]=os.path.join(directory,key)\n        with open(env[key],'\"'\"'x'\"'\"'): pass\n    script=os.path.join(directory,'\"'\"'step.sh'\"'\"')\n    with open(script,'\"'\"'x'\"'\"',encoding='\"'\"'utf-8'\"'\"') as f:\n        f.write(source)\n    defaults={'\"'\"'bash'\"'\"':['\"'\"'bash'\"'\"','\"'\"'--noprofile'\"'\"','\"'\"'--norc'\"'\"','\"'\"'-eo'\"'\"','\"'\"'pipefail'\"'\"'],'\"'\"'sh'\"'\"':['\"'\"'sh'\"'\"','\"'\"'-e'\"'\"']}\n    shell=defaults.get(p['\"'\"'shell'\"'\"'],p['\"'\"'shell'\"'\"'].split()[:-1])\n    status=subprocess.call(['\"'\"'/bin/'\"'\"'+shell[0]]+shell[1:]+[script],env=env)\n    if status:\n        sys.exit(status if status>0 else 128-status)\n    pending={}\n    paths=[]\n    for destination in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        fd=os.open(env[destination],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)\n        with os.fdopen(fd,'\"'\"'r'\"'\"',encoding='\"'\"'utf-8'\"'\"',newline='\"'\"''\"'\"') as f:\n            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):\n                raise ValueError('\"'\"'CI environment output must be a regular file'\"'\"')\n            content=f.read(65537)\n        if len(content)>65536 or '\"'\"'\\0'\"'\"' in content or '\"'\"'\\r'\"'\"' in content:\n            raise ValueError('\"'\"'Unsupported CI environment output'\"'\"')\n        lines=content.split('\"'\"'\\n'\"'\"')\n        if lines[-1]=='\"'\"''\"'\"': lines.pop()\n        expected=[w['\"'\"'key'\"'\"'] for w in p['\"'\"'writes'\"'\"'] if w['\"'\"'destination'\"'\"']==destination]\n        if len(lines)!=len(expected):\n            raise ValueError('\"'\"'CI environment output does not match declared writes'\"'\"')\n        for key,line in zip(expected,lines):\n            if destination=='\"'\"'GITHUB_PATH'\"'\"':\n                paths.insert(0,line)\n            else:\n                actual,separator,value=line.partition('\"'\"'='\"'\"')\n                if not separator or actual!=key:\n                    raise ValueError('\"'\"'CI environment output changed its declared key'\"'\"')\n                pending[key]=value\n    if paths:\n        pending['\"'\"'PATH'\"'\"']='\"'\"':'\"'\"'.join(paths+[pending.get('\"'\"'PATH'\"'\"',os.environ.get('\"'\"'PATH'\"'\"','\"'\"''\"'\"'))])\n    exports='\"'\"''\"'\"'.join('\"'\"'export '\"'\"'+key+'\"'\"'='\"'\"'+shlex.quote(value)+'\"'\"'\\n'\"'\"' for key,value in pending.items())\n    with open('\"'\"'/opt/env-agent-runtime.env'\"'\"','\"'\"'a'\"'\"') as f:\n        f.write(exports)' '{\"command\": \"git clone --depth=1 --branch=v0.20.0 https://github.com/spack/spack.git\\ncd spack\\necho \\\"PATH=${PWD}/bin:${PATH}\\\" >> \\\"${GITHUB_ENV}\\\"\\n\", \"shell\": \"bash\", \"writes\": [{\"destination\": \"GITHUB_ENV\", \"key\": \"PATH\"}]}'",
+        "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+          "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+          "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+        },
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-03",
+        "command": "reframe -V\n# ci-source-check: 6",
+        "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+          "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+          "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+        },
+        "provides": [
+          "ci-step:6"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-04",
+        "command": "reframe -v -c benchmarks/examples/sombrero --run --performance-report --system github-actions:default -S'spack_spec=sombrero@2021-08-16'\n",
+        "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+          "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+          "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+        },
+        "provides": [
+          "ci-step:8"
+        ]
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+        "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.7']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nif version != '3.10.6': raise RuntimeError(('Python patch version changed', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools_scm",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+      "roots": [
+        "post-processing"
+      ],
+      "imports": [],
+      "setup": [
+        {
+          "id": "ci-runtime-01",
+          "command": "spack --version\n# ci-source-check: 5",
+          "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+            "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+            "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+          },
+          "provides": [
+            "ci-step:5"
+          ]
+        }
+      ],
+      "runner": "command",
+      "command": "pytest",
+      "per_test_timeout": 300,
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+        "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+      },
+      "services": []
+    },
+    "warnings": []
+  },
+  "feedback": {
+    "stage": "provisioning",
+    "mode": "checkpointed_exploration",
+    "failed_step": "controller-version-source",
+    "failed_step_index": 3,
+    "completed_steps": 3,
+    "reused_steps": 2,
+    "returncode": 2,
+    "command_returncode": 2,
+    "integrity": {
+      "kind": "integrity",
+      "ok": true,
+      "checked": 396,
+      "changed": [],
+      "schema_version": 3,
+      "git_metadata_protected": true,
+      "symlink_policy": "preserve-no-follow-v1",
+      "added": [],
+      "ci_generated_files": {
+        "status": "recorded",
+        "step": 3,
+        "added": [],
+        "updated_locks": [],
+        "source": null
+      },
+      "probe_provenance": {
+        "runtime_id": "67e15d1c32894b13a7bc6bcf5855e25e",
+        "version": "0.21.310",
+        "source": "execution/runtime_probe.py",
+        "sha256": "592023f0418a181f23b1567948e57039058e1cea03087cc7b7a65f7b5f8dd924",
+        "bytes": 936037,
+        "origin": "package_import_snapshot"
+      }
+    },
+    "discarded_preparation": null,
+    "timed_out": false,
+    "cancelled": false,
+    "log_tail": "{\"stage\": \"version_source_preflight\", \"status\": \"unavailable\", \"error\": \"Git metadata inspection failed: fatal: not a git repository (or any of the parent directories): .git\"}\n",
+    "failure_detail": "{\"stage\": \"version_source_preflight\", \"status\": \"unavailable\", \"error\": \"Git metadata inspection failed: fatal: not a git repository (or any of the parent directories): .git\"}",
+    "build_context": {},
+    "log_path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/run.log",
+    "output_truncated": false,
+    "log_truncated": false,
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-8f3a4e5c280c495c81265f916c492fa5",
+        "kind": "command_output",
+        "name": "builder-03-explore-step-04-controller-version-source",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/evidence/evidence-8f3a4e5c280c495c81265f916c492fa5.txt",
+        "sha256": "c3d98d0a502cc4e2425da168eb803e0ef365d38f8b13c09f763dbaa413653dc8",
+        "bytes": 176,
+        "original_bytes": 176,
+        "truncated": false,
+        "command_log_part": 1,
+        "command_log_parts": 1,
+        "source_output_truncated": false
+      }
+    ],
+    "failed_command": {
+      "id": "controller-version-source",
+      "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': '4ed6f8c66f8d495970e848d41270a3e399a776487b331a05def8dc95ed5a5ee9', 'commit': 'ca2a6c95db4f63eaf18dd567dae10d18cb5d587f'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+      "cwd": ".",
+      "env": {},
+      "requires": [
+        "version-source-git"
+      ],
+      "provides": [
+        "version-source-ready"
+      ]
+    },
+    "bootstrap_phase": null,
+    "execution_environment": {
+      "base_image": "python:3.10.6-slim-bullseye@sha256:dff7fd9200421a8c65e020af221a21c8aab784c5c8a8d55c64a095b645209d77",
+      "platform": "linux/amd64",
+      "provisioning_dns": [
+        "202.120.80.2"
+      ],
+      "provisioning_policy": {
+        "user": "0:0",
+        "exploration_no_new_privileges": true,
+        "scope": "bootstrap_installation_and_constructed_image",
+        "owner": "controller"
+      },
+      "installation_cache": {
+        "volume": null,
+        "volumes": {
+          "pip": "repo-env-agent-install-f9d03eea7a1b8a6fe3f17d26a4d8f11f-pip",
+          "uv": "repo-env-agent-install-f9d03eea7a1b8a6fe3f17d26a4d8f11f-uv",
+          "poetry": "repo-env-agent-install-f9d03eea7a1b8a6fe3f17d26a4d8f11f-poetry",
+          "apt": "repo-env-agent-install-f9d03eea7a1b8a6fe3f17d26a4d8f11f-apt"
+        },
+        "reused": true,
+        "layout": "installer_directories_v2",
+        "policy": "shared",
+        "contents": "installer_downloads_and_built_artifacts"
+      },
+      "os_release": {
+        "PRETTY_NAME": "Debian GNU/Linux 11 (bullseye)",
+        "VERSION_ID": "11",
+        "VERSION_CODENAME": "bullseye",
+        "ID": "debian"
+      },
+      "inventories": [
+        {
+          "python": "/opt/venv/bin/python",
+          "source": "main_interpreter_fallback",
+          "fallback": true,
+          "roles": [
+            "project_fallback"
+          ],
+          "ownership_status": "candidate_until_probe",
+          "available": false,
+          "probe": {
+            "returncode": 127,
+            "timed_out": false,
+            "cancelled": false,
+            "timeout_reason": null,
+            "output_truncated": false,
+            "log_truncated": false,
+            "duration_seconds": 0.038,
+            "evidence_artifact": {
+              "artifact_id": "evidence-1cde448be0474e459a62836b5c1e0fc5",
+              "kind": "package_inventory_probe",
+              "name": "builder-03-explore-failed-package-inventory-1",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/evidence/evidence-1cde448be0474e459a62836b5c1e0fc5.txt",
+              "sha256": "6e70fdcde8d7e59ef87f2e3616b6d3f61ea31fdb5078569c98a24a2ed0b9e8d5",
+              "bytes": 157,
+              "original_bytes": 157,
+              "truncated": false
+            },
+            "error": "probe_execution_failed"
+          }
+        }
+      ],
+      "dependency_syntax": [],
+      "installation_candidate_plan_sha256": "680b8e905080d2bbdde9b4af4989603cc1688e7e6f10074f6e5a787a63e5ba72",
+      "installation_steps": [
+        {
+          "origin_candidate_plan_sha256": "ad302ea94d9560c672099657e7aca746803825ea0591eae2d6b849430b695c7b",
+          "step_prefix_sha256": "33660052461cf0d36f9d9b8c63225bb4c914f71d2bdf43add1126a17b0acf215",
+          "step_index": 0,
+          "step": {
+            "id": "prepare-build-wheel-directory",
+            "command": "mkdir -p /opt/env-agent-wheels",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.105,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-459e6fc7a35f48b1ab3196798d773766",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/evidence/evidence-459e6fc7a35f48b1ab3196798d773766.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "ad302ea94d9560c672099657e7aca746803825ea0591eae2d6b849430b695c7b",
+          "step_prefix_sha256": "8f6b0ef8b01414cc00dd471f8eaf518196c30b191c637801220de879ade72596",
+          "step_index": 1,
+          "step": {
+            "id": "configure-debian-https",
+            "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-02-configure-debian-https",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.19,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-5d4827c8c04043f1b10e87a928802c67",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-02-configure-debian-https",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/evidence/evidence-5d4827c8c04043f1b10e87a928802c67.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "680b8e905080d2bbdde9b4af4989603cc1688e7e6f10074f6e5a787a63e5ba72",
+          "step_prefix_sha256": "ddb344bd3522420bbc3030b03652ffc43ec2e317c30a26e464a71641e1779e7c",
+          "step_index": 2,
+          "step": {
+            "id": "install-evidence-system-tools",
+            "command": "sed -i 's|https://deb.debian.org/debian-security|https://archive.debian.org/debian-security|g' /etc/apt/sources.list && grep -q '^deb https://archive.debian.org/debian-security bullseye-security main$' /etc/apt/sources.list && mkdir -p /opt/env-agent-cache/apt/archives/partial && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Acquire::Check-Valid-Until=false -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::https::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin",
+            "cwd": ".",
+            "env": {},
+            "provides": [
+              "version-source-git"
+            ]
+          },
+          "command_name": "builder-03-explore-step-03-install-evidence-system-tools",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 108.107,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-0770aaf8dacc4642b475821ea57bd0e8",
+              "kind": "command_output",
+              "name": "builder-03-explore-step-03-install-evidence-system-tools",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/evidence/evidence-0770aaf8dacc4642b475821ea57bd0e8.txt",
+              "sha256": "669992ab2a2d22598b6a71bf82f9fa57d2658189fa74adba2128f174905e43f6",
+              "bytes": 59990,
+              "original_bytes": 59990,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "680b8e905080d2bbdde9b4af4989603cc1688e7e6f10074f6e5a787a63e5ba72",
+          "step_prefix_sha256": "ff8c60b081d025822850f154c0fbb966a156fe0a516517c921ea06b43c080e03",
+          "step_index": 3,
+          "step": {
+            "id": "controller-version-source",
+            "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': '4ed6f8c66f8d495970e848d41270a3e399a776487b331a05def8dc95ed5a5ee9', 'commit': 'ca2a6c95db4f63eaf18dd567dae10d18cb5d587f'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+            "cwd": ".",
+            "env": {},
+            "requires": [
+              "version-source-git"
+            ],
+            "provides": [
+              "version-source-ready"
+            ]
+          },
+          "command_name": "builder-03-explore-step-04-controller-version-source",
+          "returncode": 2,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.306,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-8f3a4e5c280c495c81265f916c492fa5",
+              "kind": "command_output",
+              "name": "builder-03-explore-step-04-controller-version-source",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/evidence/evidence-8f3a4e5c280c495c81265f916c492fa5.txt",
+              "sha256": "c3d98d0a502cc4e2425da168eb803e0ef365d38f8b13c09f763dbaa413653dc8",
+              "bytes": 176,
+              "original_bytes": 176,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        }
+      ],
+      "preparation_checkpoint": {
+        "image": "repo-env-agent:checkpoint-5986f8327951",
+        "completed_steps": 3,
+        "candidate_plan_sha256": "680b8e905080d2bbdde9b4af4989603cc1688e7e6f10074f6e5a787a63e5ba72",
+        "scope": "successful_preparation_prefix"
+      }
+    },
+    "critic": {
+      "category": "unknown_provisioning_failure",
+      "retryable": true,
+      "diagnosis": "failure is not covered by deterministic rules",
+      "suggested_action": "use the execution log and repository evidence to propose a minimal repair",
+      "evidence": "",
+      "source": "deterministic_critic"
+    },
+    "transport_history": [],
+    "transport_evidence": {
+      "failed_packages": [],
+      "interruptions": [],
+      "incomplete_reads": [],
+      "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+      "detail": "{\"stage\": \"version_source_preflight\", \"status\": \"unavailable\", \"error\": \"Git metadata inspection failed: fatal: not a git repository (or any of the parent directories): .git\"}",
+      "proxy_failure": false,
+      "apt_state_incomplete": false
+    },
+    "last_activity": null,
+    "timeout_reason": null,
+    "transport_repair_requested": null,
+    "transport_retries_exhausted": false,
+    "exploration_runs": 1,
+    "repair_routing": {
+      "allowed": true,
+      "owner": "builder",
+      "reason": "diagnose_environment_with_llm"
+    },
+    "diagnostic_sources": [
+      {
+        "source_id": "evidence-8f3a4e5c280c495c81265f916c492fa5",
+        "label": "failed-installation-command:part:1/1",
+        "context": {
+          "stage": "provisioning",
+          "step": {
+            "id": "controller-version-source",
+            "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': '4ed6f8c66f8d495970e848d41270a3e399a776487b331a05def8dc95ed5a5ee9', 'commit': 'ca2a6c95db4f63eaf18dd567dae10d18cb5d587f'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+            "cwd": ".",
+            "env": {},
+            "requires": [
+              "version-source-git"
+            ],
+            "provides": [
+              "version-source-ready"
+            ]
+          },
+          "returncode": 2,
+          "timed_out": false,
+          "execution_environment": {
+            "base_image": "python:3.10.6-slim-bullseye@sha256:dff7fd9200421a8c65e020af221a21c8aab784c5c8a8d55c64a095b645209d77",
+            "platform": "linux/amd64",
+            "os_release": {
+              "PRETTY_NAME": "Debian GNU/Linux 11 (bullseye)",
+              "VERSION_ID": "11",
+              "VERSION_CODENAME": "bullseye",
+              "ID": "debian"
+            },
+            "interpreters": [
+              {
+                "python": "/opt/venv/bin/python",
+                "source": "main_interpreter_fallback",
+                "fallback": true,
+                "roles": [
+                  "project_fallback"
+                ],
+                "ownership_status": "candidate_until_probe",
+                "available": false,
+                "probe": {
+                  "returncode": 127,
+                  "timed_out": false,
+                  "cancelled": false,
+                  "timeout_reason": null,
+                  "output_truncated": false,
+                  "log_truncated": false,
+                  "duration_seconds": 0.038,
+                  "evidence_artifact": {
+                    "artifact_id": "evidence-1cde448be0474e459a62836b5c1e0fc5",
+                    "kind": "package_inventory_probe",
+                    "name": "builder-03-explore-failed-package-inventory-1",
+                    "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/evidence/evidence-1cde448be0474e459a62836b5c1e0fc5.txt",
+                    "sha256": "6e70fdcde8d7e59ef87f2e3616b6d3f61ea31fdb5078569c98a24a2ed0b9e8d5",
+                    "bytes": 157,
+                    "original_bytes": 157,
+                    "truncated": false
+                  },
+                  "error": "probe_execution_failed"
+                },
+                "python_metadata": null
+              }
+            ]
+          },
+          "command_log_part": 1,
+          "command_log_parts": 1
+        },
+        "candidate_plan_sha256": "680b8e905080d2bbdde9b4af4989603cc1688e7e6f10074f6e5a787a63e5ba72",
+        "source_complete": true
+      }
+    ],
+    "candidate_plan_sha256": "680b8e905080d2bbdde9b4af4989603cc1688e7e6f10074f6e5a787a63e5ba72"
+  },
+  "execution_index": 3
+}

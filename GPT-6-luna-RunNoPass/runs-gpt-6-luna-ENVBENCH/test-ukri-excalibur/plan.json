@@ -1,0 +1,203 @@
+{
+  "python_version": "3.10.6",
+  "manager": "pip",
+  "rationale": "The selected tests provide their own benchmark fixture rather than depending on an external service: the module-scoped `run_sombrero` fixture calls `run_benchmark(sombrero_bench_path)`, and `run_benchmark` executes `sp.run(\"reframe -c \" + path + \" -r\", shell=True)`. The fixture then reads and modifies locally generated perflogs and cleans up its generated files. This supports the ReFrame/Spack and native-package preparation already present in the plan, but gives no evidence for adding a daemon service. Retain the existing empty `test.services`; service configuration is not warranted by this workflow evidence. This is a plan review, not a claim that execution or tests succeeded.",
+  "tool_versions": {
+    "pip": "25.1.1",
+    "uv": "0.6.17",
+    "poetry": "2.1.2",
+    "pdm": "2.24.0",
+    "pipenv": "2024.4.1",
+    "hatch": "1.14.0",
+    "micromamba": "2.10.0",
+    "pytest": "8.3.5",
+    "tox": "4.25.0",
+    "nox": "2025.2.9",
+    "pipx": "1.7.1"
+  },
+  "environment_mode": "phase_scoped_v1",
+  "env": {
+    "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "SHELL": "/bin/bash",
+    "VIRTUAL_ENV": "/opt/venv"
+  },
+  "steps": [
+    {
+      "id": "prepare-build-wheel-directory",
+      "command": "mkdir -p /opt/env-agent-wheels",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "configure-debian-https",
+      "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "install-evidence-system-tools",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin))",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "version-source-git"
+      ]
+    },
+    {
+      "id": "controller-version-source",
+      "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': '4ed6f8c66f8d495970e848d41270a3e399a776487b331a05def8dc95ed5a5ee9', 'commit': 'ca2a6c95db4f63eaf18dd567dae10d18cb5d587f'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+      "cwd": ".",
+      "env": {},
+      "requires": [
+        "version-source-git"
+      ],
+      "provides": [
+        "version-source-ready"
+      ]
+    },
+    {
+      "id": "prepare-native-build-prerequisites",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "create-project-env",
+      "command": "/usr/local/bin/python -m venv /opt/venv",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "ci-test-prereq-01",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .[test]",
+      "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+        "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+      },
+      "provides": [
+        "ci-step:3"
+      ]
+    },
+    {
+      "id": "ci-test-prereq-02",
+      "command": "/usr/local/bin/python -c 'import json,os,re,shlex,stat,subprocess,sys,tempfile\np=json.loads(sys.argv[1])\npattern=re.compile(r'\"'\"'\\$\\{\\{\\s*env\\.([A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\}'\"'\"')\ndef replace(match):\n    name=match.group(1)\n    value=os.environ.get(name)\n    if value is None or len(value)>4096 or not re.fullmatch(r'\"'\"'[A-Za-z0-9_./:+@= -]*'\"'\"',value):\n        raise ValueError('\"'\"'Missing or unsupported CI runtime environment binding: '\"'\"'+name)\n    return value\nsource=pattern.sub(replace,p['\"'\"'command'\"'\"'])\nwith tempfile.TemporaryDirectory(prefix='\"'\"'repo-env-files-'\"'\"',dir='\"'\"'/tmp'\"'\"') as directory:\n    env=dict(os.environ)\n    for key in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        env[key]=os.path.join(directory,key)\n        with open(env[key],'\"'\"'x'\"'\"'): pass\n    script=os.path.join(directory,'\"'\"'step.sh'\"'\"')\n    with open(script,'\"'\"'x'\"'\"',encoding='\"'\"'utf-8'\"'\"') as f:\n        f.write(source)\n    defaults={'\"'\"'bash'\"'\"':['\"'\"'bash'\"'\"','\"'\"'--noprofile'\"'\"','\"'\"'--norc'\"'\"','\"'\"'-eo'\"'\"','\"'\"'pipefail'\"'\"'],'\"'\"'sh'\"'\"':['\"'\"'sh'\"'\"','\"'\"'-e'\"'\"']}\n    shell=defaults.get(p['\"'\"'shell'\"'\"'],p['\"'\"'shell'\"'\"'].split()[:-1])\n    status=subprocess.call(['\"'\"'/bin/'\"'\"'+shell[0]]+shell[1:]+[script],env=env)\n    if status:\n        sys.exit(status if status>0 else 128-status)\n    pending={}\n    paths=[]\n    for destination in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        fd=os.open(env[destination],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)\n        with os.fdopen(fd,'\"'\"'r'\"'\"',encoding='\"'\"'utf-8'\"'\"',newline='\"'\"''\"'\"') as f:\n            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):\n                raise ValueError('\"'\"'CI environment output must be a regular file'\"'\"')\n            content=f.read(65537)\n        if len(content)>65536 or '\"'\"'\\0'\"'\"' in content or '\"'\"'\\r'\"'\"' in content:\n            raise ValueError('\"'\"'Unsupported CI environment output'\"'\"')\n        lines=content.split('\"'\"'\\n'\"'\"')\n        if lines[-1]=='\"'\"''\"'\"': lines.pop()\n        expected=[w['\"'\"'key'\"'\"'] for w in p['\"'\"'writes'\"'\"'] if w['\"'\"'destination'\"'\"']==destination]\n        if len(lines)!=len(expected):\n            raise ValueError('\"'\"'CI environment output does not match declared writes'\"'\"')\n        for key,line in zip(expected,lines):\n            if destination=='\"'\"'GITHUB_PATH'\"'\"':\n                paths.insert(0,line)\n            else:\n                actual,separator,value=line.partition('\"'\"'='\"'\"')\n                if not separator or actual!=key:\n                    raise ValueError('\"'\"'CI environment output changed its declared key'\"'\"')\n                pending[key]=value\n    if paths:\n        pending['\"'\"'PATH'\"'\"']='\"'\"':'\"'\"'.join(paths+[pending.get('\"'\"'PATH'\"'\"',os.environ.get('\"'\"'PATH'\"'\"','\"'\"''\"'\"'))])\n    exports='\"'\"''\"'\"'.join('\"'\"'export '\"'\"'+key+'\"'\"'='\"'\"'+shlex.quote(value)+'\"'\"'\\n'\"'\"' for key,value in pending.items())\n    with open('\"'\"'/opt/env-agent-runtime.env'\"'\"','\"'\"'a'\"'\"') as f:\n        f.write(exports)' '{\"command\": \"git clone --depth=1 --branch=v0.20.0 https://github.com/spack/spack.git\\ncd spack\\necho \\\"PATH=${PWD}/bin:${PATH}\\\" >> \\\"${GITHUB_ENV}\\\"\\n\", \"shell\": \"bash\", \"writes\": [{\"destination\": \"GITHUB_ENV\", \"key\": \"PATH\"}]}'",
+      "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b",
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+        "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+      },
+      "provides": [
+        "ci-step:4"
+      ]
+    },
+    {
+      "id": "ci-test-prereq-03",
+      "command": "reframe -V\n# ci-source-check: 6",
+      "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+        "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+      },
+      "provides": [
+        "ci-step:6"
+      ]
+    },
+    {
+      "id": "ci-test-prereq-04",
+      "command": "reframe -v -c benchmarks/examples/sombrero --run --performance-report --system github-actions:default -S'spack_spec=sombrero@2021-08-16'\n",
+      "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+        "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+      },
+      "provides": [
+        "ci-step:8"
+      ]
+    },
+    {
+      "id": "install-project",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+      "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+      "env": {}
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.7']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nif version != '3.10.6': raise RuntimeError(('Python patch version changed', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-ensure-pytest",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools_scm",
+      "cwd": ".",
+      "env": {}
+    }
+  ],
+  "test": {
+    "python": "/opt/venv/bin/python",
+    "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+    "roots": [
+      "post-processing"
+    ],
+    "imports": [],
+    "setup": [
+      {
+        "id": "ci-runtime-01",
+        "command": "spack --version\n# ci-source-check: 5",
+        "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+          "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+          "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+        },
+        "provides": [
+          "ci-step:5"
+        ]
+      }
+    ],
+    "runner": "command",
+    "command": "pytest",
+    "per_test_timeout": 300,
+    "env": {
+      "CI": "true",
+      "GITHUB_ACTIONS": "true",
+      "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+      "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+      "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+    },
+    "services": []
+  },
+  "warnings": [
+    "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+    "Using repository test entry .github/workflows/ci.yml: pytest"
+  ]
+}

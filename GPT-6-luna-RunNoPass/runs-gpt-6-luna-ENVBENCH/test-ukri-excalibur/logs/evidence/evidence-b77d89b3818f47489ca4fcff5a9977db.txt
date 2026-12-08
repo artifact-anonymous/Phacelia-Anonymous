@@ -1,0 +1,592 @@
+{
+  "plan": {
+    "python_version": "3.10.6",
+    "manager": "pip",
+    "rationale": "The selected tests provide their own benchmark fixture rather than depending on an external service: the module-scoped `run_sombrero` fixture calls `run_benchmark(sombrero_bench_path)`, and `run_benchmark` executes `sp.run(\"reframe -c \" + path + \" -r\", shell=True)`. The fixture then reads and modifies locally generated perflogs and cleans up its generated files. This supports the ReFrame/Spack and native-package preparation already present in the plan, but gives no evidence for adding a daemon service. Retain the existing empty `test.services`; service configuration is not warranted by this workflow evidence. This is a plan review, not a claim that execution or tests succeeded.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin))",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "version-source-git"
+        ]
+      },
+      {
+        "id": "controller-version-source",
+        "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': '4ed6f8c66f8d495970e848d41270a3e399a776487b331a05def8dc95ed5a5ee9', 'commit': 'ca2a6c95db4f63eaf18dd567dae10d18cb5d587f'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "version-source-git"
+        ],
+        "provides": [
+          "version-source-ready"
+        ]
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .[test]",
+        "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+          "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+          "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "/usr/local/bin/python -c 'import json,os,re,shlex,stat,subprocess,sys,tempfile\np=json.loads(sys.argv[1])\npattern=re.compile(r'\"'\"'\\$\\{\\{\\s*env\\.([A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\}'\"'\"')\ndef replace(match):\n    name=match.group(1)\n    value=os.environ.get(name)\n    if value is None or len(value)>4096 or not re.fullmatch(r'\"'\"'[A-Za-z0-9_./:+@= -]*'\"'\"',value):\n        raise ValueError('\"'\"'Missing or unsupported CI runtime environment binding: '\"'\"'+name)\n    return value\nsource=pattern.sub(replace,p['\"'\"'command'\"'\"'])\nwith tempfile.TemporaryDirectory(prefix='\"'\"'repo-env-files-'\"'\"',dir='\"'\"'/tmp'\"'\"') as directory:\n    env=dict(os.environ)\n    for key in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        env[key]=os.path.join(directory,key)\n        with open(env[key],'\"'\"'x'\"'\"'): pass\n    script=os.path.join(directory,'\"'\"'step.sh'\"'\"')\n    with open(script,'\"'\"'x'\"'\"',encoding='\"'\"'utf-8'\"'\"') as f:\n        f.write(source)\n    defaults={'\"'\"'bash'\"'\"':['\"'\"'bash'\"'\"','\"'\"'--noprofile'\"'\"','\"'\"'--norc'\"'\"','\"'\"'-eo'\"'\"','\"'\"'pipefail'\"'\"'],'\"'\"'sh'\"'\"':['\"'\"'sh'\"'\"','\"'\"'-e'\"'\"']}\n    shell=defaults.get(p['\"'\"'shell'\"'\"'],p['\"'\"'shell'\"'\"'].split()[:-1])\n    status=subprocess.call(['\"'\"'/bin/'\"'\"'+shell[0]]+shell[1:]+[script],env=env)\n    if status:\n        sys.exit(status if status>0 else 128-status)\n    pending={}\n    paths=[]\n    for destination in ('\"'\"'GITHUB_ENV'\"'\"','\"'\"'GITHUB_PATH'\"'\"'):\n        fd=os.open(env[destination],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)\n        with os.fdopen(fd,'\"'\"'r'\"'\"',encoding='\"'\"'utf-8'\"'\"',newline='\"'\"''\"'\"') as f:\n            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):\n                raise ValueError('\"'\"'CI environment output must be a regular file'\"'\"')\n            content=f.read(65537)\n        if len(content)>65536 or '\"'\"'\\0'\"'\"' in content or '\"'\"'\\r'\"'\"' in content:\n            raise ValueError('\"'\"'Unsupported CI environment output'\"'\"')\n        lines=content.split('\"'\"'\\n'\"'\"')\n        if lines[-1]=='\"'\"''\"'\"': lines.pop()\n        expected=[w['\"'\"'key'\"'\"'] for w in p['\"'\"'writes'\"'\"'] if w['\"'\"'destination'\"'\"']==destination]\n        if len(lines)!=len(expected):\n            raise ValueError('\"'\"'CI environment output does not match declared writes'\"'\"')\n        for key,line in zip(expected,lines):\n            if destination=='\"'\"'GITHUB_PATH'\"'\"':\n                paths.insert(0,line)\n            else:\n                actual,separator,value=line.partition('\"'\"'='\"'\"')\n                if not separator or actual!=key:\n                    raise ValueError('\"'\"'CI environment output changed its declared key'\"'\"')\n                pending[key]=value\n    if paths:\n        pending['\"'\"'PATH'\"'\"']='\"'\"':'\"'\"'.join(paths+[pending.get('\"'\"'PATH'\"'\"',os.environ.get('\"'\"'PATH'\"'\"','\"'\"''\"'\"'))])\n    exports='\"'\"''\"'\"'.join('\"'\"'export '\"'\"'+key+'\"'\"'='\"'\"'+shlex.quote(value)+'\"'\"'\\n'\"'\"' for key,value in pending.items())\n    with open('\"'\"'/opt/env-agent-runtime.env'\"'\"','\"'\"'a'\"'\"') as f:\n        f.write(exports)' '{\"command\": \"git clone --depth=1 --branch=v0.20.0 https://github.com/spack/spack.git\\ncd spack\\necho \\\"PATH=${PWD}/bin:${PATH}\\\" >> \\\"${GITHUB_ENV}\\\"\\n\", \"shell\": \"bash\", \"writes\": [{\"destination\": \"GITHUB_ENV\", \"key\": \"PATH\"}]}'",
+        "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+          "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+          "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+        },
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-03",
+        "command": "reframe -V\n# ci-source-check: 6",
+        "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+          "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+          "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+        },
+        "provides": [
+          "ci-step:6"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-04",
+        "command": "reframe -v -c benchmarks/examples/sombrero --run --performance-report --system github-actions:default -S'spack_spec=sombrero@2021-08-16'\n",
+        "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+          "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+          "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+        },
+        "provides": [
+          "ci-step:8"
+        ]
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+        "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.7']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nif version != '3.10.6': raise RuntimeError(('Python patch version changed', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools_scm",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+      "roots": [
+        "post-processing"
+      ],
+      "imports": [],
+      "setup": [
+        {
+          "id": "ci-runtime-01",
+          "command": "spack --version\n# ci-source-check: 5",
+          "cwd": ".repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+            "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+            "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+          },
+          "provides": [
+            "ci-step:5"
+          ]
+        }
+      ],
+      "runner": "command",
+      "command": "pytest",
+      "per_test_timeout": 300,
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace",
+        "RFM_CONFIG_FILES": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b/workspace/benchmarks/reframe_config.py",
+        "RUNNER_WORKSPACE": "/workspace/.repo-env-ci/4b60292d5e7ad8d3c28b"
+      },
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/ci.yml: pytest"
+    ]
+  },
+  "feedback": {
+    "stage": "provisioning",
+    "mode": "checkpointed_exploration",
+    "failed_step": "install-evidence-system-tools",
+    "failed_step_index": 2,
+    "completed_steps": 2,
+    "reused_steps": 0,
+    "returncode": 100,
+    "command_returncode": 100,
+    "integrity": {
+      "kind": "integrity",
+      "ok": true,
+      "checked": 396,
+      "changed": [],
+      "schema_version": 3,
+      "git_metadata_protected": true,
+      "symlink_policy": "preserve-no-follow-v1",
+      "added": [],
+      "ci_generated_files": {
+        "status": "recorded",
+        "step": 2,
+        "added": [],
+        "updated_locks": [],
+        "source": null
+      },
+      "probe_provenance": {
+        "runtime_id": "67e15d1c32894b13a7bc6bcf5855e25e",
+        "version": "0.21.310",
+        "source": "execution/runtime_probe.py",
+        "sha256": "592023f0418a181f23b1567948e57039058e1cea03087cc7b7a65f7b5f8dd924",
+        "bytes": 936037,
+        "origin": "package_import_snapshot"
+      }
+    },
+    "discarded_preparation": null,
+    "timed_out": false,
+    "cancelled": false,
+    "log_tail": "1: Get:1 https://deb.debian.org/debian bullseye InRelease [75.1 kB]\n2: Get:2 https://deb.debian.org/debian-security bullseye-security InRelease [27.1 kB]\n3: Get:3 https://deb.debian.org/debian bullseye-updates InRelease [44.0 kB]\n4: Get:4 https://deb.debian.org/debian bullseye/main amd64 Packages [8066 kB]\n5: Get:5 https://deb.debian.org/debian-security bullseye-security/main amd64 Packages [475 kB]\n6: Get:6 https://deb.debian.org/debian bullseye-updates/main amd64 Packages [18.8 kB]\n7: Fetched 8706 kB in 4s (2025 kB/s)\n8: Reading package lists...\n371: Need to get 112 MB of archives.\n372: After this operation, 435 MB of additional disk space will be used.\n373: Err:1 https://deb.debian.org/debian-security bullseye-security/main amd64 perl-base amd64 5.32.1-4+deb11u5\n374:   404  Not Found [IP: 199.232.162.132 443]\n375: Err:2 https://deb.debian.org/debian-security bullseye-security/main amd64 perl-modules-5.32 all 5.32.1-4+deb11u5\n376:   404  Not Found [IP: 199.232.162.132 443]\n377: Err:3 https://deb.debian.org/debian-security bullseye-security/main amd64 libc6 amd64 2.31-13+deb11u14\n378:   404  Not Found [IP: 199.232.162.132 443]\n379: Get:4 https://deb.debian.org/debian bullseye/main amd64 libgdbm-compat4 amd64 1.19-2 [44.7 kB]\n380: Get:5 https://deb.debian.org/debian bullseye/main amd64 zlib1g amd64 1:1.2.11.dfsg-2+deb11u2 [91.4 kB]\n381: Err:6 https://deb.debian.org/debian-security bullseye-security/main amd64 libperl5.32 amd64 5.32.1-4+deb11u5\n382:   404  Not Found [IP: 199.232.162.132 443]\n383: Err:7 https://deb.debian.org/debian-security bullseye-security/main amd64 perl amd64 5.32.1-4+deb11u5\n384:   404  Not Found [IP: 199.232.162.132 443]\n385: Get:8 https://deb.debian.org/debian bullseye/main amd64 libncursesw6 amd64 6.2+20201114-2+deb11u2 [132 kB]\n386: Get:9 https://deb.debian.org/debian bullseye/main amd64 libtinfo6 amd64 6.2+20201114-2+deb11u2 [342 kB]\n387: Get:10 https://deb.debian.org/debian bullseye/main amd64 libncurses6 amd64 6.2+20201114-2+deb11u2 [102 kB]\n388: Get:11 https://deb.debian.org/debian bullseye/main amd64 libprocps8 amd64 2:3.3.17-5 [63.9 kB]\n389: Get:12 https://deb.debian.org/debian bullseye/main amd64 procps amd64 2:3.3.17-5 [502 kB]\n390: Get:13 https://deb.debian.org/debian bullseye/main amd64 libmd0 amd64 1.0.3-3 [28.0 kB]\n391: Get:14 https://deb.debian.org/debian bullseye/main amd64 libbsd0 amd64 0.11.3-1+deb11u1 [108 kB]\n392: Get:15 https://deb.debian.org/debian bullseye/main amd64 libedit2 amd64 3.1-20191231-2+b1 [96.7 kB]\n393: Get:16 https://deb.debian.org/debian bullseye/main amd64 libcbor0 amd64 0.5.0+dfsg-2 [24.0 kB]\n394: Get:17 https://deb.debian.org/debian bullseye/main amd64 libfido2-1 amd64 1.6.0-2 [53.3 kB]\n395: Err:18 https://deb.debian.org/debian-security bullseye-security/main amd64 openssh-client amd64 1:8.4p1-5+deb11u7\n396:   404  Not Found [IP: 199.232.162.132 443]\n397: Get:19 https://deb.debian.org/debian bullseye/main amd64 libsigsegv2 amd64 2.13-1 [34.8 kB]\n398: Get:20 https://deb.debian.org/debian bullseye/main amd64 m4 amd64 1.4.18-5 [204 kB]\n399: Get:21 https://deb.debian.org/debian bullseye/main amd64 autoconf all 2.69-14 [313 kB]\n400: Get:22 https://deb.debian.org/debian bullseye/main amd64 autotools-dev all 20180224.1+nmu1 [77.1 kB]\n401: Get:23 https://deb.debian.org/debian bullseye/main amd64 automake all 1:1.16.3-2 [814 kB]\n402: Get:24 https://deb.debian.org/debian bullseye/main amd64 binutils-common amd64 2.35.2-2 [2220 kB]\n403: Get:25 https://deb.debian.org/debian bullseye/main amd64 libbinutils amd64 2.35.2-2 [570 kB]\n404: Get:26 https://deb.debian.org/debian bullseye/main amd64 libctf-nobfd0 amd64 2.35.2-2 [110 kB]\n405: Get:27 https://deb.debian.org/debian bullseye/main amd64 libctf0 amd64 2.35.2-2 [53.2 kB]\n406: Get:28 https://deb.debian.org/debian bullseye/main amd64 binutils-x86-64-linux-gnu amd64 2.35.2-2 [1809 kB]\n407: Get:29 https://deb.debian.org/debian bullseye/main amd64 binutils amd64 2.35.2-2 [61.2 kB]\n408: Get:30 https://deb.debian.org/debian bullseye/main amd64 cmake-data all 3.18.4-2+deb11u1 [1725 kB]\n409: Err:31 https://deb.debian.org/debian-security bullseye-security/main amd64 libicu67 amd64 67.1-7+deb11u1\n410:   404  Not Found [IP: 199.232.162.132 443]\n411: Err:32 https://deb.debian.org/debian-security bullseye-security/main amd64 libxml2 amd64 2.9.10+dfsg-6.7+deb11u10\n412:   404  Not Found [IP: 199.232.162.132 443]\n413: Err:33 https://deb.debian.org/debian-security bullseye-security/main amd64 libarchive13 amd64 3.4.3-2+deb11u5\n414:   404  Not Found [IP: 199.232.162.132 443]\n415: Get:34 https://deb.debian.org/debian bullseye/main amd64 libbrotli1 amd64 1.0.9-2+b2 [279 kB]\n416: Get:35 https://deb.debian.org/debian bullseye/main amd64 libsasl2-modules-db amd64 2.1.27+dfsg-2.1+deb11u1 [69.1 kB]\n417: Get:36 https://deb.debian.org/debian bullseye/main amd64 libsasl2-2 amd64 2.1.27+dfsg-2.1+deb11u1 [106 kB]\n418: Get:37 https://deb.debian.org/debian bullseye/main amd64 libldap-2.4-2 amd64 2.4.57+dfsg-3+deb11u1 [232 kB]\n419: Err:38 https://deb.debian.org/debian-security bullseye-security/main amd64 libnghttp2-14 amd64 1.43.0-1+deb11u3\n420:   404  Not Found [IP: 199.232.162.132 443]\n421: Get:39 https://deb.debian.org/debian bullseye/main amd64 libpsl5 amd64 0.21.0-1.2 [57.3 kB]\n422: Get:40 https://deb.debian.org/debian bullseye/main amd64 librtmp1 amd64 2.4+20151223.gitfa8646d.1-2+b2 [60.8 kB]\n423: Get:41 https://deb.debian.org/debian bullseye/main amd64 libssh2-1 amd64 1.9.0-2+deb11u1 [156 kB]\n424: Err:42 https://deb.debian.org/debian-security bullseye-security/main amd64 libcurl4 amd64 7.74.0-1.3+deb11u16\n425:   404  Not Found [IP: 199.232.162.132 443]\n426: Get:43 https://deb.debian.org/debian bullseye/main amd64 libjsoncpp24 amd64 1.9.4-4 [78.9 kB]\n427: Get:44 https://deb.debian.org/debian bullseye/main amd64 librhash0 amd64 1.4.1-2 [129 kB]\n428: Get:45 https://deb.debian.org/debian bullseye/main amd64 libuv1 amd64 1.40.0-2+deb11u1 [132 kB]\n429: Get:46 https://deb.debian.org/debian bullseye/main amd64 cmake amd64 3.18.4-2+deb11u1 [5593 kB]\n430: Get:47 https://deb.debian.org/debian bullseye/main amd64 libisl23 amd64 0.23-1 [676 kB]\n431: Get:48 https://deb.debian.org/debian bullseye/main amd64 libmpfr6 amd64 4.1.0-3 [2012 kB]\n432: Get:49 https://deb.debian.org/debian bullseye/main amd64 libmpc3 amd64 1.2.0-1 [45.0 kB]\n433: Get:50 https://deb.debian.org/debian bullseye/main amd64 cpp-10 amd64 10.2.1-6 [8528 kB]\n434: Get:51 https://deb.debian.org/debian bullseye/main amd64 libcc1-0 amd64 10.2.1-6 [47.0 kB]\n435: Get:52 https://deb.debian.org/debian bullseye/main amd64 libgomp1 amd64 10.2.1-6 [99.9 kB]\n436: Get:53 https://deb.debian.org/debian bullseye/main amd64 libitm1 amd64 10.2.1-6 [25.8 kB]\n437: Get:54 https://deb.debian.org/debian bullseye/main amd64 libatomic1 amd64 10.2.1-6 [9008 B]\n438: Get:55 https://deb.debian.org/debian bullseye/main amd64 libasan6 amd64 10.2.1-6 [2065 kB]\n439: Get:56 https://deb.debian.org/debian bullseye/main amd64 liblsan0 amd64 10.2.1-6 [828 kB]\n440: Get:57 https://deb.debian.org/debian bullseye/main amd64 libtsan0 amd64 10.2.1-6 [2000 kB]\n441: Get:58 https://deb.debian.org/debian bullseye/main amd64 libubsan1 amd64 10.2.1-6 [777 kB]\n442: Get:59 https://deb.debian.org/debian bullseye/main amd64 libquadmath0 amd64 10.2.1-6 [145 kB]\n443: Get:60 https://deb.debian.org/debian bullseye/main amd64 libgcc-10-dev amd64 10.2.1-6 [2328 kB]\n444: Get:61 https://deb.debian.org/debian bullseye/main amd64 gcc-10 amd64 10.2.1-6 [17.0 MB]\n445: Get:62 https://deb.debian.org/debian bullseye/main amd64 libgfortran5 amd64 10.2.1-6 [727 kB]\n446: Get:63 https://deb.debian.org/debian bullseye/main amd64 libgfortran-10-dev amd64 10.2.1-6 [769 kB]\n447: Err:64 https://deb.debian.org/debian-security bullseye-security/main amd64 libc-dev-bin amd64 2.31-13+deb11u14\n448:   404  Not Found [IP: 199.232.162.132 443]\n449: Err:65 https://deb.debian.org/debian-security bullseye-security/main amd64 linux-libc-dev amd64 5.10.262-1\n450:   404  Not Found [IP: 199.232.162.132 443]\n451: Get:66 https://deb.debian.org/debian bullseye/main amd64 libcrypt-dev amd64 1:4.4.18-4 [104 kB]\n452: Get:67 https://deb.debian.org/debian bullseye/main amd64 libtirpc-dev amd64 1.3.1-1+deb11u1 [191 kB]\n453: Get:68 https://deb.debian.org/debian bullseye/main amd64 libnsl-dev amd64 1.3.0-2 [66.4 kB]\n454: Err:69 https://deb.debian.org/debian-security bullseye-security/main amd64 libc6-dev amd64 2.31-13+deb11u14\n455:   404  Not Found [IP: 199.232.162.132 443]\n456: Get:70 https://deb.debian.org/debian bullseye/main amd64 gfortran-10 amd64 10.2.1-6 [9447 kB]\n457: Err:71 https://deb.debian.org/debian-security bullseye-security/main amd64 libcurl3-gnutls amd64 7.74.0-1.3+deb11u16\n458:   404  Not Found [IP: 199.232.162.132 443]\n459: Get:72 https://deb.debian.org/debian bullseye/main amd64 liberror-perl all 0.17029-1 [31.0 kB]\n460: Err:73 https://deb.debian.org/debian-security bullseye-security/main amd64 git-man all 1:2.30.2-1+deb11u5\n461:   404  Not Found [IP: 199.232.162.132 443]\n462: Err:74 https://deb.debian.org/debian-security bullseye-security/main amd64 git amd64 1:2.30.2-1+deb11u5\n463:   404  Not Found [IP: 199.232.162.132 443]\n464: Get:75 https://deb.debian.org/debian bullseye/main amd64 libnl-3-200 amd64 3.4.0-1+b1 [63.6 kB]\n465: Get:76 https://deb.debian.org/debian bullseye/main amd64 libnl-route-3-200 amd64 3.4.0-1+b1 [161 kB]\n466: Get:77 https://deb.debian.org/debian bullseye/main amd64 libibverbs1 amd64 33.2-1 [59.4 kB]\n467: Get:78 https://deb.debian.org/debian bullseye/main amd64 ibverbs-providers amd64 33.2-1 [253 kB]\n468: Get:79 https://deb.debian.org/debian bullseye/main amd64 libevent-2.1-7 amd64 2.1.12-stable-1 [188 kB]\n469: Get:80 https://deb.debian.org/debian bullseye/main amd64 libevent-core-2.1-7 amd64 2.1.12-stable-1 [139 kB]\n470: Get:81 https://deb.debian.org/debian bullseye/main amd64 libevent-extra-2.1-7 amd64 2.1.12-stable-1 [110 kB]\n471: Get:82 https://deb.debian.org/debian bullseye/main amd64 libevent-pthreads-2.1-7 amd64 2.1.12-stable-1 [57.1 kB]\n472: Get:83 https://deb.debian.org/debian bullseye/main amd64 libevent-openssl-2.1-7 amd64 2.1.12-stable-1 [64.1 kB]\n473: Get:84 https://deb.debian.org/debian bullseye/main amd64 libevent-dev amd64 2.1.12-stable-1 [311 kB]\n474: Get:85 https://deb.debian.org/debian bullseye/main amd64 libpsm-infinipath1 amd64 3.3+20.604758e7-6.1 [169 kB]\n475: Get:86 https://deb.debian.org/debian bullseye/main amd64 libnuma1 amd64 2.0.12-1+b1 [26.3 kB]\n476: Get:87 https://deb.debian.org/debian bullseye/main amd64 libpsm2-2 amd64 11.2.185-1 [181 kB]\n477: Get:88 https://deb.debian.org/debian bullseye/main amd64 librdmacm1 amd64 33.2-1 [68.9 kB]\n478: Get:89 https://deb.debian.org/debian bullseye/main amd64 libfabric1 amd64 1.11.0-2 [521 kB]\n479: Get:90 https://deb.debian.org/debian bullseye/main amd64 libhwloc15 amd64 2.4.1+dfsg-1 [150 kB]\n480: Get:91 https://deb.debian.org/debian bullseye/main amd64 libnuma-dev amd64 2.0.12-1+b1 [39.3 kB]\n481: Get:92 https://deb.debian.org/debian bullseye/main amd64 libltdl7 amd64 2.4.6-15 [391 kB]\n482: Get:93 https://deb.debian.org/debian bullseye/main amd64 libltdl-dev amd64 2.4.6-15 [162 kB]\n483: Get:94 https://deb.debian.org/debian bullseye/main amd64 libhwloc-dev amd64 2.4.1+dfsg-1 [231 kB]\n484: Get:95 https://deb.debian.org/debian bullseye/main amd64 libpciaccess0 amd64 0.16-1 [53.6 kB]\n485: Get:96 https://deb.debian.org/debian bullseye/main amd64 libxau6 amd64 1:1.0.9-1 [19.7 kB]\n486: Get:97 https://deb.debian.org/debian bullseye/main amd64 libxdmcp6 amd64 1:1.1.2-3 [26.3 kB]\n487: Get:98 https://deb.debian.org/debian bullseye/main amd64 libxcb1 amd64 1.14-3 [140 kB]\n488: Get:99 https://deb.debian.org/debian bullseye/main amd64 libx11-data all 2:1.7.2-1+deb11u2 [311 kB]\n489: Get:100 https://deb.debian.org/debian bullseye/main amd64 libx11-6 amd64 2:1.7.2-1+deb11u2 [772 kB]\n490: Get:101 https://deb.debian.org/debian bullseye/main amd64 libxext6 amd64 2:1.3.3-1.1 [52.7 kB]\n491: Err:102 https://deb.debian.org/debian-security bullseye-security/main amd64 libxnvctrl0 amd64 535.309.01-0+deb11u1\n492:   404  Not Found [IP: 199.232.162.132 443]\n493: Get:103 https://deb.debian.org/debian bullseye/main amd64 ocl-icd-libopencl1 amd64 2.2.14-2 [42.5 kB]\n494: Get:104 https://deb.debian.org/debian bullseye/main amd64 libhwloc-plugins amd64 2.4.1+dfsg-1 [21.4 kB]\n495: Get:105 https://deb.debian.org/debian bullseye/main amd64 libnl-3-dev amd64 3.4.0-1+b1 [102 kB]\n496: Get:106 https://deb.debian.org/debian bullseye/main amd64 libnl-route-3-dev amd64 3.4.0-1+b1 [176 kB]\n497: Get:107 https://deb.debian.org/debian bullseye/main amd64 libibverbs-dev amd64 33.2-1 [487 kB]\n498: Get:108 https://deb.debian.org/debian bullseye/main amd64 libjs-jquery all 3.5.1+dfsg+~3.5.5-7 [315 kB]\n499: Get:109 https://deb.debian.org/debian bullseye/main amd64 libjs-jquery-ui all 1.12.1+dfsg-8+deb11u2 [232 kB]\n500: Get:110 https://deb.debian.org/debian bullseye/main amd64 libpmix2 amd64 4.0.0-4.1+deb11u1 [553 kB]\n501: Get:111 https://deb.debian.org/debian bullseye/main amd64 libucx0 amd64 1.10.1~rc1+really.1.10.0-1 [649 kB]\n502: Get:112 https://deb.debian.org/debian bullseye/main amd64 libopenmpi3 amd64 4.1.0-10 [2370 kB]\n503: Get:113 https://deb.debian.org/debian bullseye/main amd64 openmpi-common all 4.1.0-10 [179 kB]\n504: Get:114 https://deb.debian.org/debian bullseye/main amd64 zlib1g-dev amd64 1:1.2.11.dfsg-2+deb11u2 [191 kB]\n505: Get:115 https://deb.debian.org/debian bullseye/main amd64 libpmix-dev amd64 4.0.0-4.1+deb11u1 [655 kB]\n506: Get:116 https://deb.debian.org/debian bullseye/main amd64 openmpi-bin amd64 4.1.0-10 [238 kB]\n507: Get:117 https://deb.debian.org/debian bullseye/main amd64 libopenmpi-dev amd64 4.1.0-10 [1192 kB]\n508: E: Fetched 76.5 MB in 1min 1s (1251 kB/s)\n509: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl-base_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n510: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl-modules-5.32_5.32.1-4%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]\n511: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/glibc/libc6_2.31-13%2bdeb11u14_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n512: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/libperl5.32_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n513: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n514: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/o/openssh/openssh-client_8.4p1-5%2bdeb11u7_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n515: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/i/icu/libicu67_67.1-7%2bdeb11u1_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n516: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/libx/libxml2/libxml2_2.9.10%2bdfsg-6.7%2bdeb11u10_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n517: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/liba/libarchive/libarchive13_3.4.3-2%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n518: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/n/nghttp2/libnghttp2-14_1.43.0-1%2bdeb11u3_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n519: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/c/curl/libcurl4_7.74.0-1.3%2bdeb11u16_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n520: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/glibc/libc-dev-bin_2.31-13%2bdeb11u14_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n521: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/l/linux/linux-libc-dev_5.10.262-1_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n522: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/glibc/libc6-dev_2.31-13%2bdeb11u14_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n523: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/c/curl/libcurl3-gnutls_7.74.0-1.3%2bdeb11u16_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n524: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git-man_2.30.2-1%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]\n525: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git_2.30.2-1%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n526: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/n/nvidia-settings/libxnvctrl0_535.309.01-0%2bdeb11u1_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n527: E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?\n528: Hit:1 https://deb.debian.org/debian bullseye InRelease\n529: Hit:2 https://deb.debian.org/debian-security bullseye-security InRelease\n530: Hit:3 https://deb.debian.org/debian bullseye-updates InRelease\n531: Reading package lists...\n532: Reading package lists...\n586:   libpsm2-2 libquadmath0 librdmacm1 librhash0 librtmp1 libsasl2-2\n587:   libsasl2-modules-db libsigsegv2 libssh2-1 libtirpc-dev libtsan0 libubsan1\n588:   libucx0 libuv1 libx11-6 libx11-data libxau6 libxcb1 libxdmcp6 libxext6\n589:   libxml2 libxnvctrl0 linux-libc-dev m4 ocl-icd-libopencl1 openmpi-bin\n590:   openmpi-common openssh-client perl perl-modules-5.32 procps zlib1g-dev\n591: The following packages will be upgraded:\n592:   libc6 libncursesw6 libtinfo6 perl-base zlib1g\n593: 5 upgraded, 112 newly installed, 0 to remove and 45 not upgraded.\n594: Need to get 35.0 MB/112 MB of archives.\n595: After this operation, 435 MB of additional disk space will be used.\n596: Err:1 https://deb.debian.org/debian-security bullseye-security/main amd64 perl-base amd64 5.32.1-4+deb11u5\n597:   404  Not Found [IP: 199.232.162.132 443]\n598: Err:2 https://deb.debian.org/debian-security bullseye-security/main amd64 perl-modules-5.32 all 5.32.1-4+deb11u5\n599:   404  Not Found [IP: 199.232.162.132 443]\n600: Err:3 https://deb.debian.org/debian-security bullseye-security/main amd64 libc6 amd64 2.31-13+deb11u14\n601:   404  Not Found [IP: 199.232.162.132 443]\n602: Err:4 https://deb.debian.org/debian-security bullseye-security/main amd64 libperl5.32 amd64 5.32.1-4+deb11u5\n603:   404  Not Found [IP: 199.232.162.132 443]\n604: Err:5 https://deb.debian.org/debian-security bullseye-security/main amd64 perl amd64 5.32.1-4+deb11u5\n605:   404  Not Found [IP: 199.232.162.132 443]\n606: Err:6 https://deb.debian.org/debian-security bullseye-security/main amd64 openssh-client amd64 1:8.4p1-5+deb11u7\n607:   404  Not Found [IP: 199.232.162.132 443]\n608: Err:7 https://deb.debian.org/debian-security bullseye-security/main amd64 libicu67 amd64 67.1-7+deb11u1\n609:   404  Not Found [IP: 199.232.162.132 443]\n610: Err:8 https://deb.debian.org/debian-security bullseye-security/main amd64 libxml2 amd64 2.9.10+dfsg-6.7+deb11u10\n611:   404  Not Found [IP: 199.232.162.132 443]\n612: Err:9 https://deb.debian.org/debian-security bullseye-security/main amd64 libarchive13 amd64 3.4.3-2+deb11u5\n613:   404  Not Found [IP: 199.232.162.132 443]\n614: Err:10 https://deb.debian.org/debian-security bullseye-security/main amd64 libnghttp2-14 amd64 1.43.0-1+deb11u3\n615:   404  Not Found [IP: 199.232.162.132 443]\n616: Err:11 https://deb.debian.org/debian-security bullseye-security/main amd64 libcurl4 amd64 7.74.0-1.3+deb11u16\n617:   404  Not Found [IP: 199.232.162.132 443]\n618: Err:12 https://deb.debian.org/debian-security bullseye-security/main amd64 libc-dev-bin amd64 2.31-13+deb11u14\n619:   404  Not Found [IP: 199.232.162.132 443]\n620: Err:13 https://deb.debian.org/debian-security bullseye-security/main amd64 linux-libc-dev amd64 5.10.262-1\n621:   404  Not Found [IP: 199.232.162.132 443]\n622: Err:14 https://deb.debian.org/debian-security bullseye-security/main amd64 libc6-dev amd64 2.31-13+deb11u14\n623:   404  Not Found [IP: 199.232.162.132 443]\n624: Err:15 https://deb.debian.org/debian-security bullseye-security/main amd64 libcurl3-gnutls amd64 7.74.0-1.3+deb11u16\n625:   404  Not Found [IP: 199.232.162.132 443]\n626: Err:16 https://deb.debian.org/debian-security bullseye-security/main amd64 git-man all 1:2.30.2-1+deb11u5\n627:   404  Not Found [IP: 199.232.162.132 443]\n628: Err:17 https://deb.debian.org/debian-security bullseye-security/main amd64 git amd64 1:2.30.2-1+deb11u5\n629:   404  Not Found [IP: 199.232.162.132 443]\n630: Err:18 https://deb.debian.org/debian-security bullseye-security/main amd64 libxnvctrl0 amd64 535.309.01-0+deb11u1\n631:   404  Not Found [IP: 199.232.162.132 443]\n632: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl-base_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n633: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl-modules-5.32_5.32.1-4%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]\n634: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/glibc/libc6_2.31-13%2bdeb11u14_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n635: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/libperl5.32_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n636: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n637: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/o/openssh/openssh-client_8.4p1-5%2bdeb11u7_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n638: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/i/icu/libicu67_67.1-7%2bdeb11u1_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n639: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/libx/libxml2/libxml2_2.9.10%2bdfsg-6.7%2bdeb11u10_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n640: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/liba/libarchive/libarchive13_3.4.3-2%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n641: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/n/nghttp2/libnghttp2-14_1.43.0-1%2bdeb11u3_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n642: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/c/curl/libcurl4_7.74.0-1.3%2bdeb11u16_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n643: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/glibc/libc-dev-bin_2.31-13%2bdeb11u14_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n644: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/l/linux/linux-libc-dev_5.10.262-1_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n645: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/glibc/libc6-dev_2.31-13%2bdeb11u14_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n646: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/c/curl/libcurl3-gnutls_7.74.0-1.3%2bdeb11u16_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n647: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git-man_2.30.2-1%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]\n648: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git_2.30.2-1%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n649: E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/n/nvidia-settings/libxnvctrl0_535.309.01-0%2bdeb11u1_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\n650: E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
+    "failure_detail": "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git_2.30.2-1%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/n/nvidia-settings/libxnvctrl0_535.309.01-0%2bdeb11u1_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
+    "build_context": {},
+    "log_path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/run.log",
+    "output_truncated": false,
+    "log_truncated": false,
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-7c3f9a4b4e2c4120a6bba6a62d02d92b",
+        "kind": "command_output",
+        "name": "builder-01-explore-step-03-install-evidence-system-tools",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/evidence/evidence-7c3f9a4b4e2c4120a6bba6a62d02d92b.txt",
+        "sha256": "9604ae9dda0303e2fc3bb618bb86cfc7568754dfdbc7eb0c46cfd5cb5bbf83b1",
+        "bytes": 51423,
+        "original_bytes": 51423,
+        "truncated": false,
+        "command_log_part": 1,
+        "command_log_parts": 1,
+        "source_output_truncated": false
+      }
+    ],
+    "failed_command": {
+      "id": "install-evidence-system-tools",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin))",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "version-source-git"
+      ]
+    },
+    "bootstrap_phase": null,
+    "execution_environment": {
+      "base_image": "python:3.10.6-slim-bullseye@sha256:dff7fd9200421a8c65e020af221a21c8aab784c5c8a8d55c64a095b645209d77",
+      "platform": "linux/amd64",
+      "provisioning_dns": [
+        "202.120.80.2"
+      ],
+      "provisioning_policy": {
+        "user": "0:0",
+        "exploration_no_new_privileges": true,
+        "scope": "bootstrap_installation_and_constructed_image",
+        "owner": "controller"
+      },
+      "installation_cache": {
+        "volume": null,
+        "volumes": {
+          "pip": "repo-env-agent-install-f9d03eea7a1b8a6fe3f17d26a4d8f11f-pip",
+          "uv": "repo-env-agent-install-f9d03eea7a1b8a6fe3f17d26a4d8f11f-uv",
+          "poetry": "repo-env-agent-install-f9d03eea7a1b8a6fe3f17d26a4d8f11f-poetry",
+          "apt": "repo-env-agent-install-f9d03eea7a1b8a6fe3f17d26a4d8f11f-apt"
+        },
+        "reused": true,
+        "layout": "installer_directories_v2",
+        "policy": "shared",
+        "contents": "installer_downloads_and_built_artifacts"
+      },
+      "os_release": {
+        "PRETTY_NAME": "Debian GNU/Linux 11 (bullseye)",
+        "VERSION_ID": "11",
+        "VERSION_CODENAME": "bullseye",
+        "ID": "debian"
+      },
+      "inventories": [
+        {
+          "python": "/opt/venv/bin/python",
+          "source": "main_interpreter_fallback",
+          "fallback": true,
+          "roles": [
+            "project_fallback"
+          ],
+          "ownership_status": "candidate_until_probe",
+          "available": false,
+          "probe": {
+            "returncode": 127,
+            "timed_out": false,
+            "cancelled": false,
+            "timeout_reason": null,
+            "output_truncated": false,
+            "log_truncated": false,
+            "duration_seconds": 0.038,
+            "evidence_artifact": {
+              "artifact_id": "evidence-ed2256298dcb4341b41e5dbeb85500cc",
+              "kind": "package_inventory_probe",
+              "name": "builder-01-explore-failed-package-inventory-1",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/evidence/evidence-ed2256298dcb4341b41e5dbeb85500cc.txt",
+              "sha256": "6e70fdcde8d7e59ef87f2e3616b6d3f61ea31fdb5078569c98a24a2ed0b9e8d5",
+              "bytes": 157,
+              "original_bytes": 157,
+              "truncated": false
+            },
+            "error": "probe_execution_failed"
+          }
+        }
+      ],
+      "dependency_syntax": [],
+      "installation_candidate_plan_sha256": "ad302ea94d9560c672099657e7aca746803825ea0591eae2d6b849430b695c7b",
+      "installation_steps": [
+        {
+          "origin_candidate_plan_sha256": "ad302ea94d9560c672099657e7aca746803825ea0591eae2d6b849430b695c7b",
+          "step_prefix_sha256": "33660052461cf0d36f9d9b8c63225bb4c914f71d2bdf43add1126a17b0acf215",
+          "step_index": 0,
+          "step": {
+            "id": "prepare-build-wheel-directory",
+            "command": "mkdir -p /opt/env-agent-wheels",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.105,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-459e6fc7a35f48b1ab3196798d773766",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/evidence/evidence-459e6fc7a35f48b1ab3196798d773766.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "ad302ea94d9560c672099657e7aca746803825ea0591eae2d6b849430b695c7b",
+          "step_prefix_sha256": "8f6b0ef8b01414cc00dd471f8eaf518196c30b191c637801220de879ade72596",
+          "step_index": 1,
+          "step": {
+            "id": "configure-debian-https",
+            "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-02-configure-debian-https",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.19,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-5d4827c8c04043f1b10e87a928802c67",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-02-configure-debian-https",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/evidence/evidence-5d4827c8c04043f1b10e87a928802c67.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "ad302ea94d9560c672099657e7aca746803825ea0591eae2d6b849430b695c7b",
+          "step_prefix_sha256": "5ff7f84ec990de4f06a9ab50259a54f7533fbdf225a13ad00035067b3d028a9b",
+          "step_index": 2,
+          "step": {
+            "id": "install-evidence-system-tools",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin))",
+            "cwd": ".",
+            "env": {},
+            "provides": [
+              "version-source-git"
+            ]
+          },
+          "command_name": "builder-01-explore-step-03-install-evidence-system-tools",
+          "returncode": 100,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 81.136,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-7c3f9a4b4e2c4120a6bba6a62d02d92b",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-03-install-evidence-system-tools",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/evidence/evidence-7c3f9a4b4e2c4120a6bba6a62d02d92b.txt",
+              "sha256": "9604ae9dda0303e2fc3bb618bb86cfc7568754dfdbc7eb0c46cfd5cb5bbf83b1",
+              "bytes": 51423,
+              "original_bytes": 51423,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        }
+      ],
+      "preparation_checkpoint": {
+        "image": "repo-env-agent:checkpoint-a726ca991477",
+        "completed_steps": 2,
+        "candidate_plan_sha256": "ad302ea94d9560c672099657e7aca746803825ea0591eae2d6b849430b695c7b",
+        "scope": "successful_preparation_prefix"
+      }
+    },
+    "critic": {
+      "category": "external_endpoint",
+      "retryable": true,
+      "diagnosis": "The APT index selected a package archive unavailable at the download endpoint.",
+      "suggested_action": "Refresh signed indexes for the configured suite before repairing dpkg. If the archive still fails, inspect the mirror or proxy and use an evidenced HTTPS publisher endpoint for the same suite and architecture, retaining signature checks.",
+      "http_status": 404,
+      "evidence": "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/n/nvidia-settings/libxnvctrl0_535.309.01-0%2bdeb11u1_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+      "source": "deterministic_critic",
+      "component": "environment",
+      "confidence": "evidence_matched",
+      "recovery_route": "repair_environment"
+    },
+    "transport_history": [],
+    "transport_evidence": {
+      "failed_packages": [
+        "perl-base",
+        "perl-modules-5.32",
+        "libc6",
+        "libperl5.32",
+        "perl",
+        "openssh-client",
+        "libicu67",
+        "libxml2",
+        "libarchive13",
+        "libnghttp2-14",
+        "libcurl4",
+        "libc-dev-bin",
+        "linux-libc-dev",
+        "libc6-dev",
+        "libcurl3-gnutls",
+        "git-man"
+      ],
+      "interruptions": [
+        "Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl-base_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl-modules-5.32_5.32.1-4%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/glibc/libc6_2.31-13%2bdeb11u14_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/libperl5.32_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/o/openssh/openssh-client_8.4p1-5%2bdeb11u7_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/i/icu/libicu67_67.1-7%2bdeb11u1_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/libx/libxml2/libxml2_2.9.10%2bdfsg-6.7%2bdeb11u10_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/glibc/libc-dev-bin_2.31-13%2bdeb11u14_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/l/linux/linux-libc-dev_5.10.262-1_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/glibc/libc6-dev_2.31-13%2bdeb11u14_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/c/curl/libcurl3-gnutls_7.74.0-1.3%2bdeb11u16_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git-man_2.30.2-1%2bdeb11u5_all.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git_2.30.2-1%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/n/nvidia-settings/libxnvctrl0_535.309.01-0%2bdeb11u1_amd64.deb  404  Not Found [IP: 199.232.162.132 443]",
+        "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/p/perl/perl-base_5.32.1-4%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]"
+      ],
+      "incomplete_reads": [],
+      "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+      "detail": "E: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/g/git/git_2.30.2-1%2bdeb11u5_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Failed to fetch https://deb.debian.org/debian-security/pool/updates/main/n/nvidia-settings/libxnvctrl0_535.309.01-0%2bdeb11u1_amd64.deb  404  Not Found [IP: 199.232.162.132 443]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
+      "proxy_failure": false,
+      "apt_state_incomplete": false
+    },
+    "last_activity": {
+      "network_rx_bytes": 86447328,
+      "write_bytes": 105455616,
+      "cpu_ticks": 7,
+      "active_files": [],
+      "network_bytes_per_second": 532379,
+      "activity_observed": true,
+      "summary": "网络接收 0.53 MB/s"
+    },
+    "timeout_reason": null,
+    "transport_repair_requested": null,
+    "transport_retries_exhausted": false,
+    "exploration_runs": 1,
+    "repair_routing": {
+      "allowed": true,
+      "owner": "builder",
+      "reason": "diagnose_environment_with_llm"
+    },
+    "diagnostic_sources": [
+      {
+        "source_id": "evidence-7c3f9a4b4e2c4120a6bba6a62d02d92b",
+        "label": "failed-installation-command:part:1/1",
+        "context": {
+          "stage": "provisioning",
+          "step": {
+            "id": "install-evidence-system-tools",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake git libopenmpi-dev openmpi-bin))",
+            "cwd": ".",
+            "env": {},
+            "provides": [
+              "version-source-git"
+            ]
+          },
+          "returncode": 100,
+          "timed_out": false,
+          "execution_environment": {
+            "base_image": "python:3.10.6-slim-bullseye@sha256:dff7fd9200421a8c65e020af221a21c8aab784c5c8a8d55c64a095b645209d77",
+            "platform": "linux/amd64",
+            "os_release": {
+              "PRETTY_NAME": "Debian GNU/Linux 11 (bullseye)",
+              "VERSION_ID": "11",
+              "VERSION_CODENAME": "bullseye",
+              "ID": "debian"
+            },
+            "interpreters": [
+              {
+                "python": "/opt/venv/bin/python",
+                "source": "main_interpreter_fallback",
+                "fallback": true,
+                "roles": [
+                  "project_fallback"
+                ],
+                "ownership_status": "candidate_until_probe",
+                "available": false,
+                "probe": {
+                  "returncode": 127,
+                  "timed_out": false,
+                  "cancelled": false,
+                  "timeout_reason": null,
+                  "output_truncated": false,
+                  "log_truncated": false,
+                  "duration_seconds": 0.038,
+                  "evidence_artifact": {
+                    "artifact_id": "evidence-ed2256298dcb4341b41e5dbeb85500cc",
+                    "kind": "package_inventory_probe",
+                    "name": "builder-01-explore-failed-package-inventory-1",
+                    "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-ukri-excalibur-run-2/logs/evidence/evidence-ed2256298dcb4341b41e5dbeb85500cc.txt",
+                    "sha256": "6e70fdcde8d7e59ef87f2e3616b6d3f61ea31fdb5078569c98a24a2ed0b9e8d5",
+                    "bytes": 157,
+                    "original_bytes": 157,
+                    "truncated": false
+                  },
+                  "error": "probe_execution_failed"
+                },
+                "python_metadata": null
+              }
+            ]
+          },
+          "command_log_part": 1,
+          "command_log_parts": 1
+        },
+        "candidate_plan_sha256": "ad302ea94d9560c672099657e7aca746803825ea0591eae2d6b849430b695c7b",
+        "source_complete": true
+      }
+    ],
+    "candidate_plan_sha256": "ad302ea94d9560c672099657e7aca746803825ea0591eae2d6b849430b695c7b"
+  },
+  "execution_index": 1
+}
