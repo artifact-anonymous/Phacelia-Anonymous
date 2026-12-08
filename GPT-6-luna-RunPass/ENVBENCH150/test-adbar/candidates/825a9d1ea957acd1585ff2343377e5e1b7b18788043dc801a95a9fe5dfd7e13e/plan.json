@@ -1,0 +1,185 @@
+{
+  "python_version": "3.7",
+  "manager": "pip",
+  "rationale": "The only failure is the redirect request receiving HTTP 403. Run documented Httpbun locally with its redirect allowlist and route httpbun.com through a TLS proxy using a CA:FALSE certificate with that hostname, preserving hostname verification and the existing tests.",
+  "tool_versions": {
+    "pip": "24.0",
+    "pytest": "7.4.4"
+  },
+  "env": {
+    "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "PIP_CACHE_DIR": "/opt/env-agent-cache/pip",
+    "PIP_DEFAULT_TIMEOUT": "120",
+    "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+    "PIP_FIND_LINKS": "/opt/env-agent-wheels /opt/env-agent-inputs/wheels",
+    "PIP_NO_CACHE_DIR": "",
+    "PIP_NO_INPUT": "1",
+    "PIP_RETRIES": "5",
+    "POETRY_CACHE_DIR": "/opt/env-agent-cache/poetry",
+    "SHELL": "/bin/bash",
+    "UV_CACHE_DIR": "/opt/env-agent-cache/uv",
+    "UV_NO_CACHE": "false",
+    "VIRTUAL_ENV": "/opt/venv"
+  },
+  "steps": [
+    {
+      "id": "prepare-build-wheel-directory",
+      "command": "mkdir -p /opt/env-agent-wheels",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==24.0 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "create-project-env",
+      "command": "/usr/local/bin/python -m venv /opt/venv",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "ci-test-prereq-01",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --upgrade setuptools wheel",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "ci-step:2"
+      ]
+    },
+    {
+      "id": "ci-test-prereq-02",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "ci-step:6"
+      ]
+    },
+    {
+      "id": "install-openssl-for-test-certificate",
+      "command": "apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 update && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 install -y --no-install-recommends openssl",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-httpbun-tls-proxy",
+      "command": "install -d /opt/env-agent-service-config && openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 365 -keyout /opt/env-agent-service-config/httpbun.key -out /opt/env-agent-service-config/httpbun.crt -subj /CN=httpbun.com -addext 'subjectAltName=DNS:httpbun.com' -addext 'basicConstraints=critical,CA:FALSE' -addext 'keyUsage=critical,digitalSignature,keyEncipherment' -addext 'extendedKeyUsage=serverAuth' && cat > /opt/env-agent-service-config/default.conf <<'NGINX'\nserver {\n    listen 443 ssl;\n    server_name httpbun.com;\n    ssl_certificate /etc/nginx/certs/httpbun.crt;\n    ssl_certificate_key /etc/nginx/certs/httpbun.key;\n    location / {\n        proxy_pass http://httpbun-backend:80;\n        proxy_set_header Host $http_host;\n        proxy_set_header X-Forwarded-Proto https;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_redirect off;\n    }\n}\nNGINX\n/opt/venv/bin/python - <<'PY'\nfrom pathlib import Path\nimport certifi\nbundle = Path('/opt/venv/lib/python3.7/site-packages/certifi/cacert.pem')\nif Path(certifi.where()) != bundle:\n    raise RuntimeError('certifi trust-store path differs from the expected project path')\ncertificate = Path('/opt/env-agent-service-config/httpbun.crt').read_bytes()\ncontents = bundle.read_bytes()\nif certificate not in contents:\n    bundle.write_bytes(contents.rstrip(b'\\n') + b'\\n' + certificate)\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "ci-test-prereq-03",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install flake8",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "ci-step:9"
+      ]
+    },
+    {
+      "id": "ci-test-prereq-04",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pytest pytest-cov --constraint /opt/env-agent-inputs/constraints-5e9e782492abe769.txt",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "ci-step:10"
+      ]
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '7']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.6']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-ensure-pytest",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==7.4.4']))\nraise SystemExit(result.returncode)\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && cp -a /opt/env-agent-inputs/wheels/. /opt/env-agent-wheels/ # frozen-wheel-recipe:e16f78aac3fdca847907444a97304f8f0eefd387b918a9c294faeb7592af7148",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "make-root-output-path-uncreatable",
+      "command": "rm -rf /root/forbidden && chmod 0555 /root",
+      "cwd": ".",
+      "env": {}
+    }
+  ],
+  "test": {
+    "python": "/opt/venv/bin/python",
+    "cwd": ".",
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "runner": "command",
+    "command": "pytest --cov=./ --cov-report=xml",
+    "per_test_timeout": 120,
+    "env": {},
+    "service_network": "dns",
+    "services": [
+      {
+        "name": "httpbun-backend",
+        "image": "sharat87/httpbun@sha256:a148af533afd5753142860c07e5e24489c22bb00396593c80052fd21fd425472",
+        "env": {
+          "HTTPBUN_ALLOWED_REDIRECT_DOMAINS": "example.org,httpbun.com"
+        },
+        "command": [],
+        "ready": [],
+        "timeout": 120,
+        "ready_ports": [
+          80
+        ]
+      },
+      {
+        "name": "httpbun-tls-proxy",
+        "image": "nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+        "env": {},
+        "command": [
+          "nginx",
+          "-g",
+          "daemon off;"
+        ],
+        "ready": [],
+        "timeout": 120,
+        "depends_on": {
+          "httpbun-backend": "service_started"
+        },
+        "aliases": [
+          "httpbun.com"
+        ],
+        "ready_ports": [
+          443
+        ],
+        "prepared_files": [
+          {
+            "source": "/opt/env-agent-service-config/default.conf",
+            "target": "/etc/nginx/conf.d/default.conf"
+          },
+          {
+            "source": "/opt/env-agent-service-config/httpbun.crt",
+            "target": "/etc/nginx/certs/httpbun.crt"
+          },
+          {
+            "source": "/opt/env-agent-service-config/httpbun.key",
+            "target": "/etc/nginx/certs/httpbun.key"
+          }
+        ]
+      }
+    ]
+  },
+  "warnings": [
+    "The unchanged redirect probe also requests example.org; outbound availability remains to be verified.",
+    "Uses self-hosted external test services in the isolated Docker network: httpbun-backend, httpbun-tls-proxy."
+  ]
+}

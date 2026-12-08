@@ -1,0 +1,90 @@
+{
+  "id": "chatcmpl-EZW4hyIvpsJzRC4AgHZrII2nw10p2",
+  "choices": [
+    {
+      "message": {
+        "role": "assistant",
+        "content": "{\"python_version\": \"3.7\", \"manager\": \"pip\", \"rationale\": \"The sole failure is an HTTP 403 from httpbun.com rejecting the test's redirect to example.org. The documented Httpbun self-hosting recipe provides the real endpoint and supports configuring its redirect allowlist. A local TLS proxy serves the unchanged HTTPS URL; its self-signed, non-CA certificate is trusted as a leaf for httpbun.com while hostname verification and the existing CA roots remain intact. The original test command and scope are preserved; the service strategy still requires validation.\", \"warnings\": [\"Httpbun's documented image reference is untagged; the controller must pin its pulled digest.\"], \"env\": {\"PATH\": \"/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin\", \"PIP_CACHE_DIR\": \"/opt/env-agent-cache/pip\", \"PIP_DEFAULT_TIMEOUT\": \"120\", \"PIP_DISABLE_PIP_VERSION_CHECK\": \"1\", \"PIP_FIND_LINKS\": \"/opt/env-agent-wheels\", \"PIP_NO_CACHE_DIR\": \"\", \"PIP_NO_INPUT\": \"1\", \"PIP_RETRIES\": \"5\", \"POETRY_CACHE_DIR\": \"/opt/env-agent-cache/poetry\", \"SHELL\": \"/bin/bash\", \"UV_CACHE_DIR\": \"/opt/env-agent-cache/uv\", \"UV_NO_CACHE\": \"false\", \"VIRTUAL_ENV\": \"/opt/venv\"}, \"steps\": [{\"id\": \"prepare-build-wheel-directory\"}, {\"id\": \"bootstrap-pip\"}, {\"id\": \"create-project-env\"}, {\"id\": \"ci-test-prereq-01\"}, {\"id\": \"ci-test-prereq-02\"}, {\"id\": \"ci-test-prereq-03\"}, {\"id\": \"ci-test-prereq-04\"}, {\"id\": \"controller-verify-python\"}, {\"id\": \"controller-ensure-pytest\"}, {\"id\": \"prepare-build-wheels\"}, {\"id\": \"make-root-output-path-uncreatable\"}, {\"id\": \"install-openssl-for-service-certificate\", \"command\": \"apt-get update && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 install -y --no-install-recommends openssl\", \"cwd\": \".\", \"env\": {}}, {\"id\": \"prepare-httpbun-tls-service\", \"command\": \"install -d /opt/env-agent-service-config/certs /opt/env-agent-service-config/nginx && openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 365 -keyout /opt/env-agent-service-config/certs/httpbun.key -out /opt/env-agent-service-config/certs/httpbun.pem -subj /CN=httpbun.com -addext 'subjectAltName=DNS:httpbun.com' -addext 'basicConstraints=critical,CA:FALSE' -addext 'keyUsage=critical,digitalSignature,keyEncipherment' -addext 'extendedKeyUsage=serverAuth' && chmod 600 /opt/env-agent-service-config/certs/httpbun.key && cat > /opt/env-agent-service-config/nginx/httpbun.conf <<'EOF'\\nserver {\\n    listen 443 ssl;\\n    server_name httpbun.com;\\n    ssl_certificate /etc/nginx/certs/httpbun.pem;\\n    ssl_certificate_key /etc/nginx/certs/httpbun.key;\\n    location / {\\n        proxy_http_version 1.1;\\n        proxy_set_header Host $host;\\n        proxy_set_header X-Real-IP $remote_addr;\\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\\n        proxy_set_header X-Forwarded-Proto https;\\n        proxy_pass http://httpbun-backend:80;\\n    }\\n}\\nEOF\\n/opt/venv/bin/python - <<'PY'\\nimport certifi\\nfrom pathlib import Path\\nbundle = Path('/opt/venv/lib/python3.7/site-packages/certifi/cacert.pem')\\nif certifi.where() != str(bundle):\\n    raise RuntimeError('Unexpected certifi trust-store path: ' + certifi.where())\\npem = Path('/opt/env-agent-service-config/certs/httpbun.pem').read_text()\\ncontents = bundle.read_text()\\nif pem not in contents:\\n    with bundle.open('a') as stream:\\n        stream.write('\\\\n' + pem)\\nPY\", \"cwd\": \".\", \"env\": {}}], \"test\": {\"python\": \"/opt/venv/bin/python\", \"cwd\": \".\", \"roots\": [\"tests\"], \"imports\": [], \"runner\": \"command\", \"command\": \"pytest --cov=./ --cov-report=xml\", \"per_test_timeout\": 120, \"env\": {}, \"services\": [{\"name\": \"httpbun-backend\", \"image\": \"sharat87/httpbun\", \"env\": {\"HTTPBUN_ALLOWED_REDIRECT_DOMAINS\": \"example.org\"}, \"command\": [], \"ready\": [], \"timeout\": 120, \"bootstrap\": [], \"init\": [], \"ready_ports\": [80]}, {\"name\": \"httpbun-tls-proxy\", \"image\": \"nginx:1.27.5-alpine\", \"env\": {}, \"command\": [\"nginx\", \"-g\", \"daemon off;\"], \"ready\": [], \"timeout\": 120, \"bootstrap\": [], \"init\": [], \"aliases\": [\"httpbun.com\"], \"prepared_files\": [{\"source\": \"/opt/env-agent-service-config/certs/httpbun.pem\", \"target\": \"/etc/nginx/certs/httpbun.pem\"}, {\"source\": \"/opt/env-agent-service-config/certs/httpbun.key\", \"target\": \"/etc/nginx/certs/httpbun.key\"}, {\"source\": \"/opt/env-agent-service-config/nginx/httpbun.conf\", \"target\": \"/etc/nginx/conf.d/httpbun.conf\"}], \"ready_ports\": [443], \"depends_on\": {\"httpbun-backend\": \"service_healthy\"}}], \"service_network\": \"dns\"}, \"service_hypotheses\": [{\"name\": \"httpbun-backend\", \"reason\": \"The test receives a 403 from the hosted endpoint's redirect policy. The project documents self-hosting Httpbun and this port-80 container invocation; the configured allowlist permits the test's example.org redirect.\", \"evidence\": \"docker run -p 80:80 sharat87/httpbun\"}, {\"name\": \"httpbun-tls-proxy\", \"reason\": \"The unchanged test requests https://httpbun.com while the documented local Httpbun container serves port 80. A real TLS reverse proxy routes that hostname to the local service.\", \"evidence\": \"reverse proxies (like the Caddy instance fronting httpbun.com) handle per HTTP spec — they will be stripped or rewritten by the proxy.\"}]}",
+        "refusal": null,
+        "annotations": []
+      },
+      "finish_reason": "stop",
+      "content_filter_results": {
+        "hate": {
+          "filtered": false,
+          "severity": "safe"
+        },
+        "protected_material_code": {
+          "detected": false,
+          "filtered": false
+        },
+        "protected_material_text": {
+          "detected": false,
+          "filtered": false
+        },
+        "self_harm": {
+          "filtered": false,
+          "severity": "safe"
+        },
+        "sexual": {
+          "filtered": false,
+          "severity": "safe"
+        },
+        "violence": {
+          "filtered": false,
+          "severity": "safe"
+        }
+      },
+      "index": 0,
+      "logprobs": null
+    }
+  ],
+  "created": 1792133483,
+  "model": "gpt-6-luna-2026-09-22",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 45131,
+    "completion_tokens": 8607,
+    "total_tokens": 53738,
+    "completion_tokens_details": {
+      "audio_tokens": 0,
+      "reasoning_tokens": 6870
+    },
+    "prompt_tokens_details": {
+      "audio_tokens": 0,
+      "cache_write_tokens": 40438,
+      "cached_tokens": 4690
+    }
+  },
+  "routing": {
+    "serving_pipereplica": "d20260919004646-c8e14226-prefill-r3-dp0-prefill"
+  },
+  "prompt_filter_results": [
+    {
+      "prompt_index": 0,
+      "content_filter_results": {
+        "hate": {
+          "filtered": false,
+          "severity": "safe"
+        },
+        "jailbreak": {
+          "detected": false,
+          "filtered": false
+        },
+        "self_harm": {
+          "filtered": false,
+          "severity": "safe"
+        },
+        "sexual": {
+          "filtered": false,
+          "severity": "safe"
+        },
+        "violence": {
+          "filtered": false,
+          "severity": "safe"
+        }
+      }
+    }
+  ],
+  "service_tier": "default"
+}
