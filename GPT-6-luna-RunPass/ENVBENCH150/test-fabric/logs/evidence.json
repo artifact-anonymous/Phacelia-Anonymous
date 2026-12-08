@@ -1,0 +1,1042 @@
+{
+  "schema_version": 1,
+  "files": {
+    "setup.py": "#!/usr/bin/env python\n\nimport os\nimport setuptools\n\n# Enable the option of building/installing Fabric 2.x as \"fabric2\". This allows\n# users migrating from 1.x to 2.x to have both in the same process space and\n# migrate piecemeal.\n#\n# NOTE: this requires some irritating tomfoolery; to wit:\n# - the repo has a fabric2/ symlink to fabric/ so that things looking for\n# fabric2/<whatever> will find it OK, whether that's code in here or deeper in\n# setuptools/wheel/etc\n# - wheels do _not_ execute this on install, only on generation, so maintainers\n# just build wheels with the env var below turned on, and those wheels install\n# 'fabric2' no problem\n# - sdists execute this _both_ on package creation _and_ on install, so the env\n# var only helps with inbound package metadata; on install by a user, if they\n# don't have the env var, they'd end up with errors because this file tries to\n# look in fabric/, not fabric2/\n# - thus, we use a different test that looks locally to see if only one dir\n# is present, and that overrides the env var test.\n#\n# See also sites/www/installing.txt.\n\nenv_wants_v2 = os.environ.get(\"PACKAGE_AS_FABRIC2\", False)\n\nhere = os.path.abspath(os.path.dirname(__file__))\nfabric2_present = os.path.isdir(os.path.join(here, \"fabric2\"))\nfabric_present = os.path.isdir(os.path.join(here, \"fabric\"))\nonly_v2_present = fabric2_present and not fabric_present\n\npackage_name = \"fabric\"\nbinary_name = \"fab\"\nif env_wants_v2 or only_v2_present:\n    package_name = \"fabric2\"\n    binary_name = \"fab2\"\npackages = setuptools.find_packages(\n    include=[package_name, \"{}.*\".format(package_name)]\n)\n\n# Version info -- read without importing\n_locals = {}\nwith open(os.path.join(package_name, \"_version.py\")) as fp:\n    exec(fp.read(), None, _locals)\nversion = _locals[\"__version__\"]\n\nsetuptools.setup(\n    name=package_name,\n    version=version,\n    description=\"High level SSH command execution\",\n    license=\"BSD\",\n    long_description=open(\"README.rst\").read(),\n    author=\"Jeff Forcier\",\n    author_email=\"jeff@bitprophet.org\",\n    url=\"https://fabfile.org\",\n    project_urls={\n        \"Docs\": \"https://docs.fabfile.org\",\n        \"Source\": \"https://github.com/fabric/fabric\",\n        \"Issues\": \"https://github.com/fabric/fabric/issues\",\n        \"Changelog\": \"https://www.fabfile.org/changelog.html\",\n        \"CI\": \"https://app.circleci.com/pipelines/github/fabric/fabric\",\n        \"Twitter\": \"https://twitter.com/pyfabric\",\n    },\n    python_requres=\">=3.6\",\n    install_requires=[\n        \"invoke>=2.0\",\n        \"paramiko>=2.4\",\n        \"decorator>=5\",\n        \"deprecated>=1.2\",\n    ],\n    extras_require={\n        # For folks who want to use fabric.testing package, eg\n        # MockRemote/MockSFTP\n        \"testing\": [],  # no longer (for now?) needs anything special\n        # For folks who want to use fabric.testing.fixtures' pytest fixtures\n        \"pytest\": [\"pytest>=7\"],\n    },\n    packages=packages,\n    entry_points={\n        \"console_scripts\": [\n            \"{} = {}.main:program.run\".format(binary_name, package_name)\n        ]\n    },\n    classifiers=[\n        \"Development Status :: 5 - Production/Stable\",\n        \"Environment :: Console\",\n        \"Intended Audience :: Developers\",\n        \"Intended Audience :: System Administrators\",\n        \"License :: OSI Approved :: BSD License\",\n        \"Operating System :: POSIX\",\n        \"Operating System :: Unix\",\n        \"Operating System :: MacOS :: MacOS X\",\n        \"Operating System :: Microsoft :: Windows\",\n        \"Programming Language :: Python\",\n        \"Programming Language :: Python :: 3\",\n        \"Programming Language :: Python :: 3 :: Only\",\n        \"Programming Language :: Python :: 3.6\",\n        \"Programming Language :: Python :: 3.7\",\n        \"Programming Language :: Python :: 3.8\",\n        \"Programming Language :: Python :: 3.9\",\n        \"Programming Language :: Python :: 3.10\",\n        \"Programming Language :: Python :: 3.11\",\n        \"Topic :: Software Development\",\n        \"Topic :: Software Development :: Build Tools\",\n        \"Topic :: Software Development :: Libraries\",\n        \"Topic :: Software Development :: Libraries :: Python Modules\",\n        \"Topic :: System :: Clustering\",\n        \"Topic :: System :: Software Distribution\",\n        \"Topic :: System :: Systems Administration\",\n    ],\n)\n",
+    ".coveragerc": "[run]\nbranch = True\ninclude =\n    fabric/*\n    tests/*\n",
+    "dev-requirements.txt": "# Us, of course\n-e .\ninvoke>=2.0\n# Invocations for common project tasks\ninvocations>=3.2.0\n# pytest-relaxed for test organization, display etc tweaks\npytest-relaxed>=2.0.1\n# pytest-cov for coverage\npytest-cov>=4\n# Delicious print() alternative\nicecream>=2.1\n# Formatting\n# Flake8 5.x seems to have an odd importlib-metadata incompatibility?\nflake8>=4,<5\nblack>=22.8,<22.9\n# Coverage!\ncoverage>=6.2,<7\n# Documentation tools\nreleases>=2\nalabaster==0.7.13\n",
+    "pytest.ini": "[pytest]\ntestpaths = tests\npython_files = *\n",
+    ".circleci/config.yml": "version: 2.1\n\n\norbs:\n  orb: invocations/orb@1.3.1\n\n\njobs:\n  # Unit+integration tests, with coverage\n  coverage:\n    executor:\n      name: orb/default\n    steps:\n      - orb/setup\n      # Integration suite requires sudo, ssh\n      - run: inv ci.make-sudouser\n      - run: inv ci.make-sshable\n      - run: sudo apt update\n      - run: sudo apt install -y openssh-server wamerican-large\n      - run: sudo /etc/init.d/ssh start\n      - orb/sudo-coverage\n      - orb/debug\n\n  doctests:\n    executor:\n      name: orb/default\n    steps:\n      - orb/setup\n      - run: inv www.doctest docs.doctest\n      - orb/debug\n\n\n  # TODO: when we feel safe nuking this, also fix up fabric/__init__.py to make\n  # the 'auth' module import non-conditional (and update setup.py to require\n  # paramiko>=3.2)\n  v1_to_v2_shim:\n    executor:\n      name: orb/default\n    steps:\n      - orb/setup\n      # nuke our default -e install of self, which will be non-2-suffixed\n      - run: pip uninstall -y fabric\n      # NOTE: no -e, just to be safe\n      - run: \"PACKAGE_AS_FABRIC2=y pip install .\"\n      # Safety check: we installed as fabric2\n      - run: \"pip list | grep -i fabric2\"\n      # Nab latest fabric1 from pypi\n      - run: \"pip install fabric\\\\<2\"\n      # Environment setup\n      - run: \"mkdir -p ~/.ssh && touch ~/.ssh/config\"\n      # Run the v1 shim test task\n      - run: \"inv safety-test-v1-to-v2-shim\"\n\n\nworkflows:\n  main:\n    jobs:\n      - orb/lint:\n          name: Lint\n      - orb/format:\n          name: Style check\n      - coverage:\n          name: Test\n      - orb/test-release:\n          name: Release test\n      - orb/test:\n          name: Test << matrix.version >>\n          requires: [\"Test\"]\n          matrix:\n            parameters:\n              version: [\"3.7\", \"3.8\", \"3.9\", \"3.10\", \"3.11\"]\n      - orb/docs:\n          name: \"Docs\"\n          requires: [\"Test\"]\n      - doctests:\n          name: Doctests\n          requires: [\"Docs\"]\n      - v1_to_v2_shim:\n          name: \"v1-to-v2 shim test\"\n          requires: [\"Test\"]\n",
+    "README.rst": "|version| |python| |license| |ci| |coverage|\n\n.. |version| image:: https://img.shields.io/pypi/v/fabric\n    :target: https://pypi.org/project/fabric/\n    :alt: PyPI - Package Version\n.. |python| image:: https://img.shields.io/pypi/pyversions/fabric\n    :target: https://pypi.org/project/fabric/\n    :alt: PyPI - Python Version\n.. |license| image:: https://img.shields.io/pypi/l/fabric\n    :target: https://github.com/fabric/fabric/blob/main/LICENSE\n    :alt: PyPI - License\n.. |ci| image:: https://img.shields.io/circleci/build/github/fabric/fabric/main\n    :target: https://app.circleci.com/pipelines/github/fabric/fabric\n    :alt: CircleCI\n.. |coverage| image:: https://img.shields.io/codecov/c/gh/fabric/fabric\n    :target: https://app.codecov.io/gh/fabric/fabric\n    :alt: Codecov\n\nWelcome to Fabric!\n==================\n\nFabric is a high level Python (2.7, 3.4+) library designed to execute shell\ncommands remotely over SSH, yielding useful Python objects in return. It builds\non top of `Invoke <https://pyinvoke.org>`_ (subprocess command execution and\ncommand-line features) and `Paramiko <https://paramiko.org>`_ (SSH protocol\nimplementation), extending their APIs to complement one another and provide\nadditional functionality.\n\nTo find out what's new in this version of Fabric, please see `the changelog\n<https://fabfile.org/changelog.html#{}>`_.\n\nThe project maintainer keeps a `roadmap\n<https://bitprophet.org/projects#roadmap>`_ on his website.\n",
+    "tests/_util.py": "from contextlib import contextmanager\nimport os\nimport re\nimport sys\n\nfrom invoke.vendor.lexicon import Lexicon\nfrom pytest_relaxed import trap\n\nfrom fabric.main import make_program\n\n\nsupport = os.path.join(os.path.abspath(os.path.dirname(__file__)), \"_support\")\nconfig_file = os.path.abspath(os.path.join(support, \"config.yml\"))\n\n# TODO: move invoke's support_path + load + etc somewhere importable? or into\n# pytest-relaxed, despite it not being strictly related to that feature set?\n# ugh\n@contextmanager\ndef support_path():\n    sys.path.insert(0, support)\n    try:\n        yield\n    finally:\n        sys.path.pop(0)\n\n\ndef load(name):\n    with support_path():\n        imported = __import__(name)\n        return imported\n\n\n# TODO: this could become a fixture in conftest.py, presumably, and just yield\n# stdout, allowing the tests themselves to assert more naturally\n@trap\ndef expect(invocation, out, program=None, test=\"equals\"):\n    if program is None:\n        program = make_program()\n    program.run(\"fab {}\".format(invocation), exit=False)\n    output = sys.stdout.getvalue()\n    if test == \"equals\":\n        assert output == out\n    elif test == \"contains\":\n        assert out in output\n    elif test == \"regex\":\n        assert re.match(out, output)\n    else:\n        err = \"Don't know how to expect that <stdout> {} <expected>!\"\n        assert False, err.format(test)\n    # Safety check: no stderr\n    assert not sys.stderr.getvalue()\n\n\ndef faux_v1_env():\n    # Close enough to v1 _AttributeDict...\n    # Contains a copy of enough of v1's defaults to prevent us having to do a\n    # lot of extra .get()s...meh\n    return Lexicon(\n        always_use_pty=True,\n        forward_agent=False,\n        gateway=None,\n        host_string=\"localghost\",\n        key_filename=None,\n        no_agent=False,\n        password=None,\n        port=22,\n        ssh_config_path=None,\n        # Used in a handful of safety tests, so it gets a 'real' value. eh.\n        sudo_password=\"nope\",\n        sudo_prompt=None,\n        timeout=None,\n        use_ssh_config=False,\n        user=\"localuser\",\n        warn_only=False,\n    )\n",
+    "tests/auth.py": "from getpass import getpass\nfrom pathlib import Path\nfrom unittest.mock import Mock, patch\n\nfrom invoke.vendor.lexicon import Lexicon\nfrom pytest import raises, fixture\nfrom paramiko import (\n    AgentKey,\n    AuthFailure,\n    InMemoryPrivateKey,\n    OnDiskPrivateKey,\n    PKey,\n    Password,\n    SSHConfig,\n)\n\nfrom fabric import Config, OpenSSHAuthStrategy\n\n\n@fixture(autouse=True)  # under NO circumstances do we wanna talk to an agent\ndef fake_agent():\n    with patch(\"fabric.auth.Agent\") as Agent:\n        yield Agent\n\n\n@fixture\ndef fake(fake_agent):\n    \"\"\"\n    Bag-o-fakes:\n    - Agent (do NOT wanna talk to a real one)\n    - PKey (do NOT want to load real ones from disk)\n    \"\"\"\n    lex = Lexicon()\n    lex.Agent = fake_agent\n    with patch(\"fabric.auth.PKey\") as PKey:\n        lex.PKey = PKey\n        yield lex\n\n\ndef _strategy(py_keys=None, ssh_keys=None):\n    conf = SSHConfig().lookup(\"host\")\n    conf[\"identityfile\"] = ssh_keys or []\n    return OpenSSHAuthStrategy(\n        ssh_config=conf,\n        fabric_config=Config(\n            overrides={\"authentication\": {\"identities\": py_keys or []}}\n        ),\n        username=\"whatever\",\n    )\n\n\nclass OpenSSHAuthStrategy_:\n    def init_accepts_additional_args_and_creates_agent(self, fake):\n        with raises(TypeError):\n            # Just ssh_config == not good enough\n            OpenSSHAuthStrategy(None)\n        with raises(TypeError):\n            OpenSSHAuthStrategy(None, None)\n        ssh_config, fabric_config, username = object(), object(), \"foo\"\n        strat = OpenSSHAuthStrategy(ssh_config, fabric_config, username)\n        assert strat.ssh_config is ssh_config\n        assert strat.config is fabric_config\n        assert strat.username is username\n        fake.Agent.assert_called_once_with()\n        assert strat.agent is fake.Agent.return_value\n\n    @patch(\"fabric.auth.partial\")\n    def get_sources_yields_in_specific_order(self, mock_partial):\n        # Yields from get_pubkeys\n        strat = _strategy()\n        strat.get_pubkeys = Mock(return_value=iter([1, 2, 3]))\n        generator = strat.get_sources()\n        source = next(generator)\n        strat.get_pubkeys.assert_called_once_with()\n        assert source == 1\n        assert next(generator) == 2\n        assert next(generator) == 3\n        # Then tries password auth\n        pw = next(generator)\n        assert isinstance(pw, Password)\n        assert pw.username == \"whatever\"\n        getter = pw.password_getter\n        assert getter == mock_partial.return_value\n        mock_partial.assert_called_once_with(getpass, \"whatever's password: \")\n        # Safety check\n        with raises(StopIteration):\n            next(generator)\n        # TODO/NOTE: this is, obviously, incomplete!\n\n    def authenticate_always_closes_agent(self):\n        strat = _strategy()\n        strat.close = Mock()\n        oops = Exception(\"onoz\")\n        kaboom = Mock(authenticate=Mock(side_effect=oops))\n        strat.get_sources = Mock(return_value=iter([kaboom]))\n        with raises(AuthFailure):\n            strat.authenticate(None)\n        strat.close.assert_called_once_with()\n\n    def close_closes_agent(self):\n        agent = Mock()\n        strat = _strategy()\n        strat.agent = agent\n        strat.close()\n        agent.close.assert_called_once_with()\n\n    class get_pubkeys:\n        class fabric_config:\n            def loads_identities_config_var(self, fake):\n                strat = _strategy(py_keys=[\"rsa.key\"])\n                keys = list(strat.get_pubkeys())\n                assert len(keys) == 1\n                key = keys[0]\n                assert isinstance(key, OnDiskPrivateKey)\n                fake.PKey.from_path.assert_called_once_with(\"rsa.key\")\n                assert key.pkey is fake.PKey.from_path.return_value\n                assert key.source == \"python-config\"\n                assert key.path == \"rsa.key\"\n\n            def silently_skips_nonexistent_files(self, fake):\n                key = Mock()\n                fake.PKey.from_path.side_effect = [FileNotFoundError, key]\n                strat = _strategy(py_keys=[\"rsa.key\", \"ed25519.key\"])\n                keys = list(strat.get_pubkeys())\n                assert len(keys) == 1\n                assert keys[0].pkey is key\n                assert keys[0].path == \"ed25519.key\"\n\n        class ssh_config:\n            def loads_identityfile_key(self, fake):\n                strat = _strategy(ssh_keys=[\"rsa.key\"])\n                keys = list(strat.get_pubkeys())\n                assert len(keys) == 1\n                key = keys[0]\n                assert isinstance(key, OnDiskPrivateKey)\n                fake.PKey.from_path.assert_called_once_with(\"rsa.key\")\n                assert key.pkey is fake.PKey.from_path.return_value\n                assert key.source == \"ssh-config\"\n                assert key.path == \"rsa.key\"\n\n            def silently_skips_nonexistent_files(self, fake):\n                key = Mock()\n                fake.PKey.from_path.side_effect = [FileNotFoundError, key]\n                strat = _strategy(ssh_keys=[\"rsa.key\", \"ed25519.key\"])\n                keys = list(strat.get_pubkeys())\n                assert len(keys) == 1\n                assert keys[0].pkey is key\n                assert keys[0].path == \"ed25519.key\"\n\n        class implicit_user_home_locations:\n            def loads_all_four_known_key_types(self, fake):\n                strat = _strategy()\n                keys = list(strat.get_pubkeys())\n                assert [x.path for x in keys] == [\n                    Path.home() / \".ssh\" / key\n                    for key in [\n                        \"id_rsa\",\n                        \"id_ecdsa\",\n                        \"id_ed25519\",\n                        \"id_dsa\",\n                    ]\n                ]\n                assert all(x.source == \"implicit-home\" for x in keys)\n\n            def silently_skips_nonexistent_files(self, fake):\n                fake.PKey.from_path.side_effect = [\n                    FileNotFoundError,\n                    Mock(),\n                    Mock(),\n                    Mock(),\n                ]\n                strat = _strategy()\n                keys = list(strat.get_pubkeys())\n                assert [x.path for x in keys] == [\n                    Path.home() / \".ssh\" / key\n                    for key in [\n                        # \"id_rsa\",  # not found\n                        \"id_ecdsa\",\n                        \"id_ed25519\",\n                        \"id_dsa\",\n                    ]\n                ]\n\n            def does_not_load_if_config_based_keys_given(self, fake):\n                strat = _strategy(py_keys=[\"rsa.key\"])\n                keys = list(strat.get_pubkeys())\n                # NOTE: no $HOME keys were loaded by PKey.from_path.\n                assert len(keys) == 1\n                fake.PKey.from_path.assert_called_once_with(\"rsa.key\")\n\n            @patch(\"fabric.auth.win32\", True)\n            def uses_windows_style_ssh_dir_on_windows(self, fake):\n                strat = _strategy()\n                keys = list(strat.get_pubkeys())\n                assert [x.path for x in keys] == [\n                    # NOTE: not .ssh, but just ssh\n                    Path.home() / \"ssh\" / key\n                    for key in [\n                        \"id_rsa\",\n                        \"id_ecdsa\",\n                        \"id_ed25519\",\n                        \"id_dsa\",\n                    ]\n                ]\n\n        def loads_keys_from_agent(self, fake):\n            # No $HOME keys to gum things up.\n            fake.PKey.from_path.side_effect = FileNotFoundError\n            agent_keys = [\n                AgentKey(fake.Agent.return_value, x)\n                for x in (b\"dummy\", b\"data\")\n            ]\n            get_keys = fake.Agent.return_value.get_keys\n            get_keys.return_value = agent_keys\n            strat = _strategy()\n            keys = list(strat.get_pubkeys())\n            get_keys.assert_called_once_with()\n            assert all(isinstance(x, InMemoryPrivateKey) for x in keys)\n            assert [x.pkey for x in keys] == agent_keys\n\n        def yields_sources_in_specific_order(self, fake):\n            # Set up fake-enough keys\n            # Reminder: 'CLI' in our world generally means\n            # CLI-or-Fabric-Config; we inject them via Fabric config.\n            class FaKey(PKey):\n                def __init__(self, name):\n                    self._name = name\n                    self.public_blob = None\n                    if name.endswith(\".cert\"):\n                        self.public_blob = True  # good enough for AuthStrategy\n\n                @property\n                def _fields(self):\n                    return [self._name, self.public_blob]\n\n                @property\n                def fingerprint(self):\n                    return self._name\n\n            # Both a useful lookup source for the fake constructor, and the\n            # final expected order of things.\n            expected_keys = [\n                # Certs, from ssh conf files\n                FaKey(\"ssh-conf.cert\"),\n                # Certs, from CLI / Python conf files\n                FaKey(\"py-conf.cert\"),\n                # Agent keys, when overlapping with config file keys\n                FaKey(\"agent-conf.key\"),\n                # Agent keys, the rest\n                FaKey(\"agent-noconf.key\"),\n                # Non-cert keys, from the CLI\n                FaKey(\"py-conf.key\"),\n                # Non-cert keys, from SSH configs\n                FaKey(\"ssh-conf.key\"),\n            ]\n\n            def get_key(name):\n                for candidate in expected_keys:\n                    if candidate._name == name:\n                        return candidate\n                raise Exception(f\"Your candidate list has no {name!r}!\")\n\n            fake.PKey.from_path.side_effect = get_key\n            fake.Agent.return_value.get_keys.return_value = [\n                # not also found in config\n                get_key(\"agent-noconf.key\"),\n                # also found in config, and should show up before agent_noconf\n                # does, despite showing up in get_keys() later!\n                get_key(\"agent-conf.key\"),\n            ]\n            strat = _strategy(\n                py_keys=[\"py-conf.key\", \"py-conf.cert\"],\n                ssh_keys=[\"ssh-conf.key\", \"ssh-conf.cert\", \"agent-conf.key\"],\n            )\n            keys = list(strat.get_pubkeys())\n            # Order check!\n            assert [x.pkey for x in keys] == expected_keys\n",
+    "tests/config.py": "import errno\nfrom os.path import join, expanduser\n\nfrom paramiko.config import SSHConfig\nfrom invoke import Local\nfrom invoke.vendor.lexicon import Lexicon\n\nfrom fabric import Config, Remote, RemoteShell\nfrom fabric.util import get_local_user\n\nfrom unittest.mock import patch, call\n\nfrom _util import support, faux_v1_env\n\n\nclass Config_:\n    def defaults_to_merger_of_global_defaults(self):\n        # I.e. our global_defaults + Invoke's global_defaults\n        c = Config()\n        # From invoke's global_defaults\n        assert c.run.warn is False\n        # From ours\n        assert c.port == 22\n\n    def our_global_defaults_can_override_invokes(self):\n        \"our global_defaults can override Invoke's key-by-key\"\n        with patch.object(\n            Config,\n            \"global_defaults\",\n            return_value={\n                \"run\": {\"warn\": \"nope lol\"},\n                # NOTE: Config requires these to be present to instantiate\n                # happily\n                \"load_ssh_configs\": True,\n                \"ssh_config_path\": None,\n            },\n        ):\n            # If our global_defaults didn't win, this would still\n            # resolve to False.\n            assert Config().run.warn == \"nope lol\"\n\n    def has_various_Fabric_specific_default_keys(self):\n        c = Config()\n        assert c.port == 22\n        assert c.user == get_local_user()\n        assert c.forward_agent is False\n        assert c.connect_kwargs == {}\n        assert c.timeouts.connect is None\n        assert c.ssh_config_path is None\n        assert c.inline_ssh_env is True\n\n    def overrides_some_Invoke_defaults(self):\n        config = Config()\n        assert config.tasks.collection_name == \"fabfile\"\n\n    def amends_Invoke_runners_map(self):\n        config = Config()\n        assert config.runners == dict(\n            remote=Remote, remote_shell=RemoteShell, local=Local\n        )\n\n    def uses_Fabric_prefix(self):\n        # NOTE: see also the integration-esque tests in tests/main.py; this\n        # just tests the underlying data/attribute driving the behavior.\n        assert Config().prefix == \"fabric\"\n\n    class from_v1:\n        def setup(self):\n            self.env = faux_v1_env()\n\n        def _conf(self, **kwargs):\n            self.env.update(kwargs)\n            return Config.from_v1(self.env)\n\n        def must_be_given_explicit_env_arg(self):\n            config = Config.from_v1(\n                env=Lexicon(self.env, sudo_password=\"sikrit\")\n            )\n            assert config.sudo.password == \"sikrit\"\n\n        class additional_kwargs:\n            def forwards_arbitrary_kwargs_to_init(self):\n                config = Config.from_v1(\n                    self.env,\n                    # Vanilla Invoke\n                    overrides={\"some\": \"value\"},\n                    # Fabric\n                    system_ssh_path=\"/what/ever\",\n                )\n                assert config.some == \"value\"\n                assert config._system_ssh_path == \"/what/ever\"\n\n            def subservient_to_runtime_overrides(self):\n                env = self.env\n                env.sudo_password = \"from-v1\"\n                config = Config.from_v1(\n                    env, overrides={\"sudo\": {\"password\": \"runtime\"}}\n                )\n                assert config.sudo.password == \"runtime\"\n\n            def connect_kwargs_also_merged_with_imported_values(self):\n                self.env[\"key_filename\"] = \"whatever\"\n                conf = Config.from_v1(\n                    self.env, overrides={\"connect_kwargs\": {\"meh\": \"effort\"}}\n                )\n                assert conf.connect_kwargs[\"key_filename\"] == \"whatever\"\n                assert conf.connect_kwargs[\"meh\"] == \"effort\"\n\n        class var_mappings:\n            def always_use_pty(self):\n                # Testing both due to v1-didn't-use-None-default issues\n                config = self._conf(always_use_pty=True)\n                assert config.run.pty is True\n                config = self._conf(always_use_pty=False)\n                assert config.run.pty is False\n\n            def forward_agent(self):\n                config = self._conf(forward_agent=True)\n                assert config.forward_agent is True\n\n            def gateway(self):\n                config = self._conf(gateway=\"bastion.host\")\n                assert config.gateway == \"bastion.host\"\n\n            class key_filename:\n                def base(self):\n                    config = self._conf(key_filename=\"/some/path\")\n                    assert (\n                        config.connect_kwargs[\"key_filename\"] == \"/some/path\"\n                    )\n\n                def is_not_set_if_None(self):\n                    config = self._conf(key_filename=None)\n                    assert \"key_filename\" not in config.connect_kwargs\n\n            def no_agent(self):\n                config = self._conf()\n                assert config.connect_kwargs.allow_agent is True\n                config = self._conf(no_agent=True)\n                assert config.connect_kwargs.allow_agent is False\n\n            class password:\n                def set_just_to_connect_kwargs_if_sudo_password_set(self):\n                    # NOTE: default faux env has sudo_password set already...\n                    config = self._conf(password=\"screaming-firehawks\")\n                    passwd = config.connect_kwargs.password\n                    assert passwd == \"screaming-firehawks\"\n\n                def set_to_both_password_fields_if_necessary(self):\n                    config = self._conf(password=\"sikrit\", sudo_password=None)\n                    assert config.connect_kwargs.password == \"sikrit\"\n                    assert config.sudo.password == \"sikrit\"\n\n            def ssh_config_path(self):\n                self.env.ssh_config_path = \"/where/ever\"\n                config = Config.from_v1(self.env, lazy=True)\n                assert config.ssh_config_path == \"/where/ever\"\n\n            def sudo_password(self):\n                config = self._conf(sudo_password=\"sikrit\")\n                assert config.sudo.password == \"sikrit\"\n\n            def sudo_prompt(self):\n                config = self._conf(sudo_prompt=\"password???\")\n                assert config.sudo.prompt == \"password???\"\n\n            def timeout(self):\n                config = self._conf(timeout=15)\n                assert config.timeouts.connect == 15\n\n            def use_ssh_config(self):\n                # Testing both due to v1-didn't-use-None-default issues\n                config = self._conf(use_ssh_config=True)\n                assert config.load_ssh_configs is True\n                config = self._conf(use_ssh_config=False)\n                assert config.load_ssh_configs is False\n\n            def warn_only(self):\n                # Testing both due to v1-didn't-use-None-default issues\n                config = self._conf(warn_only=True)\n                assert config.run.warn is True\n                config = self._conf(warn_only=False)\n                assert config.run.warn is False\n\n\nclass ssh_config_loading:\n    \"ssh_config loading\"\n\n    # NOTE: actual _behavior_ of loaded SSH configs is tested in Connection's\n    # tests; these tests just prove that the loading itself works & the data is\n    # correctly available.\n\n    _system_path = join(support, \"ssh_config\", \"system.conf\")\n    _user_path = join(support, \"ssh_config\", \"user.conf\")\n    _runtime_path = join(support, \"ssh_config\", \"runtime.conf\")\n    _empty_kwargs = dict(\n        system_ssh_path=\"nope/nope/nope\", user_ssh_path=\"nope/noway/nuhuh\"\n    )\n\n    def defaults_to_empty_sshconfig_obj_if_no_files_found(self):\n        c = Config(**self._empty_kwargs)\n        # TODO: Currently no great public API that lets us figure out if\n        # one of these is 'empty' or not. So for now, expect an empty inner\n        # SSHConfig._config from an un-.parse()d such object. (AFAIK, such\n        # objects work fine re: .lookup, .get_hostnames etc.)\n        assert type(c.base_ssh_config) is SSHConfig\n        assert c.base_ssh_config._config == []\n\n    def object_can_be_given_explicitly_via_ssh_config_kwarg(self):\n        sc = SSHConfig()\n        assert Config(ssh_config=sc).base_ssh_config is sc\n\n    @patch.object(Config, \"_load_ssh_file\")\n    def when_config_obj_given_default_paths_are_not_sought(self, method):\n        sc = SSHConfig()\n        Config(ssh_config=sc)\n        assert not method.called\n\n    @patch.object(Config, \"_load_ssh_file\")\n    def config_obj_prevents_loading_runtime_path_too(self, method):\n        sc = SSHConfig()\n        Config(ssh_config=sc, runtime_ssh_path=self._system_path)\n        assert not method.called\n\n    @patch.object(Config, \"_load_ssh_file\")\n    def when_runtime_path_given_other_paths_are_not_sought(self, method):\n        Config(runtime_ssh_path=self._runtime_path)\n        method.assert_called_once_with(self._runtime_path)\n\n    @patch.object(Config, \"_load_ssh_file\")\n    def runtime_path_can_be_given_via_config_itself(self, method):\n        Config(overrides={\"ssh_config_path\": self._runtime_path})\n        method.assert_called_once_with(self._runtime_path)\n\n    def runtime_path_does_not_die_silently(self):\n        try:\n            Config(runtime_ssh_path=\"sure/thing/boss/whatever/you/say\")\n        except FileNotFoundError as e:\n            assert \"No such file or directory\" in str(e)\n            assert e.errno == errno.ENOENT\n            assert e.filename == \"sure/thing/boss/whatever/you/say\"\n        else:\n            assert False, \"Bad runtime path didn't raise error!\"\n\n    # TODO: skip on windows\n    @patch.object(Config, \"_load_ssh_file\")\n    def default_file_paths_match_openssh(self, method):\n        Config()\n        method.assert_has_calls(\n            [call(expanduser(\"~/.ssh/config\")), call(\"/etc/ssh/ssh_config\")]\n        )\n\n    def system_path_loads_ok(self):\n        c = Config(\n            **dict(self._empty_kwargs, system_ssh_path=self._system_path)\n        )\n        names = c.base_ssh_config.get_hostnames()\n        assert names == {\"system\", \"shared\", \"*\"}\n\n    def user_path_loads_ok(self):\n        c = Config(**dict(self._empty_kwargs, user_ssh_path=self._user_path))\n        names = c.base_ssh_config.get_hostnames()\n        assert names == {\"user\", \"shared\", \"*\"}\n\n    def both_paths_loaded_if_both_exist_with_user_winning(self):\n        c = Config(\n            user_ssh_path=self._user_path, system_ssh_path=self._system_path\n        )\n        names = c.base_ssh_config.get_hostnames()\n        expected = {\"user\", \"system\", \"shared\", \"*\"}\n        assert names == expected\n        # Expect the user value (321), not the system one (123)\n        assert c.base_ssh_config.lookup(\"shared\")[\"port\"] == \"321\"\n\n    @patch.object(Config, \"_load_ssh_file\")\n    @patch(\"fabric.config.os.path.exists\", lambda x: True)\n    def runtime_path_subject_to_user_expansion(self, method):\n        # TODO: other expansion types? no real need for abspath...\n        tilded = \"~/probably/not/real/tho\"\n        Config(runtime_ssh_path=tilded)\n        method.assert_called_once_with(expanduser(tilded))\n\n    @patch.object(Config, \"_load_ssh_file\")\n    def user_path_subject_to_user_expansion(self, method):\n        # TODO: other expansion types? no real need for abspath...\n        tilded = \"~/probably/not/real/tho\"\n        Config(user_ssh_path=tilded)\n        method.assert_any_call(expanduser(tilded))\n\n    class core_ssh_load_option_allows_skipping_ssh_config_loading:\n        @patch.object(Config, \"_load_ssh_file\")\n        def skips_default_paths(self, method):\n            Config(overrides={\"load_ssh_configs\": False})\n            assert not method.called\n\n        @patch.object(Config, \"_load_ssh_file\")\n        def does_not_affect_explicit_object(self, method):\n            sc = SSHConfig()\n            c = Config(ssh_config=sc, overrides={\"load_ssh_configs\": False})\n            # Implicit loading still doesn't happen...safety check\n            assert not method.called\n            # Real test: the obj we passed in is present as usual\n            assert c.base_ssh_config is sc\n\n        @patch.object(Config, \"_load_ssh_file\")\n        def does_not_skip_loading_runtime_path(self, method):\n            Config(\n                runtime_ssh_path=self._runtime_path,\n                overrides={\"load_ssh_configs\": False},\n            )\n            # Expect that loader method did still run (and, as usual, that\n            # it did not load any other files)\n            method.assert_called_once_with(self._runtime_path)\n\n    class lazy_loading_and_explicit_methods:\n        @patch.object(Config, \"_load_ssh_file\")\n        def may_use_lazy_plus_explicit_methods_to_control_flow(self, method):\n            c = Config(lazy=True)\n            assert not method.called\n            c.set_runtime_ssh_path(self._runtime_path)\n            c.load_ssh_config()\n            method.assert_called_once_with(self._runtime_path)\n",
+    "tests/conftest.py": "# flake8: noqa\nfrom os.path import isfile, expanduser\nfrom unittest.mock import patch\n\nfrom pytest import fixture\n\n# Set up icecream globally for convenience.\nfrom icecream import install as install_icecream\n\nfrom fabric.testing.fixtures import client, remote, sftp, sftp_objs, transfer\n\n\ninstall_icecream()\n\n\n# TODO: does this want to end up in the public fixtures module too?\n@fixture(autouse=True)\ndef no_user_ssh_config():\n    \"\"\"\n    Cowardly refuse to ever load what looks like user SSH config paths.\n\n    Prevents the invoking user's real config from gumming up test results or\n    inflating test runtime (eg if it sets canonicalization on, which will incur\n    DNS lookups for nearly all of this suite's bogus names).\n    \"\"\"\n    # An ugly, but effective, hack. I am not proud. I also don't see anything\n    # that's >= as bulletproof and less ugly?\n    # TODO: ideally this should expand to cover system config paths too, but\n    # that's even less likely to be an issue.\n    def no_config_for_you(path):\n        if path == expanduser(\"~/.ssh/config\"):\n            return False\n        return isfile(path)\n\n    with patch(\"fabric.config.os.path.isfile\", no_config_for_you):\n        yield\n",
+    "tests/connection.py": "from itertools import chain, repeat\n\nfrom io import StringIO\n\nimport errno\nfrom os.path import join\nimport socket\nimport time\n\nfrom unittest.mock import patch, Mock, call, ANY\nfrom paramiko.client import SSHClient, AutoAddPolicy\nfrom paramiko import SSHConfig\nimport pytest  # for mark, internal raises\nfrom pytest import skip, param\nfrom pytest_relaxed import raises\nfrom invoke.vendor.lexicon import Lexicon\n\nfrom invoke.config import Config as InvokeConfig\nfrom invoke.exceptions import ThreadException\n\nfrom fabric import Config, Connection\nfrom fabric.exceptions import InvalidV1Env\nfrom fabric.util import get_local_user\n\nfrom _util import support, faux_v1_env\n\n\n# Remote is woven in as a config default, so must be patched there\nremote_path = \"fabric.config.Remote\"\nremote_shell_path = \"fabric.config.RemoteShell\"\n\n\ndef _select_result(obj):\n    \"\"\"\n    Return iterator/generator suitable for mocking a select.select() call.\n\n    Specifically one that has a single initial return value of ``obj``, and\n    then empty results thereafter.\n\n    If ``obj`` is an exception, it will be used as the sole initial\n    ``side_effect`` (as opposed to a return value among tuples).\n    \"\"\"\n    # select.select() returns three N-tuples. Have it just act like a single\n    # read event happened, then quiet after. So chain a single-item iterable to\n    # a repeat(). (Mock has no built-in way to do this apparently.)\n    initial = [(obj,), tuple(), tuple()]\n    if isinstance(obj, Exception) or (\n        isinstance(obj, type) and issubclass(obj, Exception)\n    ):\n        initial = obj\n    return chain([initial], repeat([tuple(), tuple(), tuple()]))\n\n\nclass Connection_:\n    class basic_attributes:\n        def is_connected_defaults_to_False(self):\n            assert Connection(\"host\").is_connected is False\n\n        def client_defaults_to_a_new_SSHClient(self):\n            c = Connection(\"host\").client\n            assert isinstance(c, SSHClient)\n            assert c.get_transport() is None\n\n    class known_hosts_behavior:\n        def defaults_to_auto_add(self):\n            # TODO: change Paramiko API so this isn't a private access\n            # TODO: maybe just merge with the __init__ test that is similar\n            assert isinstance(Connection(\"host\").client._policy, AutoAddPolicy)\n\n    class init:\n        \"__init__\"\n\n        class host:\n            @raises(TypeError)\n            def is_required(self):\n                Connection()\n\n            def is_exposed_as_attribute(self):\n                assert Connection(\"host\").host == \"host\"  # buffalo buffalo\n\n            def may_contain_user_shorthand(self):\n                c = Connection(\"user@host\")\n                assert c.host == \"host\"\n                assert c.user == \"user\"\n\n            def may_contain_port_shorthand(self):\n                c = Connection(\"host:123\")\n                assert c.host == \"host\"\n                assert c.port == 123\n\n            def may_contain_user_and_port_shorthand(self):\n                c = Connection(\"user@host:123\")\n                assert c.host == \"host\"\n                assert c.user == \"user\"\n                assert c.port == 123\n\n            def ipv6_addresses_work_ok_but_avoid_port_shorthand(self):\n                for addr in (\"2001:DB8:0:0:0:0:0:1\", \"2001:DB8::1\", \"::1\"):\n                    c = Connection(addr, port=123)\n                    assert c.user == get_local_user()\n                    assert c.host == addr\n                    assert c.port == 123\n                    c2 = Connection(\"somebody@{}\".format(addr), port=123)\n                    assert c2.user == \"somebody\"\n                    assert c2.host == addr\n                    assert c2.port == 123\n\n        class user:\n            def defaults_to_local_user_with_no_config(self):\n                # Tautology-tastic!\n                assert Connection(\"host\").user == get_local_user()\n\n            def accepts_config_user_option(self):\n                config = Config(overrides={\"user\": \"nobody\"})\n                assert Connection(\"host\", config=config).user == \"nobody\"\n\n            def may_be_given_as_kwarg(self):\n                assert Connection(\"host\", user=\"somebody\").user == \"somebody\"\n\n            @raises(ValueError)\n            def errors_when_given_as_both_kwarg_and_shorthand(self):\n                Connection(\"user@host\", user=\"otheruser\")\n\n            def kwarg_wins_over_config(self):\n                config = Config(overrides={\"user\": \"nobody\"})\n                cxn = Connection(\"host\", user=\"somebody\", config=config)\n                assert cxn.user == \"somebody\"\n\n            def shorthand_wins_over_config(self):\n                config = Config(overrides={\"user\": \"nobody\"})\n                cxn = Connection(\"somebody@host\", config=config)\n                assert cxn.user == \"somebody\"\n\n        class port:\n            def defaults_to_22_because_yup(self):\n                assert Connection(\"host\").port == 22\n\n            def accepts_configuration_port(self):\n                config = Config(overrides={\"port\": 2222})\n                assert Connection(\"host\", config=config).port == 2222\n\n            def may_be_given_as_kwarg(self):\n                assert Connection(\"host\", port=2202).port == 2202\n\n            @raises(ValueError)\n            def errors_when_given_as_both_kwarg_and_shorthand(self):\n                Connection(\"host:123\", port=321)\n\n            def kwarg_wins_over_config(self):\n                config = Config(overrides={\"port\": 2222})\n                cxn = Connection(\"host\", port=123, config=config)\n                assert cxn.port == 123\n\n            def shorthand_wins_over_config(self):\n                config = Config(overrides={\"port\": 2222})\n                cxn = Connection(\"host:123\", config=config)\n                assert cxn.port == 123\n\n        class forward_agent:\n            def defaults_to_False(self):\n                assert Connection(\"host\").forward_agent is False\n\n            def accepts_configuration_value(self):\n                config = Config(overrides={\"forward_agent\": True})\n                assert Connection(\"host\", config=config).forward_agent is True\n\n            def may_be_given_as_kwarg(self):\n                cxn = Connection(\"host\", forward_agent=True)\n                assert cxn.forward_agent is True\n\n            def kwarg_wins_over_config(self):\n                config = Config(overrides={\"forward_agent\": True})\n                cxn = Connection(\"host\", forward_agent=False, config=config)\n                assert cxn.forward_agent is False\n\n        class connect_timeout:\n            def defaults_to_None(self):\n                assert Connection(\"host\").connect_timeout is None\n\n            def accepts_configuration_value(self):\n                config = Config(overrides={\"timeouts\": {\"connect\": 10}})\n                assert Connection(\"host\", config=config).connect_timeout == 10\n\n            def may_be_given_as_kwarg(self):\n                cxn = Connection(\"host\", connect_timeout=15)\n                assert cxn.connect_timeout == 15\n\n            def kwarg_wins_over_config(self):\n                config = Config(overrides={\"timeouts\": {\"connect\": 20}})\n                cxn = Connection(\"host\", connect_timeout=100, config=config)\n                assert cxn.connect_timeout == 100\n\n        class config:\n            # NOTE: behavior local to Config itself is tested in its own test\n            # module; below is solely about Connection's config kwarg and its\n            # handling of that value\n\n            def is_not_required(self):\n                assert Connection(\"host\").config.__class__ == Config\n\n            def can_be_specified(self):\n                c = Config(overrides={\"user\": \"me\", \"custom\": \"option\"})\n                config = Connection(\"host\", config=c).config\n                assert c is config\n                assert config[\"user\"] == \"me\"\n                assert config[\"custom\"] == \"option\"\n\n            def if_given_an_invoke_Config_we_upgrade_to_our_own_Config(self):\n                # Scenario: user has Fabric-level data present at vanilla\n                # Invoke config level, and is then creating Connection objects\n                # with those vanilla invoke Configs.\n                # (Could also _not_ have any Fabric-level data, but then that's\n                # just a base case...)\n                # TODO: adjust this if we ever switch to all our settings being\n                # namespaced...\n                vanilla = InvokeConfig(overrides={\"forward_agent\": True})\n                cxn = Connection(\"host\", config=vanilla)\n                assert cxn.forward_agent is True  # not False, which is default\n\n        class gateway:\n            def is_optional_and_defaults_to_None(self):\n                c = Connection(host=\"host\")\n                assert c.gateway is None\n\n            def takes_a_Connection(self):\n                c = Connection(\"host\", gateway=Connection(\"otherhost\"))\n                assert isinstance(c.gateway, Connection)\n                assert c.gateway.host == \"otherhost\"\n\n            def takes_a_string(self):\n                c = Connection(\"host\", gateway=\"meh\")\n                assert c.gateway == \"meh\"\n\n            def accepts_configuration_value(self):\n                gw = Connection(\"jumpbox\")\n                config = Config(overrides={\"gateway\": gw})\n                # TODO: the fact that they will be eq, but _not_ necessarily be\n                # the same object, could be problematic in some cases...\n                cxn = Connection(\"host\", config=config)\n                assert cxn.gateway == gw\n\n        class initializes_client:\n            @patch(\"fabric.connection.SSHClient\")\n            def instantiates_empty_SSHClient(self, Client):\n                Connection(\"host\")\n                Client.assert_called_once_with()\n\n            @patch(\"fabric.connection.AutoAddPolicy\")\n            def sets_missing_host_key_policy(self, Policy, client):\n                # TODO: should make the policy configurable early on\n                sentinel = Mock()\n                Policy.return_value = sentinel\n                Connection(\"host\")\n                set_policy = client.set_missing_host_key_policy\n                set_policy.assert_called_once_with(sentinel)\n\n            def is_made_available_as_client_attr(self, client):\n                # NOTE: client is SSHClient.return_value\n                assert Connection(\"host\").client is client\n\n        class ssh_config:\n            def _runtime_config(self, overrides=None, basename=\"runtime\"):\n                confname = \"{}.conf\".format(basename)\n                runtime_path = join(support, \"ssh_config\", confname)\n                if overrides is None:\n                    overrides = {}\n                return Config(\n                    runtime_ssh_path=runtime_path, overrides=overrides\n                )\n\n            def _runtime_cxn(self, **kwargs):\n                config = self._runtime_config(**kwargs)\n                return Connection(\"runtime\", config=config)\n\n            def effectively_blank_when_no_loaded_config(self):\n                c = Config(ssh_config=SSHConfig())\n                cxn = Connection(\"host\", config=c)\n                # NOTE: paramiko always injects this even if you look up a host\n                # that has no rules, even wildcard ones.\n                assert cxn.ssh_config == {\"hostname\": \"host\"}\n\n            def shows_result_of_lookup_when_loaded_config(self):\n                conf = self._runtime_cxn().ssh_config\n                expected = {\n                    \"connecttimeout\": \"15\",\n                    \"forwardagent\": \"yes\",\n                    \"hostname\": \"runtime\",\n                    \"identityfile\": [\"whatever.key\", \"some-other.key\"],\n                    \"port\": \"666\",\n                    \"proxycommand\": \"my gateway\",\n                    \"user\": \"abaddon\",\n                }\n                assert conf == expected\n\n            class hostname:\n                def original_host_always_set(self):\n                    cxn = Connection(\"somehost\")\n                    assert cxn.original_host == \"somehost\"\n                    assert cxn.host == \"somehost\"\n\n                def hostname_directive_overrides_host_attr(self):\n                    # TODO: not 100% convinced this is the absolute most\n                    # obvious API for 'translation' of given hostname to\n                    # ssh-configured hostname, but it feels okay for now.\n                    path = join(\n                        support, \"ssh_config\", \"overridden_hostname.conf\"\n                    )\n                    config = Config(runtime_ssh_path=path)\n                    cxn = Connection(\"aliasname\", config=config)\n                    assert cxn.host == \"realname\"\n                    assert cxn.original_host == \"aliasname\"\n                    assert cxn.port == 2222\n\n            class user:\n                def wins_over_default(self):\n                    assert self._runtime_cxn().user == \"abaddon\"\n\n                def wins_over_configuration(self):\n                    cxn = self._runtime_cxn(overrides={\"user\": \"baal\"})\n                    assert cxn.user == \"abaddon\"\n\n                def loses_to_explicit(self):\n                    # Would be 'abaddon', as above\n                    config = self._runtime_config()\n                    cxn = Connection(\"runtime\", config=config, user=\"set\")\n                    assert cxn.user == \"set\"\n\n            class port:\n                def wins_over_default(self):\n                    assert self._runtime_cxn().port == 666\n\n                def wins_over_configuration(self):\n                    cxn = self._runtime_cxn(overrides={\"port\": 777})\n                    assert cxn.port == 666\n\n                def loses_to_explicit(self):\n                    config = self._runtime_config()  # Would be 666, as above\n                    cxn = Connection(\"runtime\", config=config, port=777)\n                    assert cxn.port == 777\n\n            class forward_agent:\n                def wins_over_default(self):\n                    assert self._runtime_cxn().forward_agent is True\n\n                def wins_over_configuration(self):\n                    # Of course, this \"config override\" is also the same as the\n                    # default. Meh.\n                    cxn = self._runtime_cxn(overrides={\"forward_agent\": False})\n                    assert cxn.forward_agent is True\n\n                def loses_to_explicit(self):\n                    # Would be True, as above\n                    config = self._runtime_config()\n                    cxn = Connection(\n                        \"runtime\", config=config, forward_agent=False\n                    )\n                    assert cxn.forward_agent is False\n\n            class proxy_command:\n                def wins_over_default(self):\n                    assert self._runtime_cxn().gateway == \"my gateway\"\n\n                def wins_over_configuration(self):\n                    cxn = self._runtime_cxn(overrides={\"gateway\": \"meh gw\"})\n                    assert cxn.gateway == \"my gateway\"\n\n                def loses_to_explicit(self):\n                    # Would be \"my gateway\", as above\n                    config = self._runtime_config()\n                    cxn = Connection(\n                        \"runtime\", config=config, gateway=\"other gateway\"\n                    )\n                    assert cxn.gateway == \"other gateway\"\n\n                def explicit_False_turns_off_feature(self):\n                    # This isn't as necessary for things like user/port, which\n                    # _may not_ be None in the end - this setting could be.\n                    config = self._runtime_config()\n                    cxn = Connection(\"runtime\", config=config, gateway=False)\n                    assert cxn.gateway is False\n\n            class proxy_jump:\n                def setup(self):\n                    self._expected_gw = Connection(\"jumpuser@jumphost:373\")\n\n                def wins_over_default(self):\n                    cxn = self._runtime_cxn(basename=\"proxyjum",
+    "tests/executor.py": "from invoke import Collection, Context, Call, Task as InvokeTask\nfrom invoke.parser import ParseResult, ParserContext, Argument\nfrom fabric import Executor, Task, Connection\nfrom fabric.executor import ConnectionCall\nfrom fabric.exceptions import NothingToDo\n\nfrom unittest.mock import Mock\nfrom pytest import skip, raises  # noqa\n\n\ndef _get_executor(hosts_flag=None, hosts_kwarg=None, post=None, remainder=\"\"):\n    post_tasks = []\n    if post is not None:\n        post_tasks.append(post)\n    hosts = Argument(name=\"hosts\")\n    if hosts_flag is not None:\n        hosts.value = hosts_flag\n    core_args = ParseResult([ParserContext(args=[hosts])])\n    core_args.remainder = remainder\n    body = Mock(pre=[], post=[])\n    task = Task(body, post=post_tasks, hosts=hosts_kwarg)\n    coll = Collection(mytask=task)\n    return body, Executor(coll, core=core_args)\n\n\ndef _execute(**kwargs):\n    invocation = kwargs.pop(\"invocation\", [\"mytask\"])\n    task, executor = _get_executor(**kwargs)\n    executor.execute(*invocation)\n    return task\n\n\nclass Executor_:\n    class expand_calls:\n        class hosts_flag_empty:\n            def no_parameterization_is_done(self):\n                task = _execute()\n                assert task.call_count == 1\n                assert isinstance(task.call_args[0][0], Context)\n\n        class hosts_flag_set:\n            def parameterization_per_host(self):\n                task = _execute(hosts_flag=\"host1,host2,host3\")\n                assert task.call_count == 3\n                assert isinstance(task.call_args[0][0], Connection)\n\n            def post_tasks_happen_once_only(self):\n                post = Mock()\n                task = _execute(\n                    hosts_flag=\"host1,host2,host3\", post=Task(post)\n                )\n                assert task.call_count == 3\n                assert post.call_count == 1\n\n        class hosts_attribute_on_task_objects:\n            def parameterization_per_host(self):\n                task = _execute(hosts_kwarg=[\"host1\", \"host2\", \"host3\"])\n                assert task.call_count == 3\n                assert isinstance(task.call_args[0][0], Connection)\n\n            def post_tasks_happen_once_only(self):\n                post = Mock()\n                task = _execute(\n                    hosts_kwarg=[\"host1\", \"host2\", \"host3\"], post=Task(post)\n                )\n                assert task.call_count == 3\n                assert post.call_count == 1\n\n            def may_give_Connection_kwargs_as_values(self):\n                task = _execute(\n                    hosts_kwarg=[\n                        {\"host\": \"host1\"},\n                        {\"host\": \"host2\", \"user\": \"doge\"},\n                    ]\n                )\n                assert task.call_count == 2\n                expected = [\n                    Connection(\"host1\"),\n                    Connection(\"host2\", user=\"doge\"),\n                ]\n                assert [x[0][0] for x in task.call_args_list] == expected\n\n        class Invoke_task_objects_without_hosts_attribute_still_work:\n            def execution_happens_normally_without_parameterization(self):\n                body = Mock(pre=[], post=[])\n                coll = Collection(mytask=InvokeTask(body))\n                hosts = Argument(name=\"hosts\")\n                core_args = ParseResult([ParserContext(args=[hosts])])\n                # When #1824 present, this just blows up because no .hosts attr\n                Executor(coll, core=core_args).execute(\"mytask\")\n                assert body.call_count == 1\n\n            def hosts_flag_still_triggers_parameterization(self):\n                body = Mock(pre=[], post=[])\n                coll = Collection(mytask=InvokeTask(body))\n                hosts = Argument(name=\"hosts\")\n                hosts.value = \"host1,host2,host3\"\n                core_args = ParseResult([ParserContext(args=[hosts])])\n                Executor(coll, core=core_args).execute(\"mytask\")\n                assert body.call_count == 3\n\n        class hosts_flag_vs_attributes:\n            def flag_wins(self):\n                task = _execute(\n                    hosts_flag=\"via-flag\", hosts_kwarg=[\"via-kwarg\"]\n                )\n                assert task.call_count == 1\n                assert task.call_args[0][0] == Connection(host=\"via-flag\")\n\n        class remainder:\n            def raises_NothingToDo_when_no_hosts(self):\n                with raises(NothingToDo):\n                    _execute(remainder=\"whatever\")\n\n            def creates_anonymous_call_per_host(self):\n                # TODO: annoying to do w/o mucking around w/ our Executor class\n                # more, and that stuff wants to change semi soon anyways when\n                # we grow past --hosts; punting.\n                skip()\n\n        class dedupe:\n            def deduplication_not_performed(self):\n                task = _execute(invocation=[\"mytask\", \"mytask\"])\n                assert task.call_count == 2  # not 1\n\n        class parameterize:\n            def always_generates_ConnectionCall_with_host_attr(self):\n                task, executor = _get_executor(hosts_flag=\"host1,host2,host3\")\n                calls = executor.expand_calls(calls=[Call(task)])\n                assert len(calls) == 3\n                assert all(isinstance(x, ConnectionCall) for x in calls)\n                assert [x.init_kwargs[\"host\"] for x in calls] == [\n                    \"host1\",\n                    \"host2\",\n                    \"host3\",\n                ]\n",
+    "tests/group.py": "from unittest.mock import Mock, patch, call\nfrom pytest import mark, raises\n\nfrom fabric import Connection, Group, SerialGroup, ThreadingGroup, GroupResult\nfrom fabric.group import thread_worker\nfrom fabric.exceptions import GroupException\n\n\nRUNNER_METHODS = (\"run\", \"sudo\")\nTRANSFER_METHODS = (\"put\", \"get\")\nALL_METHODS = RUNNER_METHODS + TRANSFER_METHODS\nrunner_args = (\"command\",)\nrunner_kwargs = dict(hide=True, warn=True)\ntransfer_args = tuple()\ntransfer_kwargs = dict(local=\"yokel\", remote=\"goat\")\nARGS_BY_METHOD = dict(\n    run=runner_args, sudo=runner_args, put=transfer_args, get=transfer_args\n)\nKWARGS_BY_METHOD = dict(\n    run=runner_kwargs,\n    sudo=runner_kwargs,\n    put=transfer_kwargs,\n    get=transfer_kwargs,\n)\n\n\nclass Group_:\n    class init:\n        \"__init__\"\n\n        def may_be_empty(self):\n            assert len(Group()) == 0\n\n        def takes_splat_arg_of_host_strings(self):\n            g = Group(\"foo\", \"bar\")\n            assert g[0].host == \"foo\"\n            assert g[1].host == \"bar\"\n\n        def takes_splat_kwargs_and_passes_them_to_Connections(self):\n            g = Group(\"foo\", \"bar\", user=\"admin\", forward_agent=True)\n            assert g[0].host == \"foo\"\n            assert g[0].user == \"admin\"\n            assert g[0].forward_agent is True\n            assert g[1].host == \"bar\"\n            assert g[1].user == \"admin\"\n            assert g[1].forward_agent is True\n\n    class from_connections:\n        def inits_from_iterable_of_Connections(self):\n            g = Group.from_connections((Connection(\"foo\"), Connection(\"bar\")))\n            assert len(g) == 2\n            assert g[1].host == \"bar\"\n\n    def acts_like_an_iterable_of_Connections(self):\n        g = Group(\"foo\", \"bar\", \"biz\")\n        assert g[0].host == \"foo\"\n        assert g[-1].host == \"biz\"\n        assert len(g) == 3\n        for c in g:\n            assert isinstance(c, Connection)\n\n    @mark.parametrize(\"method\", ALL_METHODS)\n    def abstract_methods_not_implemented(self, method):\n        group = Group()\n        with raises(NotImplementedError):\n            getattr(group, method)()\n\n    class close_and_contextmanager_behavior:\n        def close_closes_all_member_connections(self):\n            cxns = [Mock(name=x) for x in (\"foo\", \"bar\", \"biz\")]\n            g = Group.from_connections(cxns)\n            g.close()\n            for c in cxns:\n                c.close.assert_called_once_with()\n\n        def contextmanager_behavior_works_like_Connection(self):\n            cxns = [Mock(name=x) for x in (\"foo\", \"bar\", \"biz\")]\n            g = Group.from_connections(cxns)\n            with g as my_g:\n                assert my_g is g\n            for c in cxns:\n                c.close.assert_called_once_with()\n\n    class get:\n        class local_defaults_to_host_interpolated_path:\n            def when_no_arg_or_kwarg_given(self):\n                g = Group(\"host1\", \"host2\")\n                g._do = Mock()\n                g.get(remote=\"whatever\")\n                g._do.assert_called_with(\n                    \"get\", remote=\"whatever\", local=\"{host}/\"\n                )\n\n            def not_when_arg_given(self):\n                g = Group(\"host1\", \"host2\")\n                g._do = Mock()\n                g.get(\"whatever\", \"lol\")\n                # No local kwarg passed.\n                g._do.assert_called_with(\"get\", \"whatever\", \"lol\")\n\n            def not_when_kwarg_given(self):\n                g = Group(\"host1\", \"host2\")\n                g._do = Mock()\n                g.get(remote=\"whatever\", local=\"lol\")\n                # Doesn't stomp given local arg\n                g._do.assert_called_with(\"get\", remote=\"whatever\", local=\"lol\")\n\n\ndef _make_serial_tester(method, cxns, index, args, kwargs):\n    args = args[:]\n    kwargs = kwargs.copy()\n\n    def tester(*a, **k):  # Don't care about doing anything with our own args.\n        car, cdr = index, index + 1\n        predecessors = cxns[:car]\n        successors = cxns[cdr:]\n        for predecessor in predecessors:\n            getattr(predecessor, method).assert_called_with(*args, **kwargs)\n        for successor in successors:\n            assert not getattr(successor, method).called\n\n    return tester\n\n\nclass SerialGroup_:\n    @mark.parametrize(\"method\", ALL_METHODS)\n    def executes_arguments_on_contents_run_serially(self, method):\n        \"executes arguments on contents' run() serially\"\n        cxns = [Connection(x) for x in (\"host1\", \"host2\", \"host3\")]\n        args = ARGS_BY_METHOD[method]\n        kwargs = KWARGS_BY_METHOD[method]\n        for index, cxn in enumerate(cxns):\n            side_effect = _make_serial_tester(\n                method, cxns, index, args, kwargs\n            )\n            setattr(cxn, method, Mock(side_effect=side_effect))\n        g = SerialGroup.from_connections(cxns)\n        getattr(g, method)(*args, **kwargs)\n        # Sanity check, e.g. in case none of them were actually run\n        for cxn in cxns:\n            getattr(cxn, method).assert_called_with(*args, **kwargs)\n\n    @mark.parametrize(\"method\", ALL_METHODS)\n    def errors_in_execution_capture_and_continue_til_end(self, method):\n        cxns = [Mock(name=x) for x in (\"host1\", \"host2\", \"host3\")]\n\n        class OhNoz(Exception):\n            pass\n\n        onoz = OhNoz()\n        getattr(cxns[1], method).side_effect = onoz\n        g = SerialGroup.from_connections(cxns)\n        try:\n            getattr(g, method)(\"whatever\", hide=True)\n        except GroupException as e:\n            result = e.result\n        else:\n            assert False, \"Did not raise GroupException!\"\n        succeeded = {\n            cxns[0]: getattr(cxns[0], method).return_value,\n            cxns[2]: getattr(cxns[2], method).return_value,\n        }\n        failed = {cxns[1]: onoz}\n        expected = succeeded.copy()\n        expected.update(failed)\n        assert result == expected\n        assert result.succeeded == succeeded\n        assert result.failed == failed\n\n    @mark.parametrize(\"method\", ALL_METHODS)\n    def returns_results_mapping(self, method):\n        cxns = [Mock(name=x) for x in (\"host1\", \"host2\", \"host3\")]\n        g = SerialGroup.from_connections(cxns)\n        result = getattr(g, method)(\"whatever\", hide=True)\n        assert isinstance(result, GroupResult)\n        expected = {x: getattr(x, method).return_value for x in cxns}\n        assert result == expected\n        assert result.succeeded == expected\n        assert result.failed == {}\n\n\nclass ThreadingGroup_:\n    def setup(self):\n        self.cxns = [Connection(x) for x in (\"host1\", \"host2\", \"host3\")]\n\n    @mark.parametrize(\"method\", ALL_METHODS)\n    @patch(\"fabric.group.Queue\")\n    @patch(\"fabric.group.ExceptionHandlingThread\")\n    def executes_arguments_on_contents_run_via_threading(\n        self, Thread, Queue, method\n    ):\n        queue = Queue.return_value\n        g = ThreadingGroup.from_connections(self.cxns)\n        # Make sure .exception() doesn't yield truthy Mocks. Otherwise we\n        # end up with 'exceptions' that cause errors due to all being the\n        # same.\n        Thread.return_value.exception.return_value = None\n        args = ARGS_BY_METHOD[method]\n        kwargs = KWARGS_BY_METHOD[method]\n        getattr(g, method)(*args, **kwargs)\n        # Testing that threads were used the way we expect is mediocre but\n        # I honestly can't think of another good way to assert \"threading\n        # was used & concurrency occurred\"...\n        instantiations = [\n            call(\n                target=thread_worker,\n                kwargs=dict(\n                    cxn=cxn,\n                    queue=queue,\n                    method=method,\n                    args=args,\n                    kwargs=kwargs,\n                ),\n            )\n            for cxn in self.cxns\n        ]\n        Thread.assert_has_calls(instantiations, any_order=True)\n        # These ought to work as by default a Mock.return_value is a\n        # singleton mock object\n        expected = len(self.cxns)\n        for name, got in (\n            (\"start\", Thread.return_value.start.call_count),\n            (\"join\", Thread.return_value.join.call_count),\n        ):\n            err = \"Expected {} calls to ExceptionHandlingThread.{}, got {}\"  # noqa\n            err = err.format(expected, name, got)\n            assert expected, got == err\n\n    @mark.parametrize(\"method\", ALL_METHODS)\n    @patch(\"fabric.group.Queue\")\n    def queue_used_to_return_results(self, Queue, method):\n        # Regular, explicit, mocks for Connections\n        cxns = [Mock(host=x) for x in (\"host1\", \"host2\", \"host3\")]\n        # Set up Queue with enough behavior to work / assert\n        queue = Queue.return_value\n        # Ending w/ a True will terminate a while-not-empty loop\n        queue.empty.side_effect = (False, False, False, True)\n        fakes = [(x, getattr(x, method).return_value) for x in cxns]\n        queue.get.side_effect = fakes[:]\n        # Execute & inspect results\n        g = ThreadingGroup.from_connections(cxns)\n        results = getattr(g, method)(\n            *ARGS_BY_METHOD[method], **KWARGS_BY_METHOD[method]\n        )\n        expected = {x: getattr(x, method).return_value for x in cxns}\n        assert results == expected\n        # Make sure queue was used as expected within worker &\n        # ThreadingGroup.run()\n        puts = [call(x) for x in fakes]\n        queue.put.assert_has_calls(puts, any_order=True)\n        assert queue.empty.called\n        gets = [call(block=False) for _ in cxns]\n        queue.get.assert_has_calls(gets)\n\n    @mark.parametrize(\"method\", ALL_METHODS)\n    def bubbles_up_errors_within_threads(self, method):\n        # TODO: I feel like this is the first spot where a raw\n        # ThreadException might need tweaks, at least presentation-wise,\n        # since we're no longer dealing with truly background threads (IO\n        # workers and tunnels), but \"middle-ground\" threads the user is\n        # kind of expecting (and which they might expect to encounter\n        # failures).\n        cxns = [Mock(host=x) for x in (\"host1\", \"host2\", \"host3\")]\n\n        class OhNoz(Exception):\n            pass\n\n        onoz = OhNoz()\n        getattr(cxns[1], method).side_effect = onoz\n        g = ThreadingGroup.from_connections(cxns)\n        try:\n            getattr(g, method)(\n                *ARGS_BY_METHOD[method], **KWARGS_BY_METHOD[method]\n            )\n        except GroupException as e:\n            result = e.result\n        else:\n            assert False, \"Did not raise GroupException!\"\n        succeeded = {\n            cxns[0]: getattr(cxns[0], method).return_value,\n            cxns[2]: getattr(cxns[2], method).return_value,\n        }\n        failed = {cxns[1]: onoz}\n        expected = succeeded.copy()\n        expected.update(failed)\n        assert result == expected\n        assert result.succeeded == succeeded\n        assert result.failed == failed\n\n    @mark.parametrize(\"method\", ALL_METHODS)\n    def returns_results_mapping(self, method):\n        cxns = [Mock(name=x) for x in (\"host1\", \"host2\", \"host3\")]\n        g = ThreadingGroup.from_connections(cxns)\n        result = getattr(g, method)(\"whatever\", hide=True)\n        assert isinstance(result, GroupResult)\n        expected = {x: getattr(x, method).return_value for x in cxns}\n        assert result == expected\n        assert result.succeeded == expected\n        assert result.failed == {}\n",
+    "tests/init.py": "import fabric\nfrom fabric import _version, connection, runners, group, tasks, executor, auth\n\n\nclass init:\n    \"__init__\"\n\n    def version_and_version_info(self):\n        for name in (\"__version_info__\", \"__version__\"):\n            assert getattr(_version, name) == getattr(fabric, name)\n\n    def Connection(self):\n        assert fabric.Connection is connection.Connection\n\n    def Remote(self):\n        assert fabric.Remote is runners.Remote\n\n    def RemoteShell(self):\n        assert fabric.RemoteShell is runners.RemoteShell\n\n    def Result(self):\n        assert fabric.Result is runners.Result\n\n    def Config(self):\n        assert fabric.Config is connection.Config\n\n    def Group(self):\n        assert fabric.Group is group.Group\n\n    def SerialGroup(self):\n        assert fabric.SerialGroup is group.SerialGroup\n\n    def ThreadingGroup(self):\n        assert fabric.ThreadingGroup is group.ThreadingGroup\n\n    def GroupResult(self):\n        assert fabric.GroupResult is group.GroupResult\n\n    def task(self):\n        assert fabric.task is tasks.task\n\n    def Task(self):\n        assert fabric.Task is tasks.Task\n\n    def Executor(self):\n        assert fabric.Executor is executor.Executor\n\n    def OpenSSHAuthStrategy(self):\n        assert fabric.OpenSSHAuthStrategy is auth.OpenSSHAuthStrategy\n",
+    "tests/main.py": "\"\"\"\nTests concerned with the ``fab`` tool & how it overrides Invoke defaults.\n\"\"\"\n\nimport os\nimport sys\nimport re\n\nfrom invoke import run\nfrom invoke.util import cd\nfrom unittest.mock import patch\nfrom paramiko.agent import AgentKey, Message\nimport pytest  # because WHY would you expose @skip normally? -_-\nfrom pytest_relaxed import raises\n\nfrom fabric.config import Config\nfrom fabric.main import make_program\nfrom fabric.exceptions import NothingToDo\n\nfrom fabric.testing.base import Session\nfrom _util import expect, support, config_file, trap\n\n\n# Designate a runtime config file intended for the test environment; it does\n# things like automatically mute stdin so test harnesses that care about stdin\n# don't get upset.\n# NOTE: this requires the test environment to have Invoke 1.1.0 or above; for\n# now this is fine as we don't do a big serious matrix, we typically use Invoke\n# master to allow testing in-dev changes.\n# TODO: if that _changes_ then we may have to rethink this so that it goes back\n# to being testable on Invoke >=1.0 instead of >=1.1...\nos.environ[\"INVOKE_RUNTIME_CONFIG\"] = config_file\n\n\nclass Fab_:\n    class core_program_behavior:\n        def version_output_contains_our_name_plus_deps(self):\n            expect(\n                \"--version\",\n                r\"\"\"\nFabric .+\nParamiko .+\nInvoke .+\n\"\"\".strip(),\n                test=\"regex\",\n            )\n\n        def help_output_says_fab(self):\n            expect(\"--help\", \"Usage: fab\", test=\"contains\")\n\n        def exposes_hosts_flag_in_help(self):\n            expect(\"--help\", \"-H STRING, --hosts=STRING\", test=\"contains\")\n\n        def executes_remainder_as_anonymous_task(self, remote):\n            remote.expect(host=\"myhost\", cmd=\"whoami\")\n            make_program().run(\"fab -H myhost -- whoami\", exit=False)\n\n        @patch(\"paramiko.agent.Agent.get_keys\")\n        def can_list_agent_keys(self, get_keys):\n            agent_keys = []\n            for type_, bits, comment in (\n                (\"ecdsa\", b\"dummy\", \"woody\"),\n                (\"rsa\", b\"ventriloquist\", \"bob\"),\n                (\"ed25519\", b\"stagehand\", \"smith\"),\n            ):\n                # Looks like a pubkey blob from an agent\n                m = Message()\n                m.add_string(type_)\n                m.add_string(bits)\n                agent_keys.append(\n                    AgentKey(agent=None, blob=bytes(m), comment=comment)\n                )\n\n            get_keys.return_value = agent_keys\n            expected = \"\"\"\n0 SHA256:r7SOU1pAlEWmRE57Swf0OQHg9tlYicKaLx2DxGbDVk8 woody (ECDSA)\n0 SHA256:2qZYGN+eIVfmhwpQUMje7uG4+7tZquM5LBwNaHCBsqg bob (RSA)\n0 SHA256:4seJT+aN1aTPIudGupnXsZ1z20r+GCIAAKEA4MHnwvA smith (ED25519)\n\"\"\".lstrip()\n            expect(\"--list-agent-keys\", expected)\n\n        def uses_FABRIC_env_prefix(self, environ):\n            environ[\"FABRIC_RUN_ECHO\"] = \"1\"\n            with cd(support):\n                make_program().run(\"fab expect-from-env\")\n\n        def basic_pre_and_post_tasks_still_work(self):\n            with cd(support):\n                # Safety\n                expect(\"first\", \"First!\\n\")\n                expect(\"third\", \"Third!\\n\")\n                # Real test\n                expect(\"second\", \"First!\\nSecond!\\nThird!\\n\")\n\n    class filenames:\n        def loads_fabfile_not_tasks(self):\n            \"Loads fabfile.py, not tasks.py\"\n            with cd(support):\n                expect(\n                    \"--list\",\n                    \"\"\"\nAvailable tasks:\n\n  basic-run\n  build\n  deploy\n  expect-connect-timeout\n  expect-from-env\n  expect-identities\n  expect-identity\n  expect-mutation\n  expect-mutation-to-fail\n  expect-vanilla-Context\n  first\n  hosts-are-host-stringlike\n  hosts-are-init-kwargs\n  hosts-are-mixed-values\n  hosts-are-myhost\n  mutate\n  second\n  third\n  two-hosts\n  vanilla-Task-works-ok\n\n\"\"\".lstrip(),\n                )\n\n        def loads_fabric_config_files_not_invoke_ones(self):\n            for type_ in (\"yaml\", \"yml\", \"json\", \"py\"):\n                with cd(os.path.join(support, \"{}_conf\".format(type_))):\n                    # This task, in each subdir, expects data present in a\n                    # fabric.<ext> nearby to show up in the config.\n                    make_program().run(\"fab expect-conf-value\")\n\n    class runtime_ssh_config_path:\n        def _run(\n            self,\n            flag=\"-S\",\n            file_=\"ssh_config/runtime.conf\",\n            tasks=\"runtime-ssh-config\",\n        ):\n            with cd(support):\n                # Relies on asserts within the task, which will bubble up as\n                # it's executed in-process\n                cmd = \"fab -c runtime_fabfile {} {} -H runtime {}\"\n                make_program().run(cmd.format(flag, file_, tasks))\n\n        def capital_F_flag_specifies_runtime_ssh_config_file(self):\n            self._run(flag=\"-S\")\n\n        def long_form_flag_also_works(self):\n            self._run(flag=\"--ssh-config\")\n\n        @raises(IOError)\n        def IOErrors_if_given_missing_file(self):\n            self._run(file_=\"nope/nothere.conf\")\n\n        @patch.object(Config, \"_load_ssh_file\")\n        def config_only_loaded_once_per_session(self, method):\n            # Task that doesn't make assertions about the config (since the\n            # _actual_ config it gets is empty as we had to mock out the loader\n            # method...sigh)\n            self._run(tasks=\"dummy dummy\")\n            # Called only once (initial __init__) with runtime conf, instead of\n            # that plus a few more pairs of calls against the default files\n            # (which is what happens when clone() isn't preserving the\n            # already-parsed/loaded SSHConfig)\n            method.assert_called_once_with(\"ssh_config/runtime.conf\")\n\n    class hosts_flag_parameterizes_tasks:\n        # NOTE: many of these just rely on MockRemote's builtin\n        # \"channel.exec_command called with given command string\" asserts.\n\n        def single_string_is_single_host_and_single_exec(self, remote):\n            remote.expect(host=\"myhost\", cmd=\"nope\")\n            # In addition to just testing a base case, this checks for a really\n            # dumb bug where one appends to, instead of replacing, the task\n            # list during parameterization/expansion XD\n            with cd(support):\n                make_program().run(\"fab -H myhost basic-run\")\n\n        def comma_separated_string_is_multiple_hosts(self, remote):\n            remote.expect_sessions(\n                Session(\"host1\", cmd=\"nope\"), Session(\"host2\", cmd=\"nope\")\n            )\n            with cd(support):\n                make_program().run(\"fab -H host1,host2 basic-run\")\n\n        def multiple_hosts_works_with_remainder_too(self, remote):\n            remote.expect_sessions(\n                Session(\"host1\", cmd=\"whoami\"), Session(\"host2\", cmd=\"whoami\")\n            )\n            make_program().run(\"fab -H host1,host2 -- whoami\")\n\n        def host_string_shorthand_is_passed_through(self, remote):\n            remote.expect(host=\"host1\", port=1234, user=\"someuser\")\n            make_program().run(\"fab -H someuser@host1:1234 -- whoami\")\n\n        # NOTE: no mocking because no actual run() under test, only\n        # parameterization\n        # TODO: avoiding for now because implementing this requires more work\n        # at the Invoke level re: deciding when to _not_ pass in the\n        # session-global config object (Executor's self.config). At the moment,\n        # our threading-concurrency API is oriented around Group, and we're not\n        # using it for --hosts, so it's not broken...yet.\n        @pytest.mark.skip\n        def config_mutation_not_preserved(self):\n            with cd(support):\n                make_program().run(\n                    \"fab -H host1,host2 expect-mutation-to-fail\"\n                )\n\n        @trap\n        def pre_post_tasks_are_not_parameterized_across_hosts(self):\n            with cd(support):\n                make_program().run(\n                    \"fab -H hostA,hostB,hostC second --show-host\"\n                )\n                output = sys.stdout.getvalue()\n                # Expect pre once, 3x main, post once, as opposed to e.g. both\n                # pre and main task\n                expected = \"\"\"\nFirst!\nSecond: hostA\nSecond: hostB\nSecond: hostC\nThird!\n\"\"\".lstrip()\n                assert output == expected\n\n    class hosts_task_arg_parameterizes_tasks:\n        # NOTE: many of these just rely on MockRemote's builtin\n        # \"channel.exec_command called with given command string\" asserts.\n\n        def single_string_is_single_exec(self, remote):\n            remote.expect(host=\"myhost\", cmd=\"nope\")\n            with cd(support):\n                make_program().run(\"fab hosts-are-myhost\")\n\n        def multiple_strings_is_multiple_host_args(self, remote):\n            remote.expect_sessions(\n                Session(\"host1\", cmd=\"nope\"), Session(\"host2\", cmd=\"nope\")\n            )\n            with cd(support):\n                make_program().run(\"fab two-hosts\")\n\n        def host_string_shorthand_works_ok(self, remote):\n            remote.expect(host=\"host1\", port=1234, user=\"someuser\")\n            with cd(support):\n                make_program().run(\"fab hosts-are-host-stringlike\")\n\n        def may_give_Connection_init_kwarg_dicts(self, remote):\n            remote.expect_sessions(\n                Session(\"host1\", user=\"admin\", cmd=\"nope\"),\n                Session(\"host2\", cmd=\"nope\"),\n            )\n            with cd(support):\n                make_program().run(\"fab hosts-are-init-kwargs\")\n\n        def may_give_mixed_value_types(self, remote):\n            remote.expect_sessions(\n                Session(\"host1\", user=\"admin\", cmd=\"nope\"),\n                Session(\"host2\", cmd=\"nope\"),\n            )\n            with cd(support):\n                make_program().run(\"fab hosts-are-mixed-values\")\n\n    class no_hosts_flag_or_task_arg:\n        def calls_task_once_with_invoke_context(self):\n            with cd(support):\n                make_program().run(\"fab expect-vanilla-Context\")\n\n        def vanilla_Invoke_task_works_too(self):\n            with cd(support):\n                make_program().run(\"fab vanilla-Task-works-ok\")\n\n        @raises(NothingToDo)\n        def generates_exception_if_combined_with_remainder(self):\n            make_program().run(\"fab -- nope\")\n\n        def invokelike_multitask_invocation_preserves_config_mutation(self):\n            # Mostly a guard against Executor subclass tweaks breaking Invoke\n            # behavior added in pyinvoke/invoke#309\n            with cd(support):\n                make_program().run(\"fab mutate expect-mutation\")\n\n    class connect_timeout:\n        def dash_t_supplies_default_connect_timeout(self):\n            with cd(support):\n                make_program().run(\"fab -t 5 expect-connect-timeout\")\n\n        def double_dash_connect_timeout_also_works(self):\n            with cd(support):\n                make_program().run(\n                    \"fab --connect-timeout 5 expect-connect-timeout\"\n                )\n\n    class runtime_identity_file:\n        def dash_i_supplies_default_connect_kwarg_key_filename(self):\n            # NOTE: the expect-identity task in tests/_support/fabfile.py\n            # performs asserts about its context's .connect_kwargs value,\n            # relying on other tests to prove connect_kwargs makes its way into\n            # that context.\n            with cd(support):\n                make_program().run(\"fab -i identity.key expect-identity\")\n\n        def double_dash_identity_also_works(self):\n            with cd(support):\n                make_program().run(\n                    \"fab --identity identity.key expect-identity\"\n                )\n\n        def may_be_given_multiple_times(self):\n            with cd(support):\n                make_program().run(\n                    \"fab -i identity.key -i identity2.key expect-identities\"\n                )\n\n    class secrets_prompts:\n        @patch(\"fabric.main.getpass.getpass\")\n        def _expect_prompt(self, getpass, flag, key, value, prompt):\n            getpass.return_value = value\n            with cd(support):\n                # Expect that the given key was found in the context.\n                cmd = \"fab -c prompting {} expect-connect-kwarg --key {} --val {}\"  # noqa\n                make_program().run(cmd.format(flag, key, value))\n            # Then we also expect that getpass was called w/ expected prompt\n            getpass.assert_called_once_with(prompt)\n\n        def password_prompt_updates_connect_kwargs(self):\n            self._expect_prompt(\n                flag=\"--prompt-for-login-password\",\n                key=\"password\",\n                value=\"mypassword\",\n                prompt=\"Enter login password for use with SSH auth: \",\n            )\n\n        def passphrase_prompt_updates_connect_kwargs(self):\n            self._expect_prompt(\n                flag=\"--prompt-for-passphrase\",\n                key=\"passphrase\",\n                value=\"mypassphrase\",\n                prompt=\"Enter passphrase for use unlocking SSH keys: \",\n            )\n\n    class configuration_updating_and_merging:\n        def key_filename_can_be_set_via_non_override_config_levels(self):\n            # Proves/protects against #1762, where eg key_filenames gets\n            # 'reset' to an empty list. Arbitrarily uses the 'yml' level of\n            # test fixtures, which has a fabric.yml w/ a\n            # connect_kwargs.key_filename value of [private.key, other.key].\n            with cd(os.path.join(support, \"yml_conf\")):\n                make_program().run(\"fab expect-conf-key-filename\")\n\n        def cli_identity_still_overrides_when_non_empty(self):\n            with cd(os.path.join(support, \"yml_conf\")):\n                make_program().run(\"fab -i cli.key expect-cli-key-filename\")\n\n    class completion:\n        # NOTE: most completion tests are in Invoke too; this is just an\n        # irritating corner case driven by Fabric's 'remainder' functionality.\n        @trap\n        def complete_flag_does_not_trigger_remainder_only_behavior(self):\n            # When bug present, 'fab --complete -- fab' fails to load any\n            # collections because it thinks it's in remainder-only,\n            # work-without-a-collection mode.\n            with cd(support):\n                make_program().run(\"fab --complete -- fab\", exit=False)\n            # Cherry-picked safety checks looking for tasks from fixture\n            # fabfile\n            output = sys.stdout.getvalue()\n            for name in (\"build\", \"deploy\", \"expect-from-env\"):\n                assert name in output\n\n\nclass main:\n    \"__main__\"\n\n    def python_dash_m_acts_like_fab(self, capsys):\n        # Rehash of version output test, but using 'python -m fabric'\n        expected_output = r\"\"\"\nFabric .+\nParamiko .+\nInvoke .+\n\"\"\".strip()\n        output = run(\"python -m fabric --version\", hide=True, in_stream=False)\n        assert re.match(expected_output, output.stdout)\n",
+    "tests/runners.py": "from io import StringIO\n\nfrom unittest.mock import Mock, patch, call\nfrom pytest import skip  # noqa\n\nfrom invoke import pty_size, Result, Runner\n\nfrom fabric import Config, Connection, Remote, RemoteShell\n\n\n# On most systems this will explode if actually executed as a shell command;\n# this lets us detect holes in our network mocking.\nCMD = \"nope\"\n\n# TODO: see TODO in tests/main.py above _run_fab(), this is the same thing.\ndef _Connection(*args, **kwargs):\n    kwargs[\"config\"] = Config({\"run\": {\"in_stream\": False}})\n    return Connection(*args, **kwargs)\n\n\ndef _runner():\n    return Remote(context=_Connection(\"host\"))\n\n\nclass Remote_:\n    def needs_handle_on_a_Connection(self):\n        c = _Connection(\"host\")\n        assert Remote(context=c).context is c\n\n    class env:\n        def replaces_when_replace_env_True(self, remote):\n            env = _runner().run(CMD, env={\"JUST\": \"ME\"}, replace_env=True).env\n            assert env == {\"JUST\": \"ME\"}\n\n        def augments_when_replace_env_False(self, remote):\n            env = _runner().run(CMD, env={\"JUST\": \"ME\"}, replace_env=False).env\n            assert (\n                \"PATH\" in env\n            )  # assuming this will be in every test environment\n            assert \"JUST\" in env\n            assert env[\"JUST\"] == \"ME\"\n\n    class run:\n        def calls_expected_paramiko_bits(self, remote):\n            # remote mocking makes generic safety checks like \"were\n            # get_transport and open_session called\", but we also want to make\n            # sure that exec_command got run with our arg to run().\n            remote.expect(cmd=CMD)\n            _runner().run(CMD)\n\n        def writes_remote_streams_to_local_streams(self, remote):\n            remote.expect(out=b\"hello yes this is dog\")\n            fakeout = StringIO()\n            _runner().run(CMD, out_stream=fakeout)\n            assert fakeout.getvalue() == \"hello yes this is dog\"\n\n        def return_value_is_Result_subclass_exposing_cxn_used(self, remote):\n            c = _Connection(\"host\")\n            result = Remote(context=c).run(CMD)\n            assert isinstance(result, Result)\n            # Mild safety check for other Result superclass bits\n            assert result.ok is True\n            assert result.exited == 0\n            # Test the attr our own subclass adds\n            assert result.connection is c\n\n        def channel_is_closed_normally(self, remote):\n            chan = remote.expect()\n            # I.e. Remote.stop() closes the channel automatically\n            _runner().run(CMD)\n            chan.close.assert_called_once_with()\n\n        def channel_is_closed_on_body_exceptions(self, remote):\n            chan = remote.expect()\n\n            # I.e. Remote.stop() is called within a try/finally.\n            # Technically is just testing invoke.Runner, but meh.\n            class Oops(Exception):\n                pass\n\n            class _OopsRemote(Remote):\n                def wait(self):\n                    raise Oops()\n\n            r = _OopsRemote(context=_Connection(\"host\"))\n            try:\n                r.run(CMD)\n            except Oops:\n                chan.close.assert_called_once_with()\n            else:\n                assert False, \"Runner failed to raise exception!\"\n\n        def stop_calls_super_correctly(self, remote):\n            # RE: #2241\n            Runner.stop = Mock()\n            _runner().run(CMD)\n            Runner.stop.assert_called_once_with()\n\n        def channel_close_skipped_when_channel_not_even_made(self):\n            # I.e. if obtaining self.channel doesn't even happen (i.e. if\n            # Connection.create_session() dies), we need to account for that\n            # case...\n            class Oops(Exception):\n                pass\n\n            def oops():\n                raise Oops\n\n            cxn = _Connection(\"host\")\n            cxn.create_session = oops\n            # When bug present, this will result in AttributeError because\n            # Remote has no 'channel'\n            try:\n                Remote(context=cxn).run(CMD)\n            except Oops:\n                pass\n            else:\n                assert False, \"Weird, Oops never got raised...\"\n\n        class pty_True:\n            def uses_paramiko_get_pty_with_local_size(self, remote):\n                chan = remote.expect()\n                _runner().run(CMD, pty=True)\n                cols, rows = pty_size()\n                chan.get_pty.assert_called_with(width=cols, height=rows)\n\n            @patch(\"fabric.runners.signal\")\n            def no_SIGWINCH_means_no_handler(self, signal, remote):\n                delattr(signal, \"SIGWINCH\")\n                remote.expect()\n                _runner().run(CMD, pty=True)\n                assert not signal.signal.called\n\n            @patch(\"fabric.runners.signal\")\n            def SIGWINCH_handled_when_present(self, signal, remote):\n                remote.expect()\n                runner = _runner()\n                runner.run(CMD, pty=True)\n                signal.signal.assert_has_calls(\n                    [\n                        # Setup\n                        call(signal.SIGWINCH, runner.handle_window_change),\n                        # Teardown\n                        call(signal.SIGWINCH, signal.SIG_DFL),\n                    ]\n                )\n\n            @patch(\"fabric.runners.signal\")\n            @patch(\"fabric.runners.threading\")\n            def SIGWINCH_not_handled_in_subthreads(\n                self, threading, signal, remote\n            ):\n                remote.expect()\n                threading.current_thread.return_value = \"not main\"\n                runner = _runner()\n                runner.run(CMD, pty=True)\n                assert not signal.signal.called\n\n            def window_change_handler_uses_resize_pty(self):\n                runner = _runner()\n                runner.channel = Mock()\n                runner.handle_window_change(None, None)\n                cols, rows = pty_size()\n                runner.channel.resize_pty.assert_called_once_with(cols, rows)\n\n        # TODO: how much of Invoke's tests re: the upper level run() (re:\n        # things like returning Result, behavior of Result, etc) to\n        # duplicate here? Ideally none or very few core ones.\n\n        # TODO: only test guts of our stuff, Invoke's Runner tests should\n        # handle all the normal shit like stdout/err print and capture.\n        # Implies we want a way to import & run those tests ourselves, though,\n        # with the Runner instead being a Remote. Or do we just replicate the\n        # basics?\n\n        # TODO: all other run() tests from fab1...\n\n    class start:\n        def sends_env_to_paramiko_update_environment_by_default(self, remote):\n            chan = remote.expect()\n            _runner().run(CMD, env={\"FOO\": \"bar\"})\n            chan.update_environment.assert_called_once_with({\"FOO\": \"bar\"})\n\n        def uses_export_prefixing_when_inline_env_is_True(self, remote):\n            chan = remote.expect(\n                cmd=\"export DEBUG=1 PATH=/opt/bin && {}\".format(CMD)\n            )\n            r = Remote(context=_Connection(\"host\"), inline_env=True)\n            r.run(CMD, env={\"PATH\": \"/opt/bin\", \"DEBUG\": \"1\"})\n            assert not chan.update_environment.called\n\n    def send_start_message_sends_exec_command(self):\n        runner = Remote(context=None)\n        runner.channel = Mock()\n        runner.send_start_message(command=\"whatever\")\n        runner.channel.exec_command.assert_called_once_with(\"whatever\")\n\n    def kill_closes_the_channel(self):\n        runner = _runner()\n        runner.channel = Mock()\n        runner.kill()\n        runner.channel.close.assert_called_once_with()\n\n\nclass RemoteShell_:\n    def send_start_message_sends_invoke_shell(self):\n        runner = RemoteShell(context=None)\n        runner.channel = Mock()\n        runner.send_start_message(command=None)\n        runner.channel.invoke_shell.assert_called_once_with()\n",
+    "tests/task.py": "# NOTE: named task.py, not tasks.py, to avoid some occasional pytest weirdness\n\nfrom unittest.mock import Mock\nfrom pytest import skip  # noqa\n\nimport fabric\nfrom fabric.tasks import ConnectionCall\n\n\nclass Task_:\n    def accepts_Invoke_level_init_kwargs(self):\n        # Arbitrarily selected list of invoke-level kwargs...\n        def body(c, parts):\n            \"I am a docstring\"\n            pass\n\n        t = fabric.Task(\n            body=body,\n            name=\"dadbod\",\n            aliases=[\"heavenly\", \"check\", \"shop\"],\n            default=True,\n            help={\"parts\": \"See: the sum of\"},\n            iterable=[\"parts\"],\n        )\n        assert t.body is body\n        assert t.__doc__ == \"I am a docstring\"\n        assert t.name == \"dadbod\"\n        assert \"heavenly\" in t.aliases\n        assert t.is_default\n        assert \"parts\" in t.help\n        assert \"parts\" in t.iterable\n\n    def allows_hosts_kwarg(self):\n        # NOTE: most tests are below, in @task tests\n        assert fabric.Task(Mock(), hosts=[\"user@host\"]).hosts == [\"user@host\"]\n\n\nclass task_:\n    def accepts_Invoke_level_kwargs(self):\n        # Arbitrarily selected list of invoke-level kwargs...\n        def body(c, parts):\n            \"I am a docstring\"\n            pass\n\n        # Faux @task()\n        t = fabric.task(\n            name=\"dadbod\",\n            aliases=[\"heavenly\", \"check\", \"shop\"],\n            default=True,\n            help={\"parts\": \"See: the sum of\"},\n            iterable=[\"parts\"],\n        )(body)\n        assert t.body is body\n        assert t.__doc__ == \"I am a docstring\"\n        assert t.name == \"dadbod\"\n        assert \"heavenly\" in t.aliases\n        assert t.is_default\n        assert \"parts\" in t.help\n        assert \"parts\" in t.iterable\n\n    def returns_Fabric_level_Task_instance(self):\n        assert isinstance(fabric.task(Mock()), fabric.Task)\n\n    def does_not_touch_klass_kwarg_if_explicitly_given(self):\n        # Otherwise sub-subclassers would be screwed, yea?\n        class SubFabTask(fabric.Task):\n            pass\n\n        assert isinstance(fabric.task(klass=SubFabTask)(Mock()), SubFabTask)\n\n    class hosts_kwarg:\n        # NOTE: these don't currently test anything besides \"the value given is\n        # attached as .hosts\" but they guard against regressions and ensures\n        # things work as documented, even if Executor is what really cares.\n        def _run(self, hosts):\n            @fabric.task(hosts=hosts)\n            def mytask(c):\n                pass\n\n            assert mytask.hosts == hosts\n\n        def values_may_be_connection_first_posarg_strings(self):\n            self._run([\"host1\", \"user@host2\", \"host3:2222\"])\n\n        def values_may_be_Connection_constructor_kwarg_dicts(self):\n            self._run(\n                [\n                    {\"host\": \"host1\"},\n                    {\"host\": \"host2\", \"user\": \"user\"},\n                    {\"host\": \"host3\", \"port\": 2222},\n                ]\n            )\n\n        def values_may_be_mixed(self):\n            self._run([{\"host\": \"host1\"}, \"user@host2\"])\n\n\ndef _dummy(c):\n    pass\n\n\nclass ConnectionCall_:\n    class init:\n        \"__init__\"\n\n        def inherits_regular_kwargs(self):\n            t = fabric.Task(_dummy)\n            call = ConnectionCall(\n                task=t,\n                called_as=\"meh\",\n                args=[\"5\"],\n                kwargs={\"kwarg\": \"val\"},\n                init_kwargs={},  # whatever\n            )\n            assert call.task is t\n            assert call.called_as == \"meh\"\n            assert call.args == [\"5\"]\n            assert call.kwargs[\"kwarg\"] == \"val\"\n\n        def extends_with_init_kwargs_kwarg(self):\n            call = ConnectionCall(\n                task=fabric.Task(_dummy),\n                init_kwargs={\"host\": \"server\", \"port\": 2222},\n            )\n            assert call.init_kwargs[\"port\"] == 2222\n\n    class str:\n        \"___str__\"\n\n        def includes_init_kwargs_host_value(self):\n            call = ConnectionCall(\n                fabric.Task(body=_dummy),\n                init_kwargs=dict(host=\"host\", user=\"user\"),\n            )\n            # TODO: worth using some subset of real Connection repr() in here?\n            # For now, just stick with hostname.\n            expected = \"<ConnectionCall '_dummy', args: (), kwargs: {}, host='host'>\"  # noqa\n            assert str(call) == expected\n",
+    "tests/testing.py": "\"\"\"\nTests testing the publicly exposed test helper API.\n\nMost of the testing module is tested via use in our own test suite, but\nconsidering it's publicly-exposed code, we should have some dedicated tests to\nit!\n\nAnd thank goodness we're not using vanilla unittest/pytest or the word \"test\"\nwould be in here more than you can shake a buffalo at (see:\nhttps://en.wikipedia.org/wiki/Buffalo_buffalo_Buffalo_buffalo_buffalo_buffalo_Buffalo_buffalo)\n\"\"\"\n\nfrom unittest.mock import Mock, patch\n\nfrom fabric import Connection\nfrom fabric.testing.base import MockRemote\nfrom pytest import raises, fixture\n\n\n@fixture(autouse=True)\ndef no_stdin():\n    # Just neuter primary stdin read (making it return real bytes tho)\n    with patch(\"fabric.runners.Remote.read_our_stdin\", return_value=b\"\"):\n        yield\n\n\nclass MockRemote_:\n    class mocks_by_default:\n        @patch(\"paramiko.transport.socket\")\n        def prevents_real_ssh_connectivity_via_paramiko_guts(self, socket):\n            with MockRemote():\n                cxn = Connection(host=\"host\")\n                cxn.run(\"nope\")\n                # High level mock...\n                assert isinstance(cxn.client, Mock)\n                # ...prevented low level connectivity (would have been at least\n                # one socket.socket() and one .connect() on result of same)\n                assert not socket.mock_calls\n\n        def does_not_run_safety_checks_when_nothing_really_expected(self):\n            with MockRemote():\n                cxn = Connection(host=\"host\")\n                assert isinstance(cxn.client, Mock)\n                # NOTE: no run() or etc!\n            # Would explode with old behavior due to always asserting transport\n            # and connect method calls.\n\n    class contextmanager_behavior:\n        def calls_safety_and_stop_on_exit_with_try_finally(self):\n            mr = MockRemote()\n            # Stop now, before we overwrite, lest we leak the automatic mocking\n            # from init time.\n            mr.stop()\n            mr.stop = Mock()\n            mr.safety = Mock(side_effect=Exception(\"onoz\"))\n            with raises(Exception, match=\"onoz\"):\n                with mr:\n                    pass\n            # assert exit behavior\n            mr.safety.assert_called_once_with()\n            mr.stop.assert_called_once_with()\n\n    class enable_sftp:\n        def does_not_break_ssh_mocking(self):\n            with MockRemote(enable_sftp=True) as mr:\n                mr.expect(cmd=\"whoami\")\n                cxn = Connection(host=\"whatevs\")\n                cxn.run(\"whoami\")\n                # Safety: can call sftp stuff w/o expect()ing it, should noop\n                # instead of exploding\n                cxn.put(\"whatevs\")\n\n        def enables_per_session_sftp_mocks(self):\n            with MockRemote(enable_sftp=True) as mr:\n                mr.expect(\n                    cmd=\"rm file\",\n                    transfers=[\n                        dict(\n                            method=\"put\",\n                            localpath=\"/local/whatevs\",\n                            remotepath=\"/remote/whatevs\",\n                        )\n                    ],\n                )\n                cxn = Connection(host=\"host\")\n                cxn.run(\"rm file\")\n                cxn.put(\"whatevs\")\n\n        def safety_checks_work(self):\n            with raises(AssertionError, match=r\"put(.*whatevs)\"):\n                with MockRemote(enable_sftp=True) as mr:\n                    mr.expect(\n                        transfers=[\n                            dict(\n                                method=\"put\",\n                                localpath=\"/local/whatevs\",\n                                remotepath=\"/remote/whatevs\",\n                            )\n                        ],\n                    )\n        "
+  },
+  "file_inventory": [
+    ".codecov.yml",
+    ".coveragerc",
+    ".flake8",
+    ".gitignore",
+    "LICENSE",
+    "MANIFEST.in",
+    "README.rst",
+    "SECURITY.md",
+    "codecov.yml",
+    "dev-requirements.txt",
+    "pytest.ini",
+    "setup.py",
+    "tasks.py",
+    ".circleci/config.yml",
+    ".github/ISSUE_TEMPLATE/bug_report.md",
+    "fabric/__init__.py",
+    "fabric/__main__.py",
+    "fabric/_version.py",
+    "fabric/auth.py",
+    "fabric/config.py",
+    "fabric/connection.py",
+    "fabric/exceptions.py",
+    "fabric/executor.py",
+    "fabric/group.py",
+    "fabric/main.py",
+    "fabric/runners.py",
+    "fabric/tasks.py",
+    "fabric/transfer.py",
+    "fabric/tunnels.py",
+    "fabric/util.py",
+    "fabric/testing/__init__.py",
+    "fabric/testing/base.py",
+    "fabric/testing/fixtures.py",
+    "integration/concurrency.py",
+    "integration/connection.py",
+    "integration/group.py",
+    "integration/transfer.py",
+    "integration/_support/file.txt",
+    "integration/_support/funky-perms.txt",
+    "sites/shared_conf.py",
+    "sites/_shared_static/logo.png",
+    "sites/docs/.readthedocs.yaml",
+    "sites/docs/cli.rst",
+    "sites/docs/conf.py",
+    "sites/docs/getting-started.rst",
+    "sites/docs/index.rst",
+    "sites/docs/upgrading.rst",
+    "sites/docs/api/auth.rst",
+    "sites/docs/api/config.rst",
+    "sites/docs/api/connection.rst",
+    "sites/docs/api/exceptions.rst",
+    "sites/docs/api/executor.rst",
+    "sites/docs/api/group.rst",
+    "sites/docs/api/runners.rst",
+    "sites/docs/api/tasks.rst",
+    "sites/docs/api/testing.rst",
+    "sites/docs/api/transfer.rst",
+    "sites/docs/api/tunnels.rst",
+    "sites/docs/api/util.rst",
+    "sites/docs/concepts/authentication.rst",
+    "sites/docs/concepts/configuration.rst",
+    "sites/docs/concepts/networking.rst",
+    "sites/www/.readthedocs.yaml",
+    "sites/www/changelog-v1.rst",
+    "sites/www/changelog.rst",
+    "sites/www/conf.py",
+    "sites/www/contact.rst",
+    "sites/www/development.rst",
+    "sites/www/faq.rst",
+    "sites/www/index.rst",
+    "sites/www/installing-1.x.rst",
+    "sites/www/installing.rst",
+    "sites/www/roadmap.rst",
+    "sites/www/troubleshooting.rst",
+    "sites/www/upgrading.rst",
+    "tests/_util.py",
+    "tests/auth.py",
+    "tests/config.py",
+    "tests/conftest.py",
+    "tests/connection.py",
+    "tests/executor.py",
+    "tests/group.py",
+    "tests/init.py",
+    "tests/main.py",
+    "tests/runners.py",
+    "tests/task.py",
+    "tests/testing.py",
+    "tests/transfer.py",
+    "tests/util.py",
+    "tests/_support/config.yml",
+    "tests/_support/fabfile.py",
+    "tests/_support/prompting.py",
+    "tests/_support/runtime_fabfile.py",
+    "tests/_support/json_conf/fabfile.py",
+    "tests/_support/json_conf/fabric.json",
+    "tests/_support/py_conf/fabfile.py",
+    "tests/_support/py_conf/fabric.py",
+    "tests/_support/ssh_config/both_proxies.conf",
+    "tests/_support/ssh_config/overridden_hostname.conf",
+    "tests/_support/ssh_config/proxyjump.conf",
+    "tests/_support/ssh_config/proxyjump_multi.conf",
+    "tests/_support/ssh_config/proxyjump_multi_recursive.conf",
+    "tests/_support/ssh_config/proxyjump_recursive.conf",
+    "tests/_support/ssh_config/runtime.conf",
+    "tests/_support/ssh_config/runtime_identity.conf",
+    "tests/_support/ssh_config/system.conf",
+    "tests/_support/ssh_config/user.conf",
+    "tests/_support/yaml_conf/fabfile.py",
+    "tests/_support/yaml_conf/fabric.yaml",
+    "tests/_support/yml_conf/fabfile.py",
+    "tests/_support/yml_conf/fabric.yml"
+  ],
+  "manifests": {
+    "pyproject.toml": false,
+    "setup.py": true,
+    "setup.cfg": false,
+    "uv.lock": false,
+    "poetry.lock": false,
+    "pdm.lock": false,
+    "Pipfile": false,
+    "Pipfile.lock": false,
+    "hatch.toml": false,
+    "environment.yml": false,
+    "environment.yaml": false,
+    "conda-lock.yml": false,
+    "conda-lock.yaml": false,
+    "pylock.toml": false,
+    "pixi.toml": false,
+    "pixi.lock": false
+  },
+  "pixi_locks": {},
+  "dependency_profiles": {
+    "torch_lock": false
+  },
+  "project": {
+    "name": null,
+    "build_backend": null,
+    "has_build_system": false,
+    "build_requires": [],
+    "native_build_files": {},
+    "native_build_evidence": [],
+    "dynamic_version": false,
+    "scm_version": false,
+    "installable": true,
+    "optional_dependencies": [
+      "pytest",
+      "testing"
+    ],
+    "dependency_groups": [],
+    "dependency_group_requirements": {},
+    "poetry_groups": [],
+    "pdm_dev_groups": [],
+    "hatch_envs": {},
+    "requirements_files": [
+      "dev-requirements.txt"
+    ],
+    "uv_workspace": false,
+    "dependencies": []
+  },
+  "python": {
+    "requires_python": null,
+    "requires_python_source": null,
+    "version_hint": null,
+    "ci_versions": [],
+    "selected_version": "3.11"
+  },
+  "managers": {
+    "uv": false,
+    "poetry": false,
+    "pdm": false,
+    "pipenv": false,
+    "hatch": false,
+    "pixi": false,
+    "conda": false,
+    "pip": true
+  },
+  "tests": {
+    "ci_reporting_environment": {
+      "complete": true,
+      "scan_complete": true,
+      "dynamic_environment_files": [],
+      "references": {
+        "COVERALLS_REPO_TOKEN": [],
+        "GITHUB_TOKEN": []
+      },
+      "implicit_github_consumers": []
+    },
+    "runner": "pytest",
+    "runner_evidence": [],
+    "runner_ambiguous": false,
+    "service_evidence": [
+      {
+        "file": "setup.py",
+        "line": 56,
+        "text": "url=\"https://fabfile.org\","
+      },
+      {
+        "file": "setup.py",
+        "line": 58,
+        "text": "\"Docs\": \"https://docs.fabfile.org\","
+      },
+      {
+        "file": "setup.py",
+        "line": 59,
+        "text": "\"Source\": \"https://github.com/fabric/fabric\","
+      },
+      {
+        "file": "setup.py",
+        "line": 60,
+        "text": "\"Issues\": \"https://github.com/fabric/fabric/issues\","
+      },
+      {
+        "file": "setup.py",
+        "line": 61,
+        "text": "\"Changelog\": \"https://www.fabfile.org/changelog.html\","
+      },
+      {
+        "file": "setup.py",
+        "line": 62,
+        "text": "\"CI\": \"https://app.circleci.com/pipelines/github/fabric/fabric\","
+      },
+      {
+        "file": "setup.py",
+        "line": 63,
+        "text": "\"Twitter\": \"https://twitter.com/pyfabric\","
+      },
+      {
+        "file": "README.rst",
+        "line": 3,
+        "text": ".. |version| image:: https://img.shields.io/pypi/v/fabric"
+      },
+      {
+        "file": "README.rst",
+        "line": 4,
+        "text": ":target: https://pypi.org/project/fabric/"
+      },
+      {
+        "file": "README.rst",
+        "line": 6,
+        "text": ".. |python| image:: https://img.shields.io/pypi/pyversions/fabric"
+      },
+      {
+        "file": "README.rst",
+        "line": 7,
+        "text": ":target: https://pypi.org/project/fabric/"
+      },
+      {
+        "file": "README.rst",
+        "line": 9,
+        "text": ".. |license| image:: https://img.shields.io/pypi/l/fabric"
+      },
+      {
+        "file": "README.rst",
+        "line": 10,
+        "text": ":target: https://github.com/fabric/fabric/blob/main/LICENSE"
+      },
+      {
+        "file": "README.rst",
+        "line": 12,
+        "text": ".. |ci| image:: https://img.shields.io/circleci/build/github/fabric/fabric/main"
+      },
+      {
+        "file": "README.rst",
+        "line": 13,
+        "text": ":target: https://app.circleci.com/pipelines/github/fabric/fabric"
+      },
+      {
+        "file": "README.rst",
+        "line": 15,
+        "text": ".. |coverage| image:: https://img.shields.io/codecov/c/gh/fabric/fabric"
+      },
+      {
+        "file": "README.rst",
+        "line": 16,
+        "text": ":target: https://app.codecov.io/gh/fabric/fabric"
+      },
+      {
+        "file": "README.rst",
+        "line": 24,
+        "text": "on top of `Invoke <https://pyinvoke.org>`_ (subprocess command execution and"
+      },
+      {
+        "file": "README.rst",
+        "line": 25,
+        "text": "command-line features) and `Paramiko <https://paramiko.org>`_ (SSH protocol"
+      },
+      {
+        "file": "README.rst",
+        "line": 30,
+        "text": "<https://fabfile.org/changelog.html#{}>`_."
+      },
+      {
+        "file": "README.rst",
+        "line": 33,
+        "text": "<https://bitprophet.org/projects#roadmap>`_ on his website."
+      },
+      {
+        "file": "tests/testing.py",
+        "line": 10,
+        "text": "https://en.wikipedia.org/wiki/Buffalo_buffalo_Buffalo_buffalo_buffalo_buffalo_Buffalo_buffalo)"
+      },
+      {
+        "file": "fabric/auth.py",
+        "line": 34,
+        "text": "<https://man.openbsd.org/ssh>`_ and `ssh_config"
+      },
+      {
+        "file": "fabric/auth.py",
+        "line": 35,
+        "text": "<https://man.openbsd.org/ssh_config>`_ man pages for more information."
+      },
+      {
+        "file": "fabric/testing/fixtures.py",
+        "line": 2,
+        "text": "`pytest <https://pytest.org>`_ fixtures for easy use of Fabric test helpers."
+      },
+      {
+        "file": "fabric/testing/fixtures.py",
+        "line": 10,
+        "text": "<http://pytest.readthedocs.io/en/latest/fixture.html#conftest-py-sharing-fixture-functions>`_)."
+      }
+    ],
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "local_import_candidates": [
+      "fabric",
+      "tasks"
+    ],
+    "service_files": {
+      "fabric/auth.py": "from functools import partial\nfrom getpass import getpass\nfrom pathlib import Path\n\nfrom paramiko import Agent, PKey\nfrom paramiko.auth_strategy import (\n    AuthStrategy,\n    Password,\n    InMemoryPrivateKey,\n    OnDiskPrivateKey,\n)\n\nfrom .util import win32\n\n\nclass OpenSSHAuthStrategy(AuthStrategy):\n    \"\"\"\n    Auth strategy that tries very hard to act like the OpenSSH client.\n\n    .. warning::\n        As of version 3.1, this class is **EXPERIMENTAL** and **incomplete**.\n        It works best with passphraseless (eg ssh-agent) private key auth for\n        now and will grow more features in future releases.\n\n    For example, it accepts a `~paramiko.config.SSHConfig` and uses any\n    relevant ``IdentityFile`` directives from that object, along with keys from\n    your home directory and any local SSH agent. Keys specified at runtime are\n    tried last, just as with ``ssh -i /path/to/key`` (this is one departure\n    from the legacy/off-spec auth behavior observed in older Paramiko and\n    Fabric versions).\n\n    We explicitly do not document the full details here, because the point is\n    to match the documented/observed behavior of OpenSSH. Please see the `ssh\n    <https://man.openbsd.org/ssh>`_ and `ssh_config\n    <https://man.openbsd.org/ssh_config>`_ man pages for more information.\n\n    .. versionadded:: 3.1\n    \"\"\"\n\n    # Skimming openssh code (ssh.c and sshconnect2.c) gives us the following\n    # behavior to crib from:\n    # - parse cli (initializing identity_files if any given)\n    # - parse user config, then system config _unless_ user gave cli config\n    # path; this will also add to identity_files if any IdentityFile found\n    # (after the CLI ones)\n    # - lots of value init, string interpolation, etc\n    # - if no other identity_files exist at this point, fill in the ~/.ssh/\n    # defaults:\n    #   - in order: rsa, dsa, ecdsa, ecdsa_sk, ed25519, xmss (???)\n    # - initial connection (ssh_connect() - presumably handshake/hostkey/kex)\n    # - load all identity_files (and any implicit certs of those)\n    # - eventually runs pubkey_prepare() which, per its own comment,\n    # loads/assembles key material in this order:\n    #   - certs - config file, then cli, skipping any non-user (?) certs\n    #   - agent keys that are also listed in the config file\n    #   - agent keys _not_ listed in config files\n    #   - non-agent config file keys (this seems like it includes cli and\n    #   implicit defaults)\n    #   - once list is assembled, drop anything not listed in configured pubkey\n    #   algorithms list\n    # - auth_none to get list of acceptable authmethods\n    # - while-loops along that, or next returned, list of acceptable\n    # authmethods, using a handler table, so eg a 'standard' openssh on both\n    # ends might start with 'publickey,password,keyboard-interactive'; so it'll\n    # try all pubkeys found above before eventually trying a password prompt,\n    # and then if THAT fails, it will try kbdint call-and-response (similar to\n    # password but where server sends you the prompt(s) it wants displayed)\n\n    def __init__(self, ssh_config, fabric_config, username):\n        \"\"\"\n        Extends superclass with additional inputs.\n\n        Specifically:\n\n        - ``fabric_config``, a `fabric.Config` instance for the current\n          session.\n        - ``username``, which is unified by our intended caller so we don't\n          have to - it's a synthesis of CLI, runtime,\n          invoke/fabric-configuration, and ssh_config configuration.\n\n        Also handles connecting to an SSH agent, if possible, for easier\n        lifecycle tracking.\n        \"\"\"\n        super().__init__(ssh_config=ssh_config)\n        self.username = username\n        self.config = fabric_config\n        # NOTE: Agent seems designed to always 'work' even w/o a live agent, in\n        # which case it just yields an empty key list.\n        self.agent = Agent()\n\n    def get_pubkeys(self):\n        # Similar to OpenSSH, we first obtain sources in arbitrary order,\n        # tracking where they came from and whether they were a cert.\n        config_certs, config_keys, cli_certs, cli_keys = [], [], [], []\n        # Our own configuration is treated like `ssh -i`, partly because that's\n        # where our -i flag ends up, partly because our config data has no\n        # direct OpenSSH analogue (it's _not_ in your ssh_config! it's\n        # elsewhere!)\n        for path in self.config.authentication.identities:\n            try:\n                key = PKey.from_path(path)\n            except FileNotFoundError:\n                continue\n            source = OnDiskPrivateKey(\n                username=self.username,\n                source=\"python-config\",\n                path=path,\n                pkey=key,\n            )\n            (cli_certs if key.public_blob else cli_keys).append(source)\n        # Now load ssh_config IdentityFile directives, sorting again into\n        # cert/key split.\n        # NOTE: Config's ssh_config loader already behaves OpenSSH-compatibly:\n        # if the user supplied a custom ssh_config file path, that is the only\n        # one loaded; otherwise, it loads and merges the user and system paths.\n        # TODO: CertificateFile support? Most people seem to rely on the\n        # implicit cert loading of IdentityFile...\n        for path in self.ssh_config.get(\"identityfile\", []):\n            try:\n                key = PKey.from_path(path)\n            except FileNotFoundError:\n                continue\n            source = OnDiskPrivateKey(\n                username=self.username,\n                source=\"ssh-config\",\n                path=path,\n                pkey=key,\n            )\n            (config_certs if key.public_blob else config_keys).append(source)\n        # At this point, if we've still got no keys or certs, look in the\n        # default user locations.\n        if not any((config_certs, config_keys, cli_certs, cli_keys)):\n            user_ssh = Path.home() / f\"{'' if win32 else '.'}ssh\"\n            # This ",
+      "fabric/connection.py": "from contextlib import contextmanager\nfrom io import StringIO\nfrom threading import Event\nimport socket\n\nfrom decorator import decorator\nfrom invoke import Context\nfrom invoke.exceptions import ThreadException\nfrom paramiko.agent import AgentRequestHandler\nfrom paramiko.client import SSHClient, AutoAddPolicy\nfrom paramiko.config import SSHConfig\nfrom paramiko.proxy import ProxyCommand\n\nfrom .config import Config\nfrom .exceptions import InvalidV1Env\nfrom .transfer import Transfer\nfrom .tunnels import TunnelManager, Tunnel\n\n\n@decorator\ndef opens(method, self, *args, **kwargs):\n    self.open()\n    return method(self, *args, **kwargs)\n\n\ndef derive_shorthand(host_string):\n    user_hostport = host_string.rsplit(\"@\", 1)\n    hostport = user_hostport.pop()\n    user = user_hostport[0] if user_hostport and user_hostport[0] else None\n\n    # IPv6: can't reliably tell where addr ends and port begins, so don't\n    # try (and don't bother adding special syntax either, user should avoid\n    # this situation by using port=).\n    if hostport.count(\":\") > 1:\n        host = hostport\n        port = None\n    # IPv4: can split on ':' reliably.\n    else:\n        host_port = hostport.rsplit(\":\", 1)\n        host = host_port.pop(0) or None\n        port = host_port[0] if host_port and host_port[0] else None\n\n    if port is not None:\n        port = int(port)\n\n    return {\"user\": user, \"host\": host, \"port\": port}\n\n\nclass Connection(Context):\n    \"\"\"\n    A connection to an SSH daemon, with methods for commands and file transfer.\n\n    **Basics**\n\n    This class inherits from Invoke's `~invoke.context.Context`, as it is a\n    context within which commands, tasks etc can operate. It also encapsulates\n    a Paramiko `~paramiko.client.SSHClient` instance, performing useful high\n    level operations with that `~paramiko.client.SSHClient` and\n    `~paramiko.channel.Channel` instances generated from it.\n\n    .. _connect_kwargs:\n\n    .. note::\n        Many SSH specific options -- such as specifying private keys and\n        passphrases, timeouts, disabling SSH agents, etc -- are handled\n        directly by Paramiko and should be specified via the\n        :ref:`connect_kwargs argument <connect_kwargs-arg>` of the constructor.\n\n    **Lifecycle**\n\n    `.Connection` has a basic \"`create <__init__>`, `connect/open <open>`, `do\n    work <run>`, `disconnect/close <close>`\" lifecycle:\n\n    - `Instantiation <__init__>` imprints the object with its connection\n      parameters (but does **not** actually initiate the network connection).\n\n        - An alternate constructor exists for users :ref:`upgrading piecemeal\n          from Fabric 1 <from-v1>`: `from_v1`\n\n    - Methods like `run`, `get` etc automatically trigger a call to\n      `open` if the connection is not active; users may of course call `open`\n      manually if desired.\n    - It's best to explicitly close your connections when done using them. This\n      can be accomplished by manually calling `close`, or by using the object\n      as a contextmanager::\n\n          with Connection('host') as c:\n             c.run('command')\n             c.put('file')\n\n      .. warning::\n          While Fabric (and Paramiko) attempt to register connections for\n          automatic garbage collection, it's not currently safe to rely on that\n          feature, as it can lead to end-of-process hangs and similar behavior.\n\n    .. note::\n        This class rebinds `invoke.context.Context.run` to `.local` so both\n        remote and local command execution can coexist.\n\n    **Configuration**\n\n    Most `.Connection` parameters honor :doc:`Invoke-style configuration\n    </concepts/configuration>` as well as any applicable :ref:`SSH config file\n    directives <connection-ssh-config>`. For example, to end up with a\n    connection to ``admin@myhost``, one could:\n\n    - Use any built-in config mechanism, such as ``/etc/fabric.yml``,\n      ``~/.fabric.json``, collection-driven configuration, env vars, etc,\n      stating ``user: admin`` (or ``{\"user\": \"admin\"}``, depending on config\n      format.) Then ``Connection('myhost')`` would implicitly have a ``user``\n      of ``admin``.\n    - Use an SSH config file containing ``User admin`` within any applicable\n      ``Host`` header (``Host myhost``, ``Host *``, etc.) Again,\n      ``Connection('myhost')`` will default to an ``admin`` user.\n    - Leverage host-parameter shorthand (described in `.Config.__init__`), i.e.\n      ``Connection('admin@myhost')``.\n    - Give the parameter directly: ``Connection('myhost', user='admin')``.\n\n    The same applies to agent forwarding, gateways, and so forth.\n\n    .. versionadded:: 2.0\n    \"\"\"\n\n    # NOTE: these are initialized here to hint to invoke.Config.__setattr__\n    # that they should be treated as real attributes instead of config proxies.\n    # (Additionally, we're doing this instead of using invoke.Config._set() so\n    # we can take advantage of Sphinx's attribute-doc-comment static analysis.)\n    # Once an instance is created, these values will usually be non-None\n    # because they default to the default config values.\n    host = None\n    original_host = None\n    user = None\n    port = None\n    ssh_config = None\n    gateway = None\n    forward_agent = None\n    connect_timeout = None\n    connect_kwargs = None\n    client = None\n    transport = None\n    _sftp = None\n    _agent_handler = None\n\n    @classmethod\n    def from_v1(cls, env, **kwargs):\n        \"\"\"\n        Alternate constructor which uses Fabric 1's ``env`` dict for settings.\n\n        All keyword arguments besides ``env`` are passed unmolested into the\n        primary constructor.\n\n        .. warning::\n            Because your own config overrides will win over data from ``env``,\n            make sure you only set values you *intend* to change from your v1\n            environment!\n\n        For details on exactly which ``env`` vars are imported and what they\n        become in the new API, please see :ref:`v1-env-var-imports`.\n\n        :param env:\n            An explicit ",
+      "fabric/testing/fixtures.py": "\"\"\"\n`pytest <https://pytest.org>`_ fixtures for easy use of Fabric test helpers.\n\nTo get Fabric plus this module's dependencies (as well as those of the main\n`fabric.testing.base` module which these fixtures wrap), ``pip install\nfabric[pytest]``.\n\nThe simplest way to get these fixtures loaded into your test suite so Pytest\nnotices them is to import them into a ``conftest.py`` (`docs\n<http://pytest.readthedocs.io/en/latest/fixture.html#conftest-py-sharing-fixture-functions>`_).\nFor example, if you intend to use the `remote` and `client` fixtures::\n\n    from fabric.testing.fixtures import client, remote\n\n.. versionadded:: 2.1\n\"\"\"\n\nfrom unittest.mock import patch, Mock\n\ntry:\n    from pytest import fixture\nexcept ImportError:\n    import warnings\n\n    warning = (\n        \"You appear to be missing some optional test-related dependencies;\"\n        \"please 'pip install fabric[pytest]'.\"\n    )\n    warnings.warn(warning, ImportWarning)\n    raise\n\nfrom .. import Connection\nfrom ..transfer import Transfer\n\nfrom .base import MockRemote, MockSFTP\n\n\n@fixture\ndef connection():\n    \"\"\"\n    Yields a `.Connection` object with mocked methods.\n\n    Specifically:\n\n    - the hostname is set to ``\"host\"`` and the username to ``\"user\"``;\n    - the primary API members (`.Connection.run`, `.Connection.local`, etc) are\n      replaced with ``mock.Mock`` instances;\n    - the ``run.in_stream`` config option is set to ``False`` to avoid attempts\n      to read from stdin (which typically plays poorly with pytest and other\n      capturing test runners);\n\n    .. versionadded:: 2.1\n    \"\"\"\n    c = Connection(host=\"host\", user=\"user\")\n    c.config.run.in_stream = False\n    c.run = Mock()\n    c.local = Mock()\n    # TODO: rest of API should get mocked too\n    # TODO: is there a nice way to mesh with MockRemote et al? Is that ever\n    # really that useful for code that just wants to assert about how run() and\n    # friends were called?\n    yield c\n\n\n#: A convenience rebinding of `connection`.\n#:\n#: .. versionadded:: 2.1\ncxn = connection\n\n\n# TODO 4.0: remove old remote() and make this the new remote()\n@fixture\ndef remote_with_sftp():\n    \"\"\"\n    Like `remote`, but with ``enable_sftp=True``.\n\n    To access the internal mocked SFTP client (eg for asserting SFTP\n    functionality was called), note that the returned `MockRemote` object has a\n    ``.sftp`` attribute when created in this mode.\n    \"\"\"\n    # NOTE: recall that by default an instantiated MockRemote has a single\n    # internal anonymous session; so these fixtures are useful for autouse\n    # guardrails.\n    with MockRemote(enable_sftp=True) as remote:\n        yield remote\n\n\n@fixture\ndef remote():\n    \"\"\"\n    Fixture allowing setup of a mocked remote session & access to sub-mocks.\n\n    Yields a `.MockRemote` object (which may need to be updated via\n    `.MockRemote.expect`, `.MockRemote.expect_sessions`, etc; otherwise a\n    default session will be used) & calls `.MockRemote.safety` and\n    `.MockRemote.stop` on teardown.\n\n    .. versionadded:: 2.1\n    \"\"\"\n    remote = MockRemote()\n    yield remote\n    remote.safety()\n    remote.stop()\n\n\n@fixture\ndef sftp():\n    \"\"\"\n    Fixture allowing setup of a mocked remote SFTP session.\n\n    Yields a 3-tuple of: Transfer() object, SFTPClient object, and mocked OS\n    module.\n\n    For many/most tests which only want the Transfer and/or SFTPClient objects,\n    see `sftp_objs` and `transfer` which wrap this fixture.\n\n    .. versionadded:: 2.1\n    \"\"\"\n    mock = MockSFTP(autostart=False)\n    client, mock_os = mock.start()\n    # Regular ol transfer to save some time\n    transfer = Transfer(Connection(\"host\"))\n    yield transfer, client, mock_os\n    # TODO: old mock_sftp() lacked any 'stop'...why? feels bad man\n\n\n@fixture\ndef sftp_objs(sftp):\n    \"\"\"\n    Wrapper for `sftp` which only yields the Transfer and SFTPClient.\n\n    .. versionadded:: 2.1\n    \"\"\"\n    yield sftp[:2]\n\n\n@fixture\ndef transfer(sftp):\n    \"\"\"\n    Wrapper for `sftp` which only yields the Transfer object.\n\n    .. versionadded:: 2.1\n    \"\"\"\n    yield sftp[0]\n\n\n@fixture\ndef client():\n    \"\"\"\n    Mocks `~paramiko.client.SSHClient` for testing calls to ``connect()``.\n\n    Yields a mocked ``SSHClient`` instance.\n\n    This fixture updates `~paramiko.client.SSHClient.get_transport` to return a\n    mock that appears active on first check, then inactive after, matching most\n    tests' needs by default:\n\n    - `.Connection` instantiates, with a None ``.transport``.\n    - Calls to ``.open()`` test ``.is_connected``, which returns ``False`` when\n      ``.transport`` is falsey, and so the first open will call\n      ``SSHClient.connect`` regardless.\n    - ``.open()`` then sets ``.transport`` to ``SSHClient.get_transport()``, so\n      ``Connection.transport`` is effectively\n      ``client.get_transport.return_value``.\n    - Subsequent activity will want to think the mocked SSHClient is\n      \"connected\", meaning we want the mocked transport's ``.active`` to be\n      ``True``.\n    - This includes `.Connection.close`, which short-circuits if\n      ``.is_connected``; having a statically ``True`` active flag means a full\n      open -> close cycle will run without error. (Only tests that double-close\n      or double-open should have issues here.)\n\n    End result is that:\n\n    - ``.is_connected`` behaves False after instantiation and before ``.open``,\n      then True after ``.open``\n    - ``.close`` will work normally on 1st call\n    - ``.close`` will behave \"incorrectly\" on subsequent calls (since it'll\n      think connection is still live.) Tests that check the idempotency of\n      ``.close`` will need to tweak their mock mid-test.\n\n    For 'full' fake remote session interaction (i.e. stdout/err\n    reading/writing, channel opens, etc) see `remote`.\n\n    .. versionadded:: 2.1\n    \"\"\"\n    with patch(\"fabric.connection.SSHClient\") as SSHClient:\n        client = SSHClient.return_value\n        client.get_transport.return_value = Mock(active=True)\n        yield client\n",
+      "integration/concurrency.py": "import codecs\nfrom itertools import zip_longest\nfrom queue import Queue\n\nfrom invoke.util import ExceptionHandlingThread\nfrom pytest import skip\n\nfrom fabric import Connection\n\n\n_words = \"/usr/share/dict/words\"\n\n\ndef _worker(queue, cxn, start, num_words, count, expected):\n    tail = num_words - start\n    cmd = \"tail -n {} {} | head -n {}\".format(tail, _words, count)\n    stdout = cxn.run(cmd, hide=True).stdout\n    result = [x.strip() for x in stdout.splitlines()]\n    queue.put((cxn, result, expected))\n\n\nclass concurrency:\n    # TODO: still useful to use Group API here? Where does this responsibility\n    # fall between Group and Executor (e.g. phrasing this specifically as a\n    # generic subcase of Invoke level task parameterization)?\n\n    # TODO: spin up multiple temp SSHDs / Paramiko servers / ???\n\n    def setup(self):\n        cxn1 = Connection(\"localhost\")\n        cxn2 = Connection(\"localhost\")\n        cxn3 = Connection(\"localhost\")\n        self.cxns = (cxn1, cxn2, cxn3)\n\n    def connections_objects_do_not_share_connection_state(self):\n        cxn1, cxn2, cxn3 = self.cxns\n        [x.open() for x in self.cxns]\n        # Prove no exterior connection caching, socket reuse, etc\n        # NOTE: would phrase these as chained 'is not' but pep8 linter is being\n        # stupid :(\n        assert cxn1 is not cxn2\n        assert cxn2 is not cxn3\n        assert cxn1.client is not cxn2.client\n        assert cxn2.client is not cxn3.client\n        ports = [x.transport.sock.getsockname()[1] for x in self.cxns]\n        assert ports[0] is not ports[1] is not ports[2]\n\n    def manual_threading_works_okay(self):\n        # TODO: needs https://github.com/pyinvoke/invoke/issues/438 fixed\n        # before it will reliably pass\n        skip()\n        # Kind of silly but a nice base case for \"how would someone thread this\n        # stuff; and are there any bizarre gotchas lurking in default\n        # config/context/connection state?\"\n        # Specifically, cut up the local (usually 100k's long) words dict into\n        # per-thread chunks, then read those chunks via shell command, as a\n        # crummy \"make sure each thread isn't polluting things like stored\n        # stdout\" safety test\n        queue = Queue()\n        # TODO: skip test on Windows or find suitable alternative file\n        with codecs.open(_words, encoding=\"utf-8\") as fd:\n            data = [x.strip() for x in fd.readlines()]\n        threads = []\n        num_words = len(data)\n        chunksize = len(data) / len(self.cxns)  # will be an int, which is fine\n        for i, cxn in enumerate(self.cxns):\n            start = i * chunksize\n            end = max([start + chunksize, num_words])\n            chunk = data[start:end]\n            kwargs = dict(\n                queue=queue,\n                cxn=cxn,\n                start=start,\n                num_words=num_words,\n                count=len(chunk),\n                expected=chunk,\n            )\n            thread = ExceptionHandlingThread(target=_worker, kwargs=kwargs)\n            threads.append(thread)\n        for t in threads:\n            t.start()\n        for t in threads:\n            t.join(5)  # Kinda slow, but hey, maybe the test runner is hot\n        while not queue.empty():\n            cxn, result, expected = queue.get(block=False)\n            for resultword, expectedword in zip_longest(result, expected):\n                err = \"({2!r}, {3!r}->{4!r}) {0!r} != {1!r}\".format(\n                    resultword, expectedword, cxn, expected[0], expected[-1]\n                )\n                assert resultword == expectedword, err\n",
+      "setup.py": "#!/usr/bin/env python\n\nimport os\nimport setuptools\n\n# Enable the option of building/installing Fabric 2.x as \"fabric2\". This allows\n# users migrating from 1.x to 2.x to have both in the same process space and\n# migrate piecemeal.\n#\n# NOTE: this requires some irritating tomfoolery; to wit:\n# - the repo has a fabric2/ symlink to fabric/ so that things looking for\n# fabric2/<whatever> will find it OK, whether that's code in here or deeper in\n# setuptools/wheel/etc\n# - wheels do _not_ execute this on install, only on generation, so maintainers\n# just build wheels with the env var below turned on, and those wheels install\n# 'fabric2' no problem\n# - sdists execute this _both_ on package creation _and_ on install, so the env\n# var only helps with inbound package metadata; on install by a user, if they\n# don't have the env var, they'd end up with errors because this file tries to\n# look in fabric/, not fabric2/\n# - thus, we use a different test that looks locally to see if only one dir\n# is present, and that overrides the env var test.\n#\n# See also sites/www/installing.txt.\n\nenv_wants_v2 = os.environ.get(\"PACKAGE_AS_FABRIC2\", False)\n\nhere = os.path.abspath(os.path.dirname(__file__))\nfabric2_present = os.path.isdir(os.path.join(here, \"fabric2\"))\nfabric_present = os.path.isdir(os.path.join(here, \"fabric\"))\nonly_v2_present = fabric2_present and not fabric_present\n\npackage_name = \"fabric\"\nbinary_name = \"fab\"\nif env_wants_v2 or only_v2_present:\n    package_name = \"fabric2\"\n    binary_name = \"fab2\"\npackages = setuptools.find_packages(\n    include=[package_name, \"{}.*\".format(package_name)]\n)\n\n# Version info -- read without importing\n_locals = {}\nwith open(os.path.join(package_name, \"_version.py\")) as fp:\n    exec(fp.read(), None, _locals)\nversion = _locals[\"__version__\"]\n\nsetuptools.setup(\n    name=package_name,\n    version=version,\n    description=\"High level SSH command execution\",\n    license=\"BSD\",\n    long_description=open(\"README.rst\").read(),\n    author=\"Jeff Forcier\",\n    author_email=\"jeff@bitprophet.org\",\n    url=\"https://fabfile.org\",\n    project_urls={\n        \"Docs\": \"https://docs.fabfile.org\",\n        \"Source\": \"https://github.com/fabric/fabric\",\n        \"Issues\": \"https://github.com/fabric/fabric/issues\",\n        \"Changelog\": \"https://www.fabfile.org/changelog.html\",\n        \"CI\": \"https://app.circleci.com/pipelines/github/fabric/fabric\",\n        \"Twitter\": \"https://twitter.com/pyfabric\",\n    },\n    p"
+    },
+    "runtime_files": {
+      ".circleci/config.yml": "version: 2.1\n\n\norbs:\n  orb: invocations/orb@1.3.1\n\n\njobs:\n  # Unit+integration tests, with coverage\n  coverage:\n    executor:\n      name: orb/default\n    steps:\n      - orb/setup\n      # Integration suite requires sudo, ssh\n      - run: inv ci.make-sudouser\n      - run: inv ci.make-sshable\n      - run: sudo apt update\n      - run: sudo apt install -y openssh-server wamerican-large\n      - run: sudo /etc/init.d/ssh start\n      - orb/sudo-coverage\n      - orb/debug\n\n  doctests:\n    executor:\n      name: orb/default\n    steps:\n      - orb/setup\n      - run: inv www.doctest docs.doctest\n      - orb/debug\n\n\n  # TODO: when we feel safe nuking this, also fix up fabric/__init__.py to make\n  # the 'auth' module import non-conditional (and update setup.py to require\n  # paramiko>=3.2)\n  v1_to_v2_shim:\n    executor:\n      name: orb/default\n    steps:\n      - orb/setup\n      # nuke our default -e install of self, which will be non-2-suffixed\n      - run: pip uninstall -y fabric\n      # NOTE: no -e, just to be safe\n      - run: \"PACKAGE_AS_FABRIC2=y pip install .\"\n      # Safety check: we installed as fabric2\n      - run: \"pip list | grep -i fabric2\"\n      # Nab latest fabric1 from pypi\n      - run: \"pip install fabric\\\\<2\"\n      # Environment setup\n      - run: \"mkdir -p ~/.ssh && touch ~/.ssh/config\"\n      # Run the v1 shim test task\n      - run: \"inv safety-test-v1-to-v2-shim\"\n\n\nworkflows:\n  main:\n    jobs:\n      - orb/lint:\n          name: Lint\n      - orb/format:\n          name: Style check\n      - coverage:\n          name: Test\n      - orb/test-release:\n          name: Release test\n      - orb/test:\n          name: Test << matrix.version >>\n          requires: [\"Test\"]\n          matrix:\n            parameters:\n              version: [\"3.7\", \"3.8\", \"3.9\", \"3.10\", \"3.11\"]\n      - orb/docs:\n          name: \"Docs\"\n          requires: [\"Test\"]\n      - doctests:\n          name: Doctests\n          requires: [\"Docs\"]\n      - v1_to_v2_shim:\n          name: \"v1-to-v2 shim test\"\n          requires: [\"Test\"]\n",
+      "tests/conftest.py": "# flake8: noqa\nfrom os.path import isfile, expanduser\nfrom unittest.mock import patch\n\nfrom pytest import fixture\n\n# Set up icecream globally for convenience.\nfrom icecream import install as install_icecream\n\nfrom fabric.testing.fixtures import client, remote, sftp, sftp_objs, transfer\n\n\ninstall_icecream()\n\n\n# TODO: does this want to end up in the public fixtures module too?\n@fixture(autouse=True)\ndef no_user_ssh_config():\n    \"\"\"\n    Cowardly refuse to ever load what looks like user SSH config paths.\n\n    Prevents the invoking user's real config from gumming up test results or\n    inflating test runtime (eg if it sets canonicalization on, which will incur\n    DNS lookups for nearly all of this suite's bogus names).\n    \"\"\"\n    # An ugly, but effective, hack. I am not proud. I also don't see anything\n    # that's >= as bulletproof and less ugly?\n    # TODO: ideally this should expand to cover system config paths too, but\n    # that's even less likely to be an issue.\n    def no_config_for_you(path):\n        if path == expanduser(\"~/.ssh/config\"):\n            return False\n        return isfile(path)\n\n    with patch(\"fabric.config.os.path.isfile\", no_config_for_you):\n        yield\n"
+    },
+    "documentation_files": {
+      "README.rst": "|version| |python| |license| |ci| |coverage|\n\n.. |version| image:: https://img.shields.io/pypi/v/fabric\n    :target: https://pypi.org/project/fabric/\n    :alt: PyPI - Package Version\n.. |python| image:: https://img.shields.io/pypi/pyversions/fabric\n    :target: https://pypi.org/project/fabric/\n    :alt: PyPI - Python Version\n.. |license| image:: https://img.shields.io/pypi/l/fabric\n    :target: https://github.com/fabric/fabric/blob/main/LICENSE\n    :alt: PyPI - License\n.. |ci| image:: https://img.shields.io/circleci/build/github/fabric/fabric/main\n    :target: https://app.circleci.com/pipelines/github/fabric/fabric\n    :alt: CircleCI\n.. |coverage| image:: https://img.shields.io/codecov/c/gh/fabric/fabric\n    :target: https://app.codecov.io/gh/fabric/fabric\n    :alt: Codecov\n\nWelcome to Fabric!\n==================\n\nFabric is a high level Python (2.7, 3.4+) library designed to execute shell\ncommands remotely over SSH, yielding useful Python objects in return. It builds\non top of `Invoke <https://pyinvoke.org>`_ (subprocess command execution and\ncommand-line features) and `Paramiko <https://paramiko.org>`_ (SSH protocol\nimplementation), extending their APIs to complement one another and provide\nadditional functionality.\n\nTo find out what's new in this version of Fabric, please see `the changelog\n<https://fabfile.org/changelog.html#{}>`_.\n\nThe project maintainer keeps a `roadmap\n<https://bitprophet.org/projects#roadmap>`_ on his website.\n"
+    },
+    "local_service_urls": [],
+    "service_requirements": [
+      {
+        "kind": "local_client",
+        "file": "tests/connection.py",
+        "line": 1223,
+        "text": "            local_host = kwargs.get(\"local_host\", \"localhost\")"
+      },
+      {
+        "kind": "local_client",
+        "file": "tests/connection.py",
+        "line": 1224,
+        "text": "            remote_host = kwargs.get(\"remote_host\", \"localhost\")"
+      },
+      {
+        "kind": "local_client",
+        "file": "tests/connection.py",
+        "line": 1343,
+        "text": "            remote_host = kwargs.get(\"remote_host\", \"127.0.0.1\")"
+      },
+      {
+        "kind": "local_client",
+        "file": "tests/connection.py",
+        "line": 1345,
+        "text": "            local_host = kwargs.get(\"local_host\", \"localhost\")"
+      }
+    ],
+    "static_imports": {
+      "fabric": 40,
+      "invoke": 28,
+      "os": 17,
+      "unittest": 14,
+      "paramiko": 14,
+      "pytest": 13,
+      "io": 7,
+      "invocations": 7,
+      "sys": 6,
+      "pytest_relaxed": 5,
+      "pathlib": 4,
+      "socket": 4,
+      "itertools": 3,
+      "getpass": 3,
+      "errno": 3,
+      "_util": 3,
+      "time": 3,
+      "threading": 3,
+      "deprecated": 2,
+      "contextlib": 2,
+      "re": 2,
+      "queue": 2,
+      "stat": 2,
+      "shared_conf": 2,
+      "icecream": 1,
+      "functools": 1,
+      "copy": 1,
+      "decorator": 1,
+      "signal": 1,
+      "posixpath": 1,
+      "select": 1,
+      "logging": 1,
+      "codecs": 1,
+      "py": 1,
+      "setuptools": 1,
+      "datetime": 1,
+      "alabaster": 1
+    },
+    "external_commands": {},
+    "sampled_source_files": 49,
+    "total_source_files": 49,
+    "limitations": "Static import hints are sampled; optional, conditional, dynamic and platform imports require runtime interpretation.",
+    "remote_actions": {},
+    "entry_candidate_discovery": {
+      "discovered": 0,
+      "returned": 0,
+      "truncated": false,
+      "discovery_truncated": false,
+      "discovery_limit": 512,
+      "omitted_candidates": [],
+      "continuation": "Call test_entry_recipes with a larger limit to inspect further discovered candidates."
+    },
+    "selected_entry": {},
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": null,
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    }
+  },
+  "coverage": {
+    "text_chars": 100000,
+    "text_budget": 100000,
+    "truncated_files": [
+      "tests/connection.py",
+      "tests/testing.py"
+    ],
+    "skipped_large_or_unreadable": []
+  },
+  "diagnostics": [],
+  "source_assets": {
+    "git_lfs": []
+  },
+  "hypothesis": {
+    "python": {
+      "requires_python": null,
+      "version_hint": null,
+      "ci_versions": []
+    },
+    "manager_candidates": [
+      {
+        "name": "pip",
+        "confidence": "fallback",
+        "reason": "universal Python fallback"
+      }
+    ],
+    "installable_project": true,
+    "requirements_files": [
+      "dev-requirements.txt"
+    ],
+    "test": {
+      "runner": "pytest",
+      "roots": [
+        "tests"
+      ],
+      "runner_evidence": []
+    },
+    "principle": "Prefer repository-authored constraints first; use runtime failures to revise only the uncertain parts."
+  },
+  "requirement_graph": {
+    "schema_version": 1,
+    "nodes": []
+  },
+  "source": {
+    "repository": "https://github.com/fabric/fabric.git",
+    "requested_version": "988dd0fd05db47331cb43d0ea9787908ef33219c",
+    "commit": "988dd0fd05db47331cb43d0ea9787908ef33219c",
+    "warnings": [
+      "Shallow exact-ref checkout: history-dependent setuptools-scm versions may need explicit version configuration."
+    ],
+    "submodules": {
+      "initialized": false,
+      "recursive": false,
+      "requested": false,
+      "source": "none"
+    },
+    "git_history": {
+      "complete": false,
+      "tags_complete": false,
+      "scm_required": false,
+      "ci_requirements": {
+        "complete": false,
+        "tags": false,
+        "submodules": false,
+        "recursive_submodules": false,
+        "sources": []
+      },
+      "acquisition": {
+        "status": "not_needed",
+        "mandatory": false,
+        "commit": "988dd0fd05db47331cb43d0ea9787908ef33219c",
+        "requested_complete": false,
+        "requested_tags": false
+      }
+    },
+    "host_architecture": "arm64",
+    "target_platform_source": "benchmark_default",
+    "target_platform_detail": "No repository architecture evidence; stable cross-host benchmark default.",
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": null,
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    },
+    "ci_semantic_gaps": [],
+    "required_setup_gaps": [],
+    "recipe_resolution": {
+      "status": "resolved",
+      "selected": {},
+      "scope_changes_during_repair": false,
+      "controller_resolutions": [],
+      "gap_classifications": [],
+      "remaining_gaps": []
+    },
+    "dependency_profile": {},
+    "dns_selection": {
+      "mode": "auto",
+      "source": "host_dns_configuration",
+      "hostnames": [
+        "pypi.org"
+      ],
+      "target_source": "package_index_control",
+      "selected": [
+        "202.120.80.2"
+      ],
+      "attempts": [
+        {
+          "server": "198.18.0.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-b93487744677fafa.invalid",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "198.18.0.62",
+                    "is_global": false,
+                    "synthetic_range": true
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "198.18.0.62",
+                        "is_global": false,
+                        "synthetic_range": true
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-b93487744677fafa.invalid",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "not_attempted",
+                "answers": []
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "not_attempted",
+                "answers": []
+              }
+            ],
+            "findings": [
+              "synthetic_address"
+            ],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "198.18.0.2"
+            ],
+            "duration_seconds": 0.005,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-10-19T08:39:10.925166425Z",
+              "FinishedAt": "2026-10-19T08:39:11.475519758Z"
+            },
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-fabric/logs/run.log",
+            "controller_command": "dns-auto-1-1"
+          }
+        },
+        {
+          "server": "202.120.80.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-2b1b5c9b54cd6063.invalid",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "151.101.0.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.192.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.64.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.128.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "151.101.0.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.192.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.64.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.128.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-2b1b5c9b54cd6063.invalid",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "2a04:4e42:400::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:200::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:600::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "2a04:4e42:400::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:200::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:600::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "findings": [],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "202.120.80.2"
+            ],
+            "duration_seconds": 0.071,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-10-19T08:39:11.679815258Z",
+              "FinishedAt": "2026-10-19T08:39:12.222938134Z"
+            },
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-fabric/logs/run.log",
+            "controller_command": "dns-auto-2-1"
+          }
+        }
+      ],
+      "scope": "test_container_dns_preflight",
+      "retry_policy": {
+        "scope": "transient_queries_in_same_probe",
+        "query_attempts": 3,
+        "query_timeouts_seconds": [
+          0.75,
+          1.5,
+          3.0
+        ],
+        "total_seconds": 60
+      },
+      "causality": "DNS checks do not prove application connectivity or passing tests",
+      "candidates": [
+        "198.18.0.2",
+        "202.120.80.2",
+        "202.120.81.2"
+      ],
+      "status": "verified"
+    },
+    "runtime_contract": {
+      "schema_version": 2,
+      "platform": "linux/amd64",
+      "policy": {
+        "test_network": "bridge",
+        "memory": "8g",
+        "cpus": 8.0,
+        "pids_limit": 1024,
+        "test_timeout": 3600,
+        "collection_timeout": 600,
+        "test_dns": [
+          "202.120.80.2"
+        ]
+      },
+      "test_timeout_policy": {
+        "version": 2,
+        "default_seconds": 120,
+        "extended_seconds": 1000,
+        "extensions_per_test": 1,
+        "evidence": [
+          "test_process_data_file_progress",
+          "test_thread_computation_progress"
+        ],
+        "sample_interval_seconds": 5.0,
+        "recent_window_seconds": 15.0,
+        "minimum_bytes": 65536,
+        "computation_history_seconds": 60.0,
+        "computation_min_cpu_ratio": 0.1,
+        "computation_min_locations": 3,
+        "computation_max_samples": 32,
+        "maximum_extended_tests": 100,
+        "outer_deadlines_retained": true
+      },
+      "test": {
+        "python": "/opt/venv/bin/python",
+        "cwd": ".",
+        "roots": [
+          "tests"
+        ],
+        "imports": [],
+        "runner": "pytest",
+        "per_test_timeout": 120,
+        "env": {},
+        "services": []
+      }
+    },
+    "builder_runtime": {
+      "version": "0.21.84",
+      "source_sha256": "e3e6aade726d32935295fd748751628ba7e3fc4ad686c4c8c2e69fe12b76f7ad",
+      "probe_sha256": "4356405a2e1837b462175c944f37f79d264312aa6cb052a70ea1d7b0fac6fe76",
+      "acceptance_policy": "three-layers-passing-v2",
+      "validation_hostname": "repo-env-validation"
+    },
+    "base_image": "python:3.11-slim-bookworm@sha256:0a310eeecf4e1f5a0743f9a6520c90c88d089c903ca5fd283f501e3a805f5f89",
+    "platform": "linux/amd64",
+    "dockerfile_format": 6,
+    "plan_sha256": "1cdfa80c73e13d334fa08a431d197e44a6c379a4c44b1b4d89c4bb092af51718",
+    "dockerfile_sha256": "db96ec699ce3f29aa1d296d92176349173d5d66c1dc3357e025483b4d9d68540",
+    "source_manifest_sha256": "2da2f8853138baf1e94047e1f8877be155ed5e5b6bc85cc520e49d1059a91813",
+    "harness_delivery": "controller_temporary_copy",
+    "runtime_contract_sha256": "0580ae62c77065b19e1d876059d9d5e270ab79e5ad8117ad0c0a92ceaf26c9d4",
+    "approved_wheel_recipes": {},
+    "resolved_manifest_sha256": "cd88a2aebb297fd551bc333681f4d579768e232835a4343d2e8b9cfac07bd25e",
+    "frozen_input_sha256": {
+      "project-constraints.txt": "c2d6f5bf73733e03e116e3db4145d0293231b435501def19d48fea118186af7e",
+      "wheels/packaging-26.3-py3-none-any.whl": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+      "wheels/setuptools-84.0.0-py3-none-any.whl": "51a52592b3b99e102b609654876bd65f19f999935166d1352678931132b0c670",
+      "wheels/wheel-0.48.0-py3-none-any.whl": "3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab"
+    },
+    "frozen_wheel_recipes": {
+      "e16f78aac3fdca847907444a97304f8f0eefd387b918a9c294faeb7592af7148": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel"
+    },
+    "frozen_wheel_restores": {},
+    "frozen_local_archives": [],
+    "frozen_installation_scopes": [
+      {
+        "step": "bootstrap-pip",
+        "python": null,
+        "constrained": false,
+        "reason": "unsupported_installation"
+      },
+      {
+        "step": "install-project",
+        "python": "/opt/venv/bin/python",
+        "constrained": false,
+        "reason": "later_installation_environment_not_proven"
+      },
+      {
+        "step": "repair-dependencies-1fa359f2f0dd",
+        "python": null,
+        "constrained": false,
+        "reason": "unsupported_installation"
+      },
+      {
+        "step": "repair-dependencies-0c2686a92454",
+        "python": null,
+        "constrained": false,
+        "reason": "unsupported_installation"
+      }
+    ],
+    "dependency_guarantee": "scoped_final_install_constraints_and_hashed_build_wheels_with_full_inventory_comparison"
+  },
+  "tool_versions": {},
+  "controller": {
+    "requested_python": null,
+    "requested_platform": null,
+    "host_architecture": "arm64",
+    "builder_mode": "temporary_container_checkpointed",
+    "test_network": "bridge",
+    "dependency_profile": "auto",
+    "repository_services_enabled": true,
+    "target_platform": "linux/amd64",
+    "target_platform_source": "benchmark_default",
+    "target_platform_detail": "No repository architecture evidence; stable cross-host benchmark default.",
+    "runtime_capabilities": {
+      "plan_field": "test.runtime_capabilities",
+      "repair_field": "test_updates.runtime_capabilities",
+      "allowed": [
+        "SETUID",
+        "SETGID"
+      ],
+      "default": [],
+      "scope": "Explicit opt-in for container-local uid/gid transitions required by real installed programs, for example sudo. Supply repository or runtime evidence and retain the original commands. These capabilities do not install sudo or configure a supervisor.",
+      "policy": "The controller retains cap-drop ALL, no-new-privileges, private PID namespaces, existing network policy and no host mounts; adds only the listed capabilities to fresh project validation containers. No privileged mode or other capabilities are supported.",
+      "verification": "Configuration is a hypothesis. The original commands and tests must execute successfully in Builder and fresh Evaluator; no stubs or synthetic success."
+    },
+    "process_session": {
+      "supported": {
+        "login_identity": "current_user"
+      },
+      "plan_field": "test.process_session",
+      "repair_field": "test_updates.process_session",
+      "scope": "Initialize the real Linux process login identity before unchanged tests; available to Builder and clean Evaluator. Does not replace Python APIs or stdin.",
+      "verification": "Runtime reports the observed loginuid/getlogin result; configuration alone is not success."
+    },
+    "service_requirements": {
+      "status": "unresolved",
+      "configured_services": [],
+      "observations": [
+        {
+          "kind": "local_client",
+          "file": "tests/connection.py",
+          "line": 1223,
+          "text": "            local_host = kwargs.get(\"local_host\", \"localhost\")"
+        },
+        {
+          "kind": "local_client",
+          "file": "tests/connection.py",
+          "line": 1224,
+          "text": "            remote_host = kwargs.get(\"remote_host\", \"localhost\")"
+        },
+        {
+          "kind": "local_client",
+          "file": "tests/connection.py",
+          "line": 1343,
+          "text": "            remote_host = kwargs.get(\"remote_host\", \"127.0.0.1\")"
+        },
+        {
+          "kind": "local_client",
+          "file": "tests/connection.py",
+          "line": 1345,
+          "text": "            local_host = kwargs.get(\"local_host\", \"localhost\")"
+        }
+      ],
+      "runtime_verified": false,
+      "instruction": "No detected/configured services does not mean no service requirements. Inspect the selected tests and fixture lifecycle. Propose missing service support when evidence warrants it, or explain how the existing test setup provides it. Unknown alone does not block execution; validate any proposal with the original tests."
+    },
+    "runtime_repair_enabled": true
+  },
+  "artifact_source_hints": [],
+  "artifact_source_cache": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/.artifact-sources",
+  "artifact_run_history": "/Users/bin/Desktop/auto-env-agent-evaluate/runs"
+}
