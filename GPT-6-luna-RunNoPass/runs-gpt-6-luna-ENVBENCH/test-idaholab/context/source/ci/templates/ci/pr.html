@@ -1,0 +1,133 @@
+{% extends "ci/base.html" %}
+{% comment %}
+  Copyright 2016 Battelle Energy Alliance, LLC
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+{% endcomment %}
+{% load static %}
+{% load humanize %}
+{% block title %}Civet: {{pr.title}}{% endblock %}
+{% block content %}
+<ol class="breadcrumb">
+  <li>{{ pr.repository.user }}</li>
+  <li><a href="{% url "ci:view_repo" pr.repository.pk %}">{{ pr.repository.name }}</a></li>
+  <li><a href="{% url "ci:view_branch" pr.events.first.base.branch.pk %}">{{ pr.events.first.base.branch.name }}</a></li>
+  <li>Pull Request #{{ pr.number }}</li>
+</ol>
+<div class="center">
+  <h3>
+    <a href="{{pr.url}}">#{{pr.number}}: {{pr.title}} <i class="{{pr.repository.user.server.icon_class}}"></i></a>
+  </h3>
+</div>
+<br/>
+<div class="row result_{{pr.status_slug}}" id="pr_status">
+  <div class="col-sm-1">Status</div>
+  <div id="pr_closed" class="col-sm-5">
+    {% if pr.closed %}
+      Closed
+    {% else %}
+      Open
+    {% endif %}
+  </div>
+</div>
+<div class="row">
+  <div class="col-sm-1">Repository</div>
+  <div class="col-sm-5">
+    <a href="{% url "ci:view_repo" pr.repository.pk %}">{{pr.repository}}</a>
+    <a href="{{pr.url}}"><i class="{{pr.repository.user.server.icon_class}}"></i></a>
+  </div>
+</div>
+<div class="row">
+  <div class="col-sm-1">Last modified</div>
+  <div class="col-sm-5" id="pr_last_modified">{{pr.last_modified |naturaltime}}</div>
+</div>
+<div class="row">
+  <div class="col-sm-1">Created</div>
+  <div class="col-sm-5" id="pr_created">{{pr.created|naturaltime}}</div>
+</div>
+<div class="center"><h3>Events</h3></div>
+{% include "ci/event_table.html" %}
+
+<div class="center"><h3>Additional Recipes to run</h3></div>
+{% if not allowed %}
+  You need to be signed in and be a collaborator to add additional recipes.
+{% elif alt_choices %}
+  These recipes will be attached to this PR and will automatically be active when the PR branch is updated.
+  <br />
+  <br />
+  <form id="alt_pr" action="{% url "ci:view_pr" pr.pk %}" method="post">
+    {% csrf_token %}
+      <table class="table table-bordered table-condensed table-sm" id="recipes_table">
+        <thead>
+          <tr><td>Select</td><td>Name</td><td>Description</td></tr>
+        </thead>
+        <tbody>
+          {% for choice in alt_choices %}
+            <tr>
+              <td>
+                <input id="id_recipes_{{ choice.recipe.pk }}" name="recipes" type="checkbox" value="{{ choice.recipe.pk }}" {% if choice.selected %}checked="true"{% endif %}>
+              </td>
+              <td>{{ choice.recipe.display_name }}</td>
+              <td>{{ choice.recipe.help_text }}{% if choice.push_branch %}<br><b>Default on a push to the {{choice.push_branch.name}} branch</b>{% endif %}</td>
+            </tr>
+          {% endfor %}
+          {% for choice in default_choices %}
+            <tr>
+              <td>
+                <input id="id_default_recipes_{{ choice.recipe.pk }}" name="default_recipes" type="checkbox" value="{{ choice.recipe.pk }}" {% if choice.disabled %}checked="true" disabled="true"{% endif %}>
+              </td>
+              <td>{{ choice.recipe.display_name }}</td>
+              <td><b>Default recipe {% if choice.disabled %}: Cannot remove{% endif %}</b>
+                  {% if choice.recipe.help_text %}: {{ choice.recipe.help_text }}{% endif %}
+                  {% if choice.push_branch %}<br><b>Default on a push to the {{ choice.push_branch.name }} branch</b>{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    <input type="submit" value="Submit">
+  </form>
+  <br>
+{% else %}
+  There are no additional recipes available
+{% endif %}
+{% endblock %}
+
+{% block end_scripts %}
+{{ block.super }}
+<script type="text/javascript" src="{% static "ci/js/update.js" %}"></script>
+<script>
+function updatePR()
+{
+  $.ajax({
+    url: "{% url "ci:ajax:pr_update" pr.pk %}",
+    datatype: 'json',
+    success: function(contents) {
+      updatePRPage(contents);
+    },
+    error: function(xhr, textStatus, errorThrown) {
+      // alert('Problem with server, no more auto updates');
+      //clearInterval(window.status_interval_id);
+    }
+  });
+}
+
+
+window.status_interval_id = 0;
+$(document).ready(function() {
+  if( window.status_interval_id == 0 ){
+    window.status_interval_id = setInterval(updatePR, {{update_interval}});
+  }
+});
+</script>
+{% endblock end_scripts %}

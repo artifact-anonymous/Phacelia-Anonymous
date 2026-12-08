@@ -1,0 +1,387 @@
+{% extends "ci/base.html" %}
+{% comment %}
+  Copyright 2016 Battelle Energy Alliance, LLC
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+{% endcomment %}
+{% load humanize %}
+{% load static %}
+{% block title %}Civet: {{job.recipe.display_name}}{% endblock %}
+{% block head_scripts %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'ci/css/ansi2html.css' %}" type="text/css" media="screen">
+{% endblock head_scripts %}
+
+{% block content %}
+<ol class="breadcrumb">
+  <li>{{ job.event.base.branch.repository.user }}</li>
+  <li><a href="{% url "ci:view_repo" job.event.base.branch.repository.pk %}">{{ job.event.base.branch.repository.name }}</a></li>
+  <li><a href="{% url "ci:view_branch" job.event.base.branch.pk %}">{{ job.event.base.branch.name }}</a></li>
+  {% if job.event.pull_request %}
+    <li><a href="{% url "ci:view_pr" job.event.pull_request.pk %}">Pull request #{{ job.event.pull_request.number }}</a></li>
+  {% endif %}
+  <li><a href="{% url "ci:view_event" job.event.pk %}">Event</a></li>
+  <li>Job</li>
+</ol>
+
+<div class="center">
+  <h3>
+    {% if job.event.pull_request %}
+      <a href="{{ job.event.pull_request.url }}">{{job.event.pull_request}} <i class="{{job.event.pull_request.repository.user.server.icon_class}}"></i></a>
+    {% else %}
+      <a href="{{ job.event.head.commit_html_url }}">{{job.event}} <i class="{{job.event.head.server.icon_class}}"></i></a>
+    {% endif %}
+  </h3>
+</div>
+
+<div class="center">
+  <h3>
+    <a href="{% url "ci:recipe_events" job.recipe.pk %}">{{job.recipe.display_name}}</a>
+  </h3>
+</div>
+<br>
+
+<div class="row job_status_{{job.status_slug}}" id="job_status_row">
+  <div class="col-sm-1">Complete</div>
+  <div class="col-sm-1">
+    <span id="job_complete" class="glyphicon {% if job.complete %}glyphicon-ok{% else %}glyphicon-remove{%endif%}"></span>
+  </div>
+  <div class="col-sm-1">Ready</div>
+  <div class="col-sm-1">
+    <span id="job_ready" class="glyphicon {% if job.ready %}glyphicon-ok{% else %}glyphicon-remove{%endif%}"></span>
+  </div>
+  <div class="col-sm-1">Active</div>
+  <div class="col-sm-1">
+    {% if not job.active and can_activate %}
+      <form id="job_active_form" name="activate-job" action="{% url "ci:activate_job" job.pk %}" method="post">
+        {%csrf_token%}
+        <input type="submit" value="Activate"/>
+      </form>
+    {% elif not job.active %}
+      Sign in to activate job
+    {% else %}
+      <span id="job_active" class="glyphicon glyphicon-ok"></span>
+    {% endif %}
+  </div>
+  <div class="col-sm-1">Invalidated</div>
+  <div class="col-sm-1">
+    <span id="job_invalidated" class="glyphicon {% if job.invalidated %}glyphicon-ok{% else %}glyphicon-remove{%endif%}"></span>
+  </div>
+</div>
+{% if job.recipe.dependencies %}
+  <div class="row">
+    <div class="col-sm-1">Dependencies</div>
+    {% for dep in job.recipe.dependencies.all %}
+    <div class="col-sm-1" id="job_depends_{{ dep.pk }}">{{dep}}</div>
+    {% endfor %}
+  </div>
+{% endif %}
+<div class="row">
+  <div class="col-sm-1">Last modified</div>
+  <div class="col-sm-2" id="job_last_modified">{{job.last_modified|naturaltime}}</div>
+  <div class="col-sm-1">Created</div>
+  <div class="col-sm-2" id="job_created">{{job.created|naturaltime}}</div>
+</div>
+<div class="row">
+  <div class="col-sm-1">Run time</div>
+  <div class="col-sm-1" id="job_time">{{job.seconds}}</div>
+</div>
+<div class="row">
+  <div class="col-sm-1">Build config</div>
+  <div class="col-sm-1">{{job.config}}</div>
+</div>
+{% if can_see_client %}
+  <div class="row">
+    <div class="col-sm-1">Client</div>
+    <div id="job_client">
+      {% if job.client %}
+        <a href="{% url "ci:view_client" job.client.pk %}">{{job.client}}</a>
+      {% else %}
+        Not set
+      {% endif %}
+    </div>
+  </div>
+  {% if job.recipe_repo_sha %}
+    <div class="row">
+      <div class="col-sm-1">Recipe SHA</div>
+      <div class="col-sm-2" id="job_recipe_repo_sha">{{job.recipe_repo_sha|slice:":6"}}</div>
+    </div>
+  {% endif %}
+{% endif %}
+
+{% if job.changelog.count %}
+  <div data-toggle="collapse" data-target="#job_changelog" class="row clickable">
+    <div class="col-sm-1"><span class="caret"></span> Change log</div>
+    <div class="panel-group col-sm-11">
+      <div id="job_changelog" class="panel-collapse collapse">
+        <div class="panel-body">
+          <ul class="list-group">
+            {% autoescape off %}
+              {% for message in job.changelog.all %}
+                <li>{{ message }}</li>
+              {% endfor %}
+            {% endautoescape %}
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+{% endif %}
+
+{% if job.active %}
+  {% if can_admin and not job.complete %}
+    <div class="row">
+      <div class="col-sm-12">
+        <a class="btn btn-warning" role="button" data-toggle="collapse" href="#cancelForm" aria-expanded="false" aria-controls="cancelForm">
+           <span class="caret"></span> Cancel Job
+        </a>
+        <div class="collapse" id="cancelForm">
+          <div class="well">
+            <form id="cancel" action="{% url "ci:cancel_job" job.pk %}" method="post">
+              {% csrf_token %}
+              <div class="form-group">
+                <label for="cancelComment">Comment</label>
+                <input class="form-control" id="cancelComment" type="text" name="comment" placeholder="(Optional) Short additional message">
+              </div>
+              {% if job.event.pull_request %}
+                <div class="checkbox">
+                  <label>
+                    <input name="post_to_pr" type="checkbox" checked="true">Post comment to PR
+                  </label>
+                </div>
+              {% endif %}
+              <button type="submit" class="btn btn-default" title="This will cancel the current job and immediately stop it.">Submit</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  {% endif %}
+  {% if can_admin %}
+    <div class="row">
+      <div class="col-sm-12">
+        <a class="btn btn-primary" role="button" data-toggle="collapse" href="#invalidateForm" aria-expanded="false" aria-controls="invalidateForm">
+           <span class="caret"></span> Invalidate Job
+        </a>
+        <div class="collapse" id="invalidateForm">
+          <div class="well">
+            <form id="invalidate" action="{% url "ci:invalidate" job.pk %}" method="post">
+              {% csrf_token %}
+              <div class="form-group">
+                <label for="invalidateComment">Comment</label>
+                <input class="form-control" id="invalidateComment" type="text" name="comment" placeholder="(Optional) Short additional message">
+              </div>
+              {% if job.event.pull_request %}
+                <div class="checkbox">
+                  <label>
+                    <input name="post_to_pr" type="checkbox" checked="true">Post comment to PR
+                  </label>
+                </div>
+              {% endif %}
+              {% if clients %}
+                <div class="form-group">
+                  <label for="client_list">Client to run on</label>
+                  <select class="form-control" id="client_list" name="client_list">
+                    <option value="0">Any client</option>
+                    {% for client in clients %}
+                      <option value="{{ client.pk }}">{{ client.name }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+              {% else %}
+                <div class="checkbox">
+                  <label class="form-group">
+                    <input type="checkbox" name="same_client"> Run on same client
+                  </label>
+                </div>
+              {% endif %}
+              <button type="submit" class="btn btn-default" title="This will stop the current job (if running) and allow it to start it again.">Submit</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  {% endif %}
+{% endif %}
+
+{% if can_see_results %}
+  <div class="center">
+    <h2>Results</h2>
+    <a href="{% url "ci:job_results" job.pk %}">Download as tarball</a>
+  </div>
+  <p>
+  {% if not job.complete %}
+    <div id="waiting_for_results">
+      <div class="center">
+        <i class="fa fa-spinner fa-spin fa-2x fa-fw"></i>
+        <br>
+        <span>Waiting for results...</span>
+      </div>
+    </div>
+  {% endif %}
+
+  <div class="panel-group results-group" id="all_results">
+    {% for result in job.step_results.all %}
+      <div class="panel panel-default" id="step_result_{{ result.pk }}">
+        <table class="result_table table table-hover table-bordered table-condensed table-sm">
+          <tbody>
+            <tr data-toggle="collapse" data-parent="#all_results" data-target="#collapse{{result.pk}}" class="clickable">
+              <td id="result_status_{{ result.pk }}" class="result_{{result.status_slug}}">
+                <span class="caret"></span>
+                {{result.name}}
+              </td>
+              <td id="result_time_{{ result.pk }}">Time: {{result.seconds}}</td>
+              <td id="result_size_{{ result.pk }}">{{result.output_size}}</td>
+              <td id="result_exit_{{ result.pk }}">
+                {% if result.complete %}
+                  Exit: {{result.exit_status}}
+                {% else %}
+                  Not finished
+                {% endif %}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="panel-collapse collapse" id="collapse{{result.pk}}">
+          <pre id="result_output_{{ result.pk }}" class="panel-body job_result_output pre-scrollable">{% autoescape off %}{{result.clean_output}}{% endautoescape %}</pre>
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+{% else %}
+  You are not allowed to see results. Please sign in to an appropiate user.
+{% endif %}
+{% endblock content %}
+
+{% block end_scripts %}
+{{ block.super }}
+<script type="text/javascript">
+function toggle_show(id) {
+  $("#result_output_"+id).toggle("fast");
+}
+
+{% if not job.complete and job.active and job.ready and can_see_results %}
+  window.job_interval_id = 0;
+  window.onerror=function(msg){
+    $("body").attr("JSError",msg);
+  }
+
+  function updateResults(contents) {
+    var job_info = contents.job_info;
+    var results = contents.results;
+    if( job_info.length == 0 ){
+      return
+    }
+    $('#job_status_row').removeClass().addClass('row').addClass('job_status_' + job_info.status);
+    if( job_info.complete ){
+      $('#job_complete').removeClass().addClass('glyphicon').addClass('glyphicon-ok');
+    } else {
+      $('#job_complete').removeClass().addClass('glyphicon').addClass('glyphicon-remove');
+    }
+    if( job_info.active ){
+      $('#job_active').removeClass().addClass('glyphicon').addClass('glyphicon-ok');
+    }
+    if( job_info.invalidated ){
+      $('#job_invalidated').removeClass().addClass('glyphicon').addClass('glyphicon-ok');
+    } else {
+      $('#job_invalidated').removeClass().addClass('glyphicon').addClass('glyphicon-remove');
+    }
+    if( job_info.ready ){
+      $('#job_ready').removeClass().addClass('glyphicon').addClass('glyphicon-ok');
+    } else {
+      $('#job_ready').removeClass().addClass('glyphicon').addClass('glyphicon-remove');
+    }
+    $('#job_time').text(job_info.runtime);
+    $('#job_last_modified').text(job_info.last_modified);
+    $('#job_created').text(job_info.created);
+    $('#job_recipe_repo_sha').text(job_info.recipe_repo_sha);
+    if( job_info.client_name.length > 0 ){
+      var link = '<a href="' + job_info.client_url + '">' + job_info.client_name + '</a>';
+      $('#job_client').html(link);
+    }
+
+    for( i=0; i < results.length; i++ ){
+      var tb = $('#step_result_' + results[i].id);
+      if( tb.length == 0 ){
+        /* if the user loaded the page before the job was started, there won't
+           be any table for the results, so create one. Just a basic one since
+           all the fields will be updated after.
+        */
+        if( i == 0 ){
+          $('#all_results').html('');
+        }
+        $('#waiting_for_results').show();
+        var tb_text = '<div class="panel panel-default" id="step_result_' + results[i].id + '">';
+        tb_text += '<table class="result_table table table-hover table-bordered table-condensed table-sm">';
+        tb_text += '<tbody>';
+        tb_text += '<tr data-toggle="collapse" data-parent="#all_results" data-target="#collapse' + results[i].id + '" class="clickable">';
+        tb_text += '<td id="result_status_' + results[i].id + '" class="result_' + results[i].status + '">';
+        tb_text += '<span class="caret"> </span> ' + results[i].name + '</td>';
+        tb_text += '<td id="result_time_' + results[i].id + '"></td>';
+        tb_text += '<td id="result_size_' + results[i].id + '"></td>';
+        tb_text += '<td id="result_exit_' + results[i].id + '"></td>';
+        tb_text += '</tr>';
+        tb_text += '</tbody>';
+        tb_text += '</table>';
+        tb_text += '<div class="panel-collapse collapse" id="collapse' + results[i].id + '">';
+        tb_text += '<pre id="result_output_' + results[i].id + '" class="panel-body job_result_output pre-scrollable"></pre>';
+        tb_text += '</div>';
+        tb_text += '</div>';
+        $('#all_results').append(tb_text);
+      }
+      $('#result_status_' + results[i].id).removeClass().addClass('result_' + results[i].status);
+      $('#result_size_' + results[i].id).text(results[i].output_size);
+      $('#result_time_' + results[i].id).text('Time: ' + results[i].runtime);
+      if( results[i].complete ){
+        $('#result_exit_' + results[i].id).text('Exit: ' + results[i].exit_status);
+      }else{
+        $('#result_exit_' + results[i].id).text("Not finished");
+      }
+      var output_id = $('#result_output_' + results[i].id);
+      output_id.html(results[i].output);
+      output_id.scrollTop(output_id[0].scrollHeight);
+    }
+
+    if( job_info.complete ){
+      //clearInterval(window.job_interval_id);
+      $('#waiting_for_results').hide();
+    }
+  }
+
+  var last_request = 0;
+  function updateJob()
+  {
+    $.ajax({
+      url: "{% url "ci:ajax:job_results" %}",
+      datatype: 'json',
+      data: { 'last_request': last_request, 'job_id': {{job.pk}} },
+      success: function(contents) {
+        updateResults(contents);
+        last_request = contents.last_request;
+      },
+      error: function(xhr, textStatus, errorThrown) {
+        //alert('Problem with server, no more auto updates');
+        //clearInterval(window.job_interval_id);
+        $('#waiting_for_results').hide();
+      }
+    });
+  }
+  $(document).ready(function() {
+   if( window.job_interval_id == 0 ){
+      window.job_interval_id = setInterval(updateJob, {{ update_interval }});
+      $('#waiting_for_results').show();
+    }
+  });
+{% endif %}
+</script>
+{% endblock end_scripts %}
