@@ -1,0 +1,1649 @@
+{
+  "schema_version": 1,
+  "files": {
+    "pyproject.toml": "[build-system]\nrequires = [\"setuptools>=66.0\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[tool.setuptools]\ninclude-package-data = true\n\n[tool.setuptools.packages.find]\nwhere = [\"src\"]\n\n[project]\nname = \"aiogram_dialog\"\nversion = \"2.1.0\"\nreadme = \"README.md\"\nauthors = [\n    { name = \"Andrey Tikhonov\", email = \"17@itishka.org\" },\n]\nlicense = { text = \"Apache-2.0\" }\ndescription = \"Telegram bot UI framework on top of aiogram\"\nrequires-python = \">=3.8\"\nclassifiers = [\n    \"Programming Language :: Python :: 3\",\n    \"Intended Audience :: Developers\",\n    \"License :: OSI Approved :: Apache Software License\",\n    \"Operating System :: OS Independent\",\n]\ndependencies = [\n    'aiogram>=3.0.0',\n    'jinja2',\n    'cachetools>=4.0.0,<6.0.0',\n    'magic_filter',\n]\n[project.optional-dependencies]\ntools = [\n    \"diagrams\",\n    \"aiohttp\",\n]\n[project.urls]\n\"Homepage\" = \"https://github.com/tishka17/aiogram_dialog\"\n\"Documentation\" = \"https://aiogram-dialog.readthedocs.org\"\n\"Bug Tracker\" = \"https://github.com/tishka17/aiogram_dialog/issues\"\n\n[project.scripts]\naiogram-dialog-preview = \"aiogram_dialog.tools.web_preview:main\"\n\n[tool.coverage.run]\nbranch = true\nrelative_files = true\ninclude = [\"src/**\"]\n",
+    "Makefile": "# Minimal makefile for Sphinx documentation\n#\n\n# You can set these variables from the command line, and also\n# from the environment for the first two.\nSPHINXOPTS    ?=\nSPHINXBUILD   ?= sphinx-build\nSOURCEDIR     = docs\nBUILDDIR      = build\n\n# Put it first so that \"make\" without argument is like \"make help\".\nhelp:\n\t@$(SPHINXBUILD) -M help \"$(SOURCEDIR)\" \"$(BUILDDIR)\" $(SPHINXOPTS) $(O)\n\n.PHONY: help Makefile\n\n# Catch-all target: route all unknown targets to Sphinx using the new\n# \"make mode\" option.  $(O) is meant as a shortcut for $(SPHINXOPTS).\n%: Makefile\n\t@$(SPHINXBUILD) -M $@ \"$(SOURCEDIR)\" \"$(BUILDDIR)\" $(SPHINXOPTS) $(O)\n",
+    "requirements_dev.txt": "vulture\nflake8==7.*\nflake8-blind-except\nflake8-bugbear\nflake8-builtins\nflake8-cognitive-complexity\nflake8-comprehensions\nflake8-docstrings\nflake8-eradicate\nflake8-import-order\nflake8-mutable\nflake8-polyfill\nflake8-print\n\npytest\npytest-asyncio\n",
+    "requirements_doc.txt": "sphinx\nsphinx-autodocgen\nfuro\nsphinx-copybutton\n",
+    "src/aiogram_dialog/setup.py": "from typing import Callable, Dict, Iterable, Optional, Type, Union\n\nfrom aiogram import Router\nfrom aiogram.dispatcher.event.telegram import TelegramEventObserver\nfrom aiogram.fsm.state import any_state, State, StatesGroup\n\nfrom aiogram_dialog.api.entities import DIALOG_EVENT_NAME\nfrom aiogram_dialog.api.exceptions import UnregisteredDialogError\nfrom aiogram_dialog.api.internal import DialogManagerFactory\nfrom aiogram_dialog.api.protocols import (\n    BgManagerFactory, DialogProtocol, DialogRegistryProtocol,\n    MediaIdStorageProtocol, MessageManagerProtocol,\n)\nfrom aiogram_dialog.context.intent_middleware import (\n    context_saver_middleware,\n    IntentErrorMiddleware,\n    IntentMiddlewareFactory,\n)\nfrom aiogram_dialog.context.media_storage import MediaIdStorage\nfrom aiogram_dialog.manager.bg_manager import BgManagerFactoryImpl\nfrom aiogram_dialog.manager.manager_factory import DefaultManagerFactory\nfrom aiogram_dialog.manager.manager_middleware import (\n    BgFactoryMiddleware, ManagerMiddleware,\n)\nfrom aiogram_dialog.manager.message_manager import MessageManager\nfrom aiogram_dialog.manager.update_handler import handle_update\nfrom .about import about_dialog\n\n\ndef _setup_event_observer(router: Router) -> None:\n    router.observers[DIALOG_EVENT_NAME] = TelegramEventObserver(\n        router=router, event_name=DIALOG_EVENT_NAME,\n    )\n\n\ndef _register_event_handler(router: Router, callback: Callable) -> None:\n    handler = router.observers[DIALOG_EVENT_NAME]\n    handler.register(callback, any_state)\n\n\nclass DialogRegistry(DialogRegistryProtocol):\n    def __init__(self, router: Router):\n        self.router = router\n        self._loaded = False\n        self._dialogs = {}\n        self._states_groups = {}\n\n    def _ensure_loaded(self):\n        if not self._loaded:\n            self.refresh()\n\n    def find_dialog(self, state: Union[State, str]) -> DialogProtocol:\n        self._ensure_loaded()\n        try:\n            return self._dialogs[state.group]\n        except KeyError as e:\n            raise UnregisteredDialogError(\n                f\"No dialog found for `{state.group}`\"\n                f\" (looking by state `{state}`)\",\n            ) from e\n\n    def states_groups(self) -> Dict[str, Type[StatesGroup]]:\n        self._ensure_loaded()\n        return self._states_groups\n\n    def refresh(self):\n        dialogs = collect_dialogs(self.router)\n        self._dialogs = {d.states_group(): d for d in dialogs}\n        self._states_groups = {\n            d.states_group_name(): d.states_group()\n            for d in self._dialogs.values()\n        }\n        self._loaded = True\n\n\ndef _startup_callback(\n        registry: DialogRegistry,\n) -> Callable:\n    async def _setup_dialogs(router):\n        registry.refresh()\n\n    return _setup_dialogs\n\n\ndef _register_middleware(\n        router: Router,\n        dialog_manager_factory: DialogManagerFactory,\n        bg_manager_factory: BgManagerFactory,\n):\n    registry = DialogRegistry(router)\n    manager_middleware = ManagerMiddleware(\n        dialog_manager_factory=dialog_manager_factory,\n        router=router,\n        registry=registry,\n    )\n    intent_middleware = IntentMiddlewareFactory(registry=registry)\n    # delayed configuration of middlewares\n    router.startup.register(_startup_callback(registry))\n    update_handler = router.observers[DIALOG_EVENT_NAME]\n\n    router.errors.middleware(IntentErrorMiddleware(registry=registry))\n\n    router.message.middleware(manager_middleware)\n    router.callback_query.middleware(manager_middleware)\n    update_handler.middleware(manager_middleware)\n    router.my_chat_member.middleware(manager_middleware)\n    router.chat_join_request.middleware(manager_middleware)\n    router.errors.middleware(manager_middleware)\n\n    router.message.outer_middleware(intent_middleware.process_message)\n    router.callback_query.outer_middleware(\n        intent_middleware.process_callback_query,\n    )\n    update_handler.outer_middleware(\n        intent_middleware.process_aiogd_update,\n    )\n    router.my_chat_member.outer_middleware(\n        intent_middleware.process_my_chat_member,\n    )\n    router.chat_join_request.outer_middleware(\n        intent_middleware.process_chat_join_request,\n    )\n\n    router.message.middleware(context_saver_middleware)\n    router.callback_query.middleware(context_saver_middleware)\n    update_handler.middleware(context_saver_middleware)\n    router.my_chat_member.middleware(context_saver_middleware)\n    router.chat_join_request.middleware(context_saver_middleware)\n\n    bg_factory_middleware = BgFactoryMiddleware(bg_manager_factory)\n    for observer in router.observers.values():\n        observer.outer_middleware(bg_factory_middleware)\n\n\ndef _prepare_dialog_manager_factory(\n        dialog_manager_factory: Optional[DialogManagerFactory],\n        message_manager: Optional[MessageManagerProtocol],\n        media_id_storage: Optional[MediaIdStorageProtocol],\n) -> DialogManagerFactory:\n    if dialog_manager_factory is not None:\n        return dialog_manager_factory\n    if media_id_storage is None:\n        media_id_storage = MediaIdStorage()\n    if message_manager is None:\n        message_manager = MessageManager()\n    return DefaultManagerFactory(\n        message_manager=message_manager,\n        media_id_storage=media_id_storage,\n    )\n\n\ndef collect_dialogs(router: Router) -> Iterable[DialogProtocol]:\n    if isinstance(router, DialogProtocol):\n        yield router\n    for sub_router in router.sub_routers:\n        yield from collect_dialogs(sub_router)\n\n\ndef _include_default_dialogs(router: Router):\n    router.include_router(about_dialog())\n\n\ndef setup_dialogs(\n        router: Router,\n        *,\n        dialog_manager_factory: Optional[DialogManagerFactory] = None,\n        message_manager: Optional[MessageManagerProtocol] = None,\n        media_id_storage: Optional[MediaIdStorageProtocol] = None,\n) -> BgManagerFactory:\n    _setup_event_observer(router)\n    _register_event_handler(router, handle_update)\n    _include_default_dialogs(router)\n\n    dialog_manager_factory = _prepare_dialog_manager_factory(\n        dialog_manager_factory=dialog_manager_factory,\n        message_manager=message_manager,\n        media_id_storage=media_id_storage,\n    )\n    bg_manager_factory = BgManagerFactoryImpl(router)\n    _register_middleware(\n        router=router,\n        dialog_manager_factory=dialog_manager_factory,\n        bg_manager_factory=bg_manager_factory,\n\n    )\n    return bg_manager_factory\n",
+    ".github/workflows/setup.yml": "# This workflow will install Python dependencies, run tests and lint with a single version of Python\n# For more information see: https://help.github.com/actions/language-and-framework-guides/using-python-with-github-actions\n\nname: CI\n\non:\n  push:\n    branches: [develop]\n    paths-ignore:\n      - \"docs/**\"\n  pull_request:\n    branches: [develop]\n    paths-ignore:\n      - \"docs/**\"\n\njobs:\n  cpython:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os:\n          - ubuntu-latest\n        python-version:\n          - \"3.8\"\n          - \"3.9\"\n          - \"3.10\"\n          - \"3.11\"\n          - \"3.12\"\n\n    steps:\n      - uses: actions/checkout@v2\n      - name: Set up Python ${{ matrix.python-version }} on ${{ matrix.os }}\n        uses: actions/setup-python@v5\n        with:\n          python-version: ${{ matrix.python-version }}\n\n      - name: Install dependencies\n        run: |\n          python -m pip install --upgrade pip\n          pip install . -r requirements_dev.txt\n          pip install diagrams\n\n      - name: Run flake8\n        run: |\n          python -m flake8 src/aiogram_dialog tests example\n\n      - name: Run tests\n        run: |\n          pytest\n\n      - name: Run vulture\n        run: |\n          python -m vulture src/aiogram_dialog --min-confidence 70\n",
+    "README.md": "# Aiogram Dialog\n\n[![PyPI version](https://badge.fury.io/py/aiogram-dialog.svg)](https://badge.fury.io/py/aiogram-dialog)\n[![Doc](https://readthedocs.org/projects/aiogram-dialog/badge/?version=latest&style=flat)](https://aiogram-dialog.readthedocs.io)\n[![downloads](https://img.shields.io/pypi/dm/aiogram_dialog.svg)](https://pypistats.org/packages/aiogram_dialog)\n[![license](https://img.shields.io/github/license/Tishka17/aiogram_dialog.svg)](https://github.com/Tishka17/aiogram_dialog/blob/master/LICENSE)\n[![license](https://img.shields.io/badge/💬-Telegram-blue)](https://t.me/aiogram_dialog)\n\n#### Version status:\n* v2.x - actual release, supports aiogram v3.x\n* v1.x - old release, supports aiogram v2.x, critical fix only\n\n### About \n`aiogram-dialog` is a framework for developing interactive messages and menus in your telegram bot like a normal GUI application.  \n \nIt is inspired by ideas of Android SDK and other tools.\n\nMain ideas are:\n* **split data retrieving, rendering and action processing** - you need nothing to do for showing same content after some actions, also you can show same data in multiple ways. \n* **reusable widgets**  - you can create calendar or multiselect at any point of your application without copy-pasting its internal logic  \n* **limited scope of context** - any dialog keeps some data until closed, multiple opened dialogs process their data separately\n\nDesigning you bot with `aiogram-dialog` you **think about user**, what he sees and what he does. Then you split this vision into reusable parts and design your bot combining dialogs, widows and widgets. By this moment you can review interface and add your core logic. \n\nMany components are ready for use, but you can extend and add your own widgets and even core features. \n\nFor more details see [documentation](https://aiogram-dialog.readthedocs.io) and [examples](example)\n\n### Supported features:\n* Rich text rendering using `format` function or `Jinja2` template engine. \n* Automatic message updating after user actions\n* Multiple independent dialog stacks with own data storage and transitions\n* Inline keyboard widgets like `SwitchTo`, `Start`, `Cancel` for state switching, `Calendar` for date selection and others. \n* Stateful widgets: `Checkbox`, `Multiselect`, `Counter`, `TextInput`. They record user actions and allow you to retrieve this data later. \n* Multiple buttons layouts including simple grouping (`Group`, `Column`), page scrolling (`ScrollingGroup`), repeating of same buttons for list of data (`ListGroup`). \n* Sending media (like photo or video) with fileid caching and handling switching to/from message with no media. \n* Different rules of transitions between windows/dialogs like keeping only one dialog on top of stack or force sending enw message instead of updating one. \n* Offline HTML-preview for messages and transitions diagram. They can be used to check all states without emulating real use cases or exported for demonstration purposes. \n\n\n### Usage\n\nExample below is suitable for aiogram_dialog v2.x and aiogram v3.x\n\n#### Declaring Window\n\nEach window consists of:\n\n* Text widgets. Render text of message.\n* Keyboard widgets. Render inline keyboard\n* Media widget. Renders media if need\n* Message handler. Called when user sends a message when window is shown\n* Data getter functions (`getter=`). They load data from any source which can be used in text/keyboard\n* State. Used when switching between windows\n\n**Info:** always create `State` inside `StatesGroup`\n\n\n```python\nfrom aiogram.fsm.state import StatesGroup, State\nfrom aiogram_dialog.widgets.text import Format, Const\nfrom aiogram_dialog.widgets.kbd import Button\nfrom aiogram_dialog import Window\n\n\nclass MySG(StatesGroup):\n    main = State()\n\n\nasync def get_data(**kwargs):\n    return {\"name\": \"world\"}\n\n\nWindow(\n    Format(\"Hello, {name}!\"),\n    Button(Const(\"Empty button\"), id=\"nothing\"),\n    state=MySG.main,\n    getter=get_data,\n)\n```\n\n### Declaring dialog\n\nWindow itself can do nothing, just prepares message. To use it you need dialog:\n\n```python\nfrom aiogram.fsm.state import StatesGroup, State\nfrom aiogram_dialog import Dialog, Window\n\n\nclass MySG(StatesGroup):\n    first = State()\n    second = State()\n\n\ndialog = Dialog(\n    Window(..., state=MySG.first),\n    Window(..., state=MySG.second),\n)\n```\n\n> **Info:** All windows in a dialog MUST have states from then same `StatesGroup`\n\nAfter creating a dialog you need to register it into the Dispatcher and set it up using the `setup_dialogs` function:\n\n```python\nfrom aiogram import Dispatcher\nfrom aiogram_dialog import setup_dialogs\n\n...\ndp = Dispatcher(storage=storage)  # create as usual\ndp.include_router(dialog)\nsetup_dialogs(dp)\n```\n\nThen start dialog when you are ready to use it. Dialog is started via `start` method of `DialogManager` instance. You\nshould provide corresponding state to switch into (usually it is state of first window in dialog).\n\nFor example in `/start` command handler:\n\n```python\nasync def user_start(message: Message, dialog_manager: DialogManager):\n    await dialog_manager.start(MySG.first, mode=StartMode.RESET_STACK)\n\ndp.message.register(user_start, CommandStart())\n```\n\n> **Info:** Always set `mode=StartMode.RESET_STACK` in your top level start command. Otherwise, dialogs are stacked just as they do\non your mobile phone, so you can reach stackoverflow error\n",
+    "tests/test_click.py": "from typing import Any, Dict\nfrom unittest.mock import Mock\n\nimport pytest\nfrom aiogram import Dispatcher\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.fsm.storage.memory import MemoryStorage\nfrom aiogram.types import Message\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager, setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.test_tools import BotClient, MockMessageManager\nfrom aiogram_dialog.test_tools.keyboard import InlineButtonTextLocator\nfrom aiogram_dialog.widgets.kbd import Button\nfrom aiogram_dialog.widgets.text import Const, Format\n\n\nclass MainSG(StatesGroup):\n    start = State()\n    next = State()\n\n\nasync def on_click(event, button, manager: DialogManager) -> None:\n    manager.middleware_data[\"usecase\"]()\n    await manager.next()\n\n\nasync def on_finish(event, button, manager: DialogManager) -> None:\n    await manager.done()\n\n\nasync def second_getter(user_getter, **kwargs) -> Dict[str, Any]:\n    return {\n        \"user\": user_getter(),\n    }\n\n\ndialog = Dialog(\n    Window(\n        Format(\"stub\"),\n        Button(Const(\"Button\"), id=\"hello\", on_click=on_click),\n        state=MainSG.start,\n    ),\n    Window(\n        Format(\"Next {user}\"),\n        Button(Const(\"Finish\"), id=\"hello\", on_click=on_finish),\n        state=MainSG.next,\n        getter=second_getter,\n    ),\n)\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    await dialog_manager.start(MainSG.start, mode=StartMode.RESET_STACK)\n\n\n@pytest.mark.asyncio\nasync def test_click():\n    usecase = Mock()\n    user_getter = Mock(side_effect=[\"Username\"])\n    dp = Dispatcher(\n        usecase=usecase, user_getter=user_getter,\n        storage=MemoryStorage(),\n    )\n    dp.include_router(dialog)\n    dp.message.register(start, CommandStart())\n\n    client = BotClient(dp)\n    message_manager = MockMessageManager()\n    setup_dialogs(dp, message_manager=message_manager)\n\n    # start\n    await client.send(\"/start\")\n    first_message = message_manager.one_message()\n    assert first_message.text == \"stub\"\n    assert first_message.reply_markup\n    user_getter.assert_not_called()\n\n    # redraw\n    message_manager.reset_history()\n    await client.send(\"whatever\")\n\n    first_message = message_manager.one_message()\n    assert first_message.text == \"stub\"\n\n    # click next\n    message_manager.reset_history()\n    callback_id = await client.click(\n        first_message, InlineButtonTextLocator(\"Button\"),\n    )\n\n    message_manager.assert_answered(callback_id)\n    usecase.assert_called()\n    second_message = message_manager.one_message()\n    assert second_message.text == \"Next Username\"\n    assert second_message.reply_markup.inline_keyboard\n    user_getter.assert_called_once()\n",
+    "tests/test_create.py": "from aiogram import Dispatcher\nfrom aiogram.fsm.state import State, StatesGroup\n\nfrom aiogram_dialog import Dialog, setup_dialogs, Window\nfrom aiogram_dialog.widgets.text import Format\n\n\nclass MainSG(StatesGroup):\n    start = State()\n\n\ndef test_register():\n    dialog = Dialog(\n        Window(\n            Format(\"stub\"),\n            state=MainSG.start,\n        ),\n    )\n\n    dp = Dispatcher()\n    dp.include_router(dialog)\n    setup_dialogs(dp)\n\n\ndef test_name_state_group():\n    dialog = Dialog(\n        Window(\n            Format(\"stub\"),\n            state=MainSG.start,\n        ),\n    )\n    assert dialog.name == \"MainSG\"\n\n\ndef test_name_explicit():\n    dialog = Dialog(\n        Window(\n            Format(\"stub\"),\n            state=MainSG.start,\n        ),\n        name=\"FooDialog\",\n    )\n    assert dialog.name == \"FooDialog\"\n",
+    "tests/test_events.py": "from typing import Any\n\nimport pytest\nfrom aiogram import Dispatcher\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.types import ChatMemberMember, ChatMemberOwner\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager, setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.test_tools import BotClient, MockMessageManager\nfrom aiogram_dialog.widgets.text import Format\n\n\nclass MainSG(StatesGroup):\n    start = State()\n\n\nwindow = Window(\n    Format(\"stub\"),\n    state=MainSG.start,\n)\n\n\nasync def start(event: Any, dialog_manager: DialogManager):\n    await dialog_manager.start(MainSG.start, mode=StartMode.RESET_STACK)\n\n\n@pytest.fixture()\ndef message_manager():\n    return MockMessageManager()\n\n\n@pytest.fixture()\ndef dp(message_manager):\n    dp = Dispatcher()\n    dp.include_router(Dialog(window))\n    setup_dialogs(dp, message_manager=message_manager)\n    return dp\n\n\n@pytest.fixture()\ndef client(dp):\n    return BotClient(dp)\n\n\n@pytest.mark.asyncio\nasync def test_click(dp, client, message_manager):\n    dp.message.register(start, CommandStart())\n    await client.send(\"/start\")\n    first_message = message_manager.one_message()\n    assert first_message.text == \"stub\"\n\n\n@pytest.mark.asyncio\nasync def test_request_join(dp, client, message_manager):\n    dp.chat_join_request.register(start)\n    await client.request_chat_join()\n    first_message = message_manager.one_message()\n    assert first_message.text == \"stub\"\n\n\n@pytest.mark.asyncio\nasync def test_my_chat_member_update(dp, client, message_manager):\n    dp.my_chat_member.register(start)\n    await client.my_chat_member_update(\n        ChatMemberMember(user=client.user),\n        ChatMemberOwner(user=client.user, is_anonymous=False),\n    )\n    first_message = message_manager.one_message()\n    assert first_message.text == \"stub\"\n",
+    "tests/test_nested_transitions.py": "import pytest\nfrom aiogram import Dispatcher\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.types import Message\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager, setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.test_tools import BotClient, MockMessageManager\nfrom aiogram_dialog.test_tools.keyboard import InlineButtonTextLocator\nfrom aiogram_dialog.widgets.kbd import Cancel\nfrom aiogram_dialog.widgets.text import Const, Format\n\n\nclass MainSG(StatesGroup):\n    start = State()\n\n\nclass SecondarySG(StatesGroup):\n    start = State()\n\n\nclass ThirdSG(StatesGroup):\n    start = State()\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    await dialog_manager.start(MainSG.start, mode=StartMode.RESET_STACK)\n\n\nasync def on_start_main(data, dialog_manager: DialogManager):\n    await dialog_manager.start(SecondarySG.start)\n\n\nasync def on_start_sub(_, dialog_manager: DialogManager):\n    await dialog_manager.start(ThirdSG.start)\n\n\nasync def on_process_result_sub(_, __, dialog_manager: DialogManager):\n    await dialog_manager.done()\n\n\n@pytest.fixture()\ndef message_manager() -> MockMessageManager:\n    return MockMessageManager()\n\n\n@pytest.fixture()\ndef client(dp) -> BotClient:\n    return BotClient(dp)\n\n\n@pytest.fixture()\ndef dp(message_manager: MockMessageManager):\n    dp = Dispatcher()\n    dp.message.register(start, CommandStart())\n\n    dp.include_router(Dialog(\n        Window(\n            Const(\"First\"),\n            state=MainSG.start,\n        ),\n        on_start=on_start_main,\n    ))\n    dp.include_router(Dialog(\n        Window(\n            Format(\"Subdialog\"),\n            Cancel(),\n            state=SecondarySG.start,\n        ),\n        on_process_result=on_process_result_sub,\n        on_start=on_start_sub,\n    ))\n    dp.include_router(Dialog(\n        Window(\n            Format(\"Third\"),\n            Cancel(),\n            state=ThirdSG.start,\n        ),\n    ))\n    setup_dialogs(dp, message_manager=message_manager)\n    return dp\n\n\n@pytest.mark.asyncio\nasync def test_start(dp, message_manager, client):\n    # start\n    await client.send(\"/start\")\n    first_message = message_manager.one_message()\n    assert first_message.text == \"Third\"\n    assert first_message.reply_markup\n\n    message_manager.reset_history()\n    await client.click(first_message, InlineButtonTextLocator(\"Cancel\"))\n    second_message = message_manager.one_message()\n    assert second_message.text == \"First\"\n    assert second_message.reply_markup\n",
+    "tests/test_transitions.py": "import pytest\nfrom aiogram import Dispatcher\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.types import Message\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager, setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.test_tools import BotClient, MockMessageManager\nfrom aiogram_dialog.test_tools.keyboard import InlineButtonTextLocator\nfrom aiogram_dialog.widgets.kbd import Back, Cancel, Next, Start\nfrom aiogram_dialog.widgets.text import Const, Format\n\n\nclass MainSG(StatesGroup):\n    start = State()\n    next = State()\n\n\nclass SecondarySG(StatesGroup):\n    start = State()\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    await dialog_manager.start(MainSG.start, mode=StartMode.RESET_STACK)\n\n\n@pytest.fixture()\ndef message_manager() -> MockMessageManager:\n    return MockMessageManager()\n\n\n@pytest.fixture()\ndef client(dp) -> BotClient:\n    return BotClient(dp)\n\n\n@pytest.fixture()\ndef dp(message_manager: MockMessageManager):\n    dp = Dispatcher()\n    dp.message.register(start, CommandStart())\n\n    dp.include_router(Dialog(\n        Window(\n            Const(\"First\"),\n            Next(),\n            Start(Const(\"Start\"), state=SecondarySG.start, id=\"start\"),\n            Cancel(),\n            state=MainSG.start,\n        ),\n        Window(\n            Const(\"Second\"),\n            Back(),\n            state=MainSG.next,\n        ),\n    ))\n    dp.include_router(Dialog(\n        Window(\n            Format(\"Subdialog\"),\n            Cancel(),\n            state=SecondarySG.start,\n        ),\n    ))\n    setup_dialogs(dp, message_manager=message_manager)\n    return dp\n\n\n@pytest.mark.asyncio\nasync def test_start(dp, message_manager, client):\n    # start\n    await client.send(\"/start\")\n    first_message = message_manager.one_message()\n    assert first_message.text == \"First\"\n    assert first_message.reply_markup\n\n\n@pytest.mark.asyncio\nasync def test_next_back(dp, message_manager, client):\n    await client.send(\"/start\")\n    first_message = message_manager.one_message()\n\n    # click next\n    message_manager.reset_history()\n    callback_id = await client.click(\n        first_message, InlineButtonTextLocator(\"Next\"),\n    )\n    message_manager.assert_answered(callback_id)\n    second_message = message_manager.one_message()\n    assert second_message.text == \"Second\"\n\n    # click back\n    message_manager.reset_history()\n    callback_id = await client.click(\n        second_message, InlineButtonTextLocator(\"Back\"),\n    )\n    message_manager.assert_answered(callback_id)\n    last_message = message_manager.one_message()\n    assert last_message.text == \"First\"\n    assert last_message.reply_markup\n\n\n@pytest.mark.asyncio\nasync def test_finish_last(dp, message_manager, client):\n    await client.send(\"/start\")\n    first_message = message_manager.one_message()\n\n    # click back\n    message_manager.reset_history()\n    callback_id = await client.click(\n        first_message, InlineButtonTextLocator(\"Cancel\"),\n    )\n    message_manager.assert_answered(callback_id)\n    last_message = message_manager.one_message()\n    assert not last_message.reply_markup, \"Keyboard closed\"\n\n\n@pytest.mark.asyncio\nasync def test_reset_stack(dp, message_manager, client):\n    for _ in range(200):\n        message_manager.reset_history()\n        await client.send(\"/start\")\n        first_message = message_manager.one_message()\n        assert first_message.text == \"First\"\n\n    message_manager.reset_history()\n    callback_id = await client.click(\n        first_message, InlineButtonTextLocator(\"Cancel\"),\n    )\n    message_manager.assert_answered(callback_id)\n    last_message = message_manager.one_message()\n    assert not last_message.reply_markup, \"Keyboard closed\"\n\n\n@pytest.mark.asyncio\nasync def test_subdialog(dp, message_manager, client):\n    await client.send(\"/start\")\n    first_message = message_manager.one_message()\n\n    # start subdialog\n    message_manager.reset_history()\n    callback_id = await client.click(\n        first_message, InlineButtonTextLocator(\"Start\"),\n    )\n    message_manager.assert_answered(callback_id)\n    second_message = message_manager.one_message()\n    assert second_message.text == \"Subdialog\"\n\n    # close subdialog\n    message_manager.reset_history()\n    callback_id = await client.click(\n        second_message, InlineButtonTextLocator(\"Cancel\"),\n    )\n    message_manager.assert_answered(callback_id)\n    last_message = message_manager.one_message()\n    assert last_message.text == \"First\"\n    assert last_message.reply_markup\n",
+    "tests/test_utils.py": "from aiogram.types import Chat, User\n\nfrom aiogram_dialog.api.internal import FakeChat, FakeUser\nfrom aiogram_dialog.utils import is_chat_loaded, is_user_loaded\n\n\ndef test_is_chat_loaded():\n    assert is_chat_loaded(Chat(id=1, type=\"private\"))\n    assert not is_chat_loaded(FakeChat(id=1, type=\"private\"))\n\n\ndef test_is_user_loaded():\n    assert is_user_loaded(User(id=1, is_bot=False, first_name=\"\"))\n    assert not is_user_loaded(FakeUser(id=1, is_bot=False, first_name=\"\"))\n",
+    "tests/widgets/__init__.py": "",
+    "tests/widgets/conftest.py": "from unittest.mock import MagicMock, Mock\n\nimport pytest\nfrom aiogram.fsm.state import State\n\nfrom aiogram_dialog import DialogManager\nfrom aiogram_dialog.api.entities import Context\n\n\n@pytest.fixture()\ndef mock_manager() -> DialogManager:\n    manager = MagicMock()\n    context = Context(\n        dialog_data={},\n        start_data={},\n        widget_data={},\n        state=State(),\n        _stack_id=\"_stack_id\",\n        _intent_id=\"_intent_id\",\n    )\n    manager.current_context = Mock(side_effect=lambda: context)\n    return manager\n",
+    "tests/widgets/kbd/__init__.py": "",
+    "tests/widgets/kbd/test_base.py": "import pytest\nfrom aiogram import F\nfrom aiogram.types import KeyboardButton\n\nfrom aiogram_dialog import DialogManager\nfrom aiogram_dialog.api.internal import RawKeyboard\nfrom aiogram_dialog.widgets.common import WhenCondition\nfrom aiogram_dialog.widgets.kbd import Keyboard\n\n\nclass Button(Keyboard):\n    def __init__(self, id: str, when: WhenCondition = None):\n        super().__init__(when=when, id=id)\n\n    async def _render_keyboard(\n            self,\n            data,\n            manager: DialogManager,\n    ) -> RawKeyboard:\n        return [[KeyboardButton(text=self.widget_id)]]\n\n\n@pytest.mark.asyncio\nasync def test_or(mock_manager):\n    text = Button(\"a\") | Button(\"b\")\n    res = await text.render_keyboard({}, mock_manager)\n    assert res == [[KeyboardButton(text=\"a\")]]\n\n\n@pytest.mark.asyncio\nasync def test_or_condition(mock_manager):\n    text = (\n        Button(\"A\", when=F[\"a\"]) |\n        Button(\"B\", when=F[\"b\"]) |\n        Button(\"C\")\n    )\n    res = await text.render_keyboard({\"a\": True}, mock_manager)\n    assert res == [[KeyboardButton(text=\"A\")]]\n    res = await text.render_keyboard({\"b\": True}, mock_manager)\n    assert res == [[KeyboardButton(text=\"B\")]]\n    res = await text.render_keyboard({}, mock_manager)\n    assert res == [[KeyboardButton(text=\"C\")]]\n",
+    "tests/widgets/kbd/test_calendar.py": "import pytest\n\nfrom aiogram_dialog.widgets.kbd import Calendar, CalendarScope\n\n\n@pytest.mark.asyncio\nasync def test_render_calendar(mock_manager):\n    calendar = Calendar(id=\"calendar\")\n    res_days = await calendar.render_keyboard(data={}, manager=mock_manager)\n    assert res_days\n    calendar.set_scope(CalendarScope.MONTHS, mock_manager)\n    res_months = await calendar.render_keyboard(data={}, manager=mock_manager)\n    assert res_months\n    assert res_months != res_days\n    calendar.set_scope(CalendarScope.YEARS, mock_manager)\n    res_years = await calendar.render_keyboard(data={}, manager=mock_manager)\n    assert res_years\n    assert res_years != res_days\n    assert res_years != res_months\n",
+    "tests/widgets/kbd/test_checkbox.py": "from unittest.mock import AsyncMock\n\nimport pytest\nfrom aiogram.types import TelegramObject\n\nfrom aiogram_dialog.widgets.kbd import Checkbox\nfrom aiogram_dialog.widgets.text import Const\n\n\n@pytest.mark.asyncio\nasync def test_check_checkbox(mock_manager) -> None:\n    checkbox = Checkbox(\n        Const(\"✓  Checked\"),\n        Const(\"Unchecked\"),\n        id=\"check\",\n        default=True,\n    )\n\n    assert checkbox.is_checked(mock_manager)\n\n    await checkbox.set_checked(TelegramObject(), False, mock_manager)\n\n    assert not checkbox.is_checked(mock_manager)\n\n\n@pytest.mark.asyncio\nasync def test_on_state_changed_checkbox(mock_manager) -> None:\n    on_state_changed = AsyncMock()\n    checkbox = Checkbox(\n        Const(\"✓  Checked\"),\n        Const(\"Unchecked\"),\n        id=\"check\",\n        on_state_changed=on_state_changed,\n    )\n\n    await checkbox.set_checked(TelegramObject(), False, mock_manager)\n\n    on_state_changed.assert_called_once()\n",
+    "tests/widgets/kbd/test_column.py": "import pytest\n\nfrom aiogram_dialog.widgets.kbd import Button, Column\nfrom aiogram_dialog.widgets.text import Const\n\n\n@pytest.mark.asyncio\nasync def test_render_column(mock_manager) -> None:\n    column = Column(\n        Button(Const(\"1\"), id=\"first\"),\n        Button(Const(\"2\"), id=\"second\"),\n        Button(Const(\"3\"), id=\"third\"),\n    )\n\n    keyboard = await column.render_keyboard(data={}, manager=mock_manager)\n\n    assert len(keyboard) == 3\n\n    assert len(keyboard[0]) == 1\n    assert keyboard[0][0].text == \"1\"\n\n    assert len(keyboard[1]) == 1\n    assert keyboard[1][0].text == \"2\"\n\n    assert len(keyboard[2]) == 1\n    assert keyboard[2][0].text == \"3\"\n",
+    "tests/widgets/kbd/test_counter.py": "from unittest.mock import AsyncMock\n\nimport pytest\n\nfrom aiogram_dialog.widgets.kbd import Counter\n\n\n@pytest.mark.asyncio\nasync def test_set_value_counter(mock_manager) -> None:\n    counter = Counter(id=\"counter\")\n\n    assert counter.get_value(mock_manager) == 0\n\n    await counter.set_value(mock_manager, 1)\n\n    assert counter.get_value(mock_manager) == 1\n\n\n@pytest.mark.asyncio\nasync def test_min_value_counter(mock_manager) -> None:\n    counter = Counter(id=\"counter\", min_value=10)\n\n    assert counter.get_value(mock_manager) == 0\n\n    await counter.set_value(mock_manager, 1)\n\n    assert counter.get_value(mock_manager) == 0\n\n\n@pytest.mark.asyncio\nasync def test_max_value_counter(mock_manager) -> None:\n    counter = Counter(id=\"counter\", max_value=10)\n\n    assert counter.get_value(mock_manager) == 0\n\n    await counter.set_value(mock_manager, 11)\n\n    assert counter.get_value(mock_manager) == 0\n\n\ndef test_default_counter(mock_manager) -> None:\n    counter = Counter(id=\"counter\", default=10)\n\n    assert counter.get_value(mock_manager) == 10\n\n\n@pytest.mark.asyncio\nasync def test_on_value_changed_counter(mock_manager) -> None:\n    on_value_changed = AsyncMock()\n    counter = Counter(id=\"counter\", on_value_changed=on_value_changed)\n\n    await counter.set_value(mock_manager, 1)\n\n    on_value_changed.assert_called_once()\n",
+    "tests/widgets/kbd/test_group.py": "from unittest.mock import AsyncMock\n\nimport pytest\nfrom aiogram import Dispatcher\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.types import Message\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager, setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.test_tools import BotClient, MockMessageManager\nfrom aiogram_dialog.test_tools.keyboard import InlineButtonTextLocator\nfrom aiogram_dialog.widgets.kbd import Button, Group\nfrom aiogram_dialog.widgets.text import Const\n\n\n@pytest.mark.asyncio\nasync def test_render_group(mock_manager) -> None:\n    group = Group(\n        Button(Const(\"1\"), id=\"first\"),\n        Button(Const(\"2\"), id=\"second\"),\n        Button(Const(\"3\"), id=\"third\"),\n    )\n\n    keyboard = await group.render_keyboard(data={}, manager=mock_manager)\n\n    assert len(keyboard) == 3\n\n    assert len(keyboard[0]) == 1\n    assert keyboard[0][0].text == \"1\"\n\n    assert len(keyboard[1]) == 1\n    assert keyboard[1][0].text == \"2\"\n\n    assert len(keyboard[2]) == 1\n    assert keyboard[2][0].text == \"3\"\n\n\n@pytest.mark.asyncio\nasync def test_render_group_with_width(mock_manager) -> None:\n    group = Group(\n        Button(Const(\"1\"), id=\"first\"),\n        Button(Const(\"2\"), id=\"second\"),\n        Button(Const(\"3\"), id=\"third\"),\n        Button(Const(\"4\"), id=\"fourth\"),\n        Button(Const(\"5\"), id=\"fifth\"),\n        width=3,\n    )\n\n    keyboard = await group.render_keyboard(data={}, manager=mock_manager)\n\n    assert len(keyboard) == 2\n\n    assert len(keyboard[0]) == 3\n    assert keyboard[0][0].text == \"1\"\n    assert keyboard[0][1].text == \"2\"\n    assert keyboard[0][2].text == \"3\"\n\n    assert len(keyboard[1]) == 2\n    assert keyboard[1][0].text == \"4\"\n    assert keyboard[1][1].text == \"5\"\n\n\nclass MainSG(StatesGroup):\n    start = State()\n\n\non_click_first_button = AsyncMock()\non_click_third_button = AsyncMock()\n\n\ndialog = Dialog(\n    Window(\n        Const(\"stub\"),\n        Group(\n            Button(Const(\"1\"), id=\"first\", on_click=on_click_first_button),\n            Button(Const(\"2\"), id=\"second\"),\n            Button(Const(\"3\"), id=\"third\", on_click=on_click_third_button),\n        ),\n        state=MainSG.start,\n    ),\n)\n\n\nasync def start(message: Message, dialog_manager: DialogManager) -> None:\n    await dialog_manager.start(MainSG.start, mode=StartMode.RESET_STACK)\n\n\n@pytest.mark.asyncio\nasync def test_click_buttons_in_group() -> None:\n    dp = Dispatcher()\n    dp.include_router(dialog)\n    dp.message.register(start, CommandStart())\n\n    client = BotClient(dp)\n    message_manager = MockMessageManager()\n    setup_dialogs(dp, message_manager=message_manager)\n\n    # start\n    await client.send(\"/start\")\n    message = message_manager.one_message()\n\n    # click first button\n    await client.click(\n        message, InlineButtonTextLocator(\"1\"),\n    )\n    on_click_first_button.assert_called_once()\n\n    # click third button\n    await client.click(\n        message, InlineButtonTextLocator(\"3\"),\n    )\n    on_click_third_button.assert_called_once()\n",
+    "tests/widgets/kbd/test_multiselect.py": "import operator\nfrom unittest.mock import AsyncMock\n\nimport pytest\nfrom aiogram.types import TelegramObject\n\nfrom aiogram_dialog.widgets.kbd import Multiselect\nfrom aiogram_dialog.widgets.text import Format\n\n\n@pytest.mark.asyncio\nasync def test_check_multiselect(mock_manager) -> None:\n    multiselect = Multiselect(\n        Format(\"✓ {item[1]}\"),\n        Format(\"{item[1]}\"),\n        id=\"fruit\",\n        item_id_getter=operator.itemgetter(0),\n        items=[(\"1\", \"Apple\"), (\"2\", \"Banana\"), (\"3\", \"Orange\")],\n    )\n\n    assert multiselect.get_checked(mock_manager) == []\n\n    await multiselect.set_checked(TelegramObject(), \"1\", True, mock_manager)\n    await multiselect.set_checked(TelegramObject(), \"3\", True, mock_manager)\n\n    assert multiselect.get_checked(mock_manager) == [\"1\", \"3\"]\n\n\n@pytest.mark.asyncio\nasync def test_min_selected_multiselect(mock_manager) -> None:\n    multiselect = Multiselect(\n        Format(\"✓ {item[1]}\"),\n        Format(\"{item[1]}\"),\n        id=\"fruit\",\n        item_id_getter=operator.itemgetter(0),\n        items=[(\"1\", \"Apple\"), (\"2\", \"Banana\"), (\"3\", \"Orange\")],\n        min_selected=2,\n    )\n\n    await multiselect.set_checked(TelegramObject(), \"1\", True, mock_manager)\n    await multiselect.set_checked(TelegramObject(), \"3\", True, mock_manager)\n\n    assert multiselect.get_checked(mock_manager) == [\"1\", \"3\"]\n\n    await multiselect.set_checked(TelegramObject(), \"3\", False, mock_manager)\n\n    assert multiselect.get_checked(mock_manager) == [\"1\", \"3\"]\n\n\n@pytest.mark.asyncio\nasync def test_max_selected_multiselect(mock_manager) -> None:\n    multiselect = Multiselect(\n        Format(\"✓ {item[1]}\"),\n        Format(\"{item[1]}\"),\n        id=\"fruit\",\n        item_id_getter=operator.itemgetter(0),\n        items=[(\"1\", \"Apple\"), (\"2\", \"Banana\"), (\"3\", \"Orange\")],\n        max_selected=2,\n    )\n\n    await multiselect.set_checked(TelegramObject(), \"1\", True, mock_manager)\n    await multiselect.set_checked(TelegramObject(), \"3\", True, mock_manager)\n\n    assert multiselect.get_checked(mock_manager) == [\"1\", \"3\"]\n\n    await multiselect.set_checked(TelegramObject(), \"2\", True, mock_manager)\n\n    assert multiselect.get_checked(mock_manager) == [\"1\", \"3\"]\n\n\n@pytest.mark.asyncio\nasync def test_reset_checked_multiselect(mock_manager) -> None:\n    multiselect = Multiselect(\n        Format(\"✓ {item[1]}\"),\n        Format(\"{item[1]}\"),\n        id=\"fruit\",\n        item_id_getter=operator.itemgetter(0),\n        items=[(\"1\", \"Apple\"), (\"2\", \"Banana\"), (\"3\", \"Orange\")],\n    )\n\n    await multiselect.set_checked(TelegramObject(), \"1\", True, mock_manager)\n    await multiselect.set_checked(TelegramObject(), \"3\", True, mock_manager)\n\n    assert multiselect.get_checked(mock_manager) == [\"1\", \"3\"]\n\n    await multiselect.reset_checked(TelegramObject(), mock_manager)\n\n    assert multiselect.get_checked(mock_manager) == []\n\n\n@pytest.mark.asyncio\nasync def test_on_state_changed_multiselect(mock_manager) -> None:\n    on_state_changed = AsyncMock()\n    multiselect = Multiselect(\n        Format(\"✓ {item[1]}\"),\n        Format(\"{item[1]}\"),\n        id=\"fruit\",\n        item_id_getter=operator.itemgetter(0),\n        items=[(\"1\", \"Apple\"), (\"2\", \"Banana\"), (\"3\", \"Orange\")],\n        on_state_changed=on_state_changed,\n    )\n\n    await multiselect.set_checked(TelegramObject(), \"1\", True, mock_manager)\n\n    on_state_changed.assert_called_once()\n\n\n@pytest.mark.asyncio\nasync def test_render_multiselect(mock_manager) -> None:\n    multiselect = Multiselect(\n        Format(\"✓ {item[1]}\"),\n        Format(\"{item[1]}\"),\n        id=\"fruit\",\n        item_id_getter=operator.itemgetter(0),\n        items=[(\"1\", \"Apple\"), (\"2\", \"Banana\"), (\"3\", \"Orange\")],\n    )\n\n    keyboard = await multiselect.render_keyboard(data={}, manager=mock_manager)\n\n    await multiselect.set_checked(TelegramObject(), \"1\", True, mock_manager)\n    await multiselect.set_checked(TelegramObject(), \"3\", True, mock_manager)\n\n    assert keyboard[0][0].text == \"✓ Apple\"\n    assert keyboard[0][1].text == \"Banana\"\n    assert keyboard[0][2].text == \"✓ Orange\"\n",
+    "tests/widgets/kbd/test_radio.py": "import operator\nfrom datetime import datetime\nfrom unittest.mock import AsyncMock\n\nimport pytest\nfrom aiogram.types import TelegramObject\n\nfrom aiogram_dialog.widgets.kbd import Radio\nfrom aiogram_dialog.widgets.text import Format\n\n\n@pytest.mark.asyncio\nasync def test_check_radio(mock_manager) -> None:\n    radio = Radio(\n        Format(\"🔘 {item[1]}\"),\n        Format(\"⚪️ {item[1]}\"),\n        id=\"fruit\",\n        item_id_getter=operator.itemgetter(0),\n        items=[(\"1\", \"Apple\"), (\"2\", \"Banana\"), (\"3\", \"Orange\")],\n    )\n\n    current_checked_fruit = radio.get_checked(mock_manager)\n    assert current_checked_fruit is None\n\n    await radio.set_checked(TelegramObject(), \"2\", mock_manager)\n\n    assert radio.is_checked(\"2\", mock_manager)\n\n\n@pytest.mark.asyncio\nasync def test_validation_radio(mock_manager) -> None:\n    def validate_datetime(text: str) -> datetime:\n        return datetime.fromtimestamp(int(text))\n\n    radio = Radio(\n        Format(\"🔘 {item[1]}\"),\n        Format(\"⚪️ {item[1]}\"),\n        id=\"datetime\",\n        item_id_getter=operator.itemgetter(0),\n        type_factory=validate_datetime,\n        items=[\n            (int(datetime(2024, 5, 26).timestamp()), datetime(2024, 5, 26)),\n            (int(datetime(2024, 5, 30).timestamp()), datetime(2024, 5, 30)),\n            (int(datetime(2022, 3, 11).timestamp()), datetime(2022, 3, 11)),\n        ],\n    )\n\n    current_checked_date = radio.get_checked(mock_manager)\n    assert current_checked_date is None\n\n    await radio.set_checked(\n        TelegramObject(), int(datetime(2024, 5, 30).timestamp()),\n        mock_manager\n    )\n\n    assert radio.is_checked(int(datetime(2024, 5, 30).timestamp()),\n                            mock_manager)\n\n    current_checked_date = radio.get_checked(mock_manager)\n    assert current_checked_date == datetime(2024, 5, 30)\n\n\n@pytest.mark.asyncio\nasync def test_on_state_changed_radio(mock_manager) -> None:\n    on_state_changed = AsyncMock()\n    radio = Radio(\n        Format(\"🔘 {item[1]}\"),\n        Format(\"⚪️ {item[1]}\"),\n        id=\"fruit\",\n        item_id_getter=operator.itemgetter(0),\n        items=[(\"1\", \"Apple\"), (\"2\", \"Banana\"), (\"3\", \"Orange\")],\n        on_state_changed=on_state_changed,\n    )\n\n    await radio.set_checked(TelegramObject(), \"2\", mock_manager)\n\n    on_state_changed.assert_called_once()\n",
+    "tests/widgets/kbd/test_row.py": "import pytest\n\nfrom aiogram_dialog.widgets.kbd import Button, Row\nfrom aiogram_dialog.widgets.text import Const\n\n\n@pytest.mark.asyncio\nasync def test_render_row(mock_manager) -> None:\n    row = Row(\n        Button(Const(\"1\"), id=\"first\"),\n        Button(Const(\"2\"), id=\"second\"),\n        Button(Const(\"3\"), id=\"third\"),\n    )\n\n    keyboard = await row.render_keyboard(data={}, manager=mock_manager)\n\n    assert len(keyboard) == 1\n\n    assert len(keyboard[0]) == 3\n\n    assert keyboard[0][0].text == \"1\"\n    assert keyboard[0][1].text == \"2\"\n    assert keyboard[0][2].text == \"3\"\n",
+    "tests/widgets/kbd/test_select.py": "import operator\n\nimport pytest\n\nfrom aiogram_dialog.widgets.kbd import Select\nfrom aiogram_dialog.widgets.text import Format\n\n\n@pytest.mark.asyncio\nasync def test_render_select(mock_manager) -> None:\n    select = Select(\n        Format(\"{item[1]} ({pos}/3)\"),\n        id=\"fruit\",\n        item_id_getter=operator.itemgetter(0),\n        items=[(\"1\", \"Apple\"), (\"2\", \"Banana\"), (\"3\", \"Orange\")],\n    )\n\n    keyboard = await select.render_keyboard(data={}, manager=mock_manager)\n\n    assert len(keyboard[0]) == 3\n\n    assert keyboard[0][0].text == \"Apple (1/3)\"\n    assert keyboard[0][1].text == \"Banana (2/3)\"\n    assert keyboard[0][2].text == \"Orange (3/3)\"\n",
+    "tests/widgets/kbd/test_toggle.py": "import operator\n\nimport pytest\nfrom aiogram.types import TelegramObject\n\nfrom aiogram_dialog.widgets.kbd import Toggle\nfrom aiogram_dialog.widgets.text import Format\n\n\n@pytest.mark.asyncio\nasync def test_render_toggle(mock_manager) -> None:\n    toggle = Toggle(\n        Format(\"{item[1]}\"),\n        id=\"fruit\",\n        item_id_getter=operator.itemgetter(0),\n        items=[(\"1\", \"Apple\"), (\"2\", \"Banana\"), (\"3\", \"Orange\")],\n    )\n\n    keyboard = await toggle.render_keyboard(\n        data={}, manager=mock_manager,\n    )\n\n    assert keyboard[0][0].text == \"Apple\"\n\n    await toggle.set_checked(TelegramObject(), \"2\", mock_manager)\n\n    keyboard = await toggle.render_keyboard(\n        data={}, manager=mock_manager,\n    )\n\n    assert keyboard[0][0].text == \"Banana\"\n",
+    "tests/widgets/kbd/test_url.py": "import pytest\n\nfrom aiogram_dialog.widgets.kbd import Url\nfrom aiogram_dialog.widgets.text import Const\n\n\n@pytest.mark.asyncio\nasync def test_render_url(mock_manager) -> None:\n    url = Url(\n        Const(\"Github\"),\n        Const(\"https://github.com/Tishka17/aiogram_dialog/\"),\n    )\n\n    keyboard = await url.render_keyboard(data={}, manager=mock_manager)\n\n    assert keyboard[0][0].text == \"Github\"\n    assert keyboard[0][0].url == \"https://github.com/Tishka17/aiogram_dialog/\"\n",
+    "tests/widgets/media/__init__.py": "",
+    "tests/widgets/media/test_base.py": "import pytest\nfrom aiogram import F\nfrom aiogram.enums import ContentType\n\nfrom aiogram_dialog import DialogManager\nfrom aiogram_dialog.api.entities import MediaAttachment\nfrom aiogram_dialog.widgets.common import WhenCondition\nfrom aiogram_dialog.widgets.media import Media\n\n\nclass Static(Media):\n    def __init__(self, path: str, when: WhenCondition = None):\n        super().__init__(when=when)\n        self.path = path\n\n    async def _render_media(\n            self,\n            data,\n            manager: DialogManager,\n    ) -> MediaAttachment:\n        return MediaAttachment(ContentType.PHOTO, path=self.path)\n\n\n@pytest.mark.asyncio\nasync def test_or(mock_manager):\n    text = Static(\"a\") | Static(\"b\")\n    res = await text.render_media({}, mock_manager)\n    assert res == MediaAttachment(ContentType.PHOTO, path=\"a\")\n\n\n@pytest.mark.asyncio\nasync def test_or_condition(mock_manager):\n    text = (\n        Static(\"A\", when=F[\"a\"]) |\n        Static(\"B\", when=F[\"b\"]) |\n        Static(\"C\")\n    )\n    res = await text.render_media({\"a\": True}, mock_manager)\n    assert res == MediaAttachment(ContentType.PHOTO, path=\"A\")\n    res = await text.render_media({\"b\": True}, mock_manager)\n    assert res == MediaAttachment(ContentType.PHOTO, path=\"B\")\n    res = await text.render_media({}, mock_manager)\n    assert res == MediaAttachment(ContentType.PHOTO, path=\"C\")\n",
+    "tests/widgets/media/test_scroll.py": "from unittest.mock import Mock\n\nimport pytest\n\nfrom aiogram_dialog.widgets.media import MediaScroll, StaticMedia\nfrom aiogram_dialog.widgets.text import Format\n\n\n@pytest.mark.asyncio\nasync def test_render_media_scroll(mock_manager):\n    media = MediaScroll(\n        items=[\"0.png\", \"1.png\", \"2.png\"],\n        media=StaticMedia(path=Format(\"/{item}\")),\n        id=\"m\",\n    )\n    res = await media.render_media(data={}, manager=mock_manager)\n    assert res.path == \"/0.png\"\n\n    await media.set_page(event=Mock(), page=2, manager=mock_manager)\n    res = await media.render_media(data={}, manager=mock_manager)\n    assert res.path == \"/2.png\"\n\n    managed = media.managed(mock_manager)\n    await managed.set_page(1)\n    res = await media.render_media(data={}, manager=mock_manager)\n    assert res.path == \"/1.png\"\n",
+    "tests/widgets/text/__init__.py": "",
+    "tests/widgets/text/test_base.py": "import pytest\nfrom aiogram import F\n\nfrom aiogram_dialog.widgets.text import Const\n\n\n@pytest.mark.asyncio\nasync def test_add_const(mock_manager):\n    text = Const(\"Hello, \") + Const(\"world!\")\n    res = await text.render_text({}, mock_manager)\n    assert res == \"Hello, world!\"\n\n\n@pytest.mark.asyncio\nasync def test_add_add(mock_manager):\n    text = Const(\"Hello, \") + Const(\"world\") + Const(\"!\")\n    res = await text.render_text({}, mock_manager)\n    assert res == \"Hello, world!\"\n\n\n@pytest.mark.asyncio\nasync def test_add_str(mock_manager):\n    text = Const(\"Hello, \") + \"world!\"\n    res = await text.render_text({}, mock_manager)\n    assert res == \"Hello, world!\"\n\n\n@pytest.mark.asyncio\nasync def test_add_str_rght(mock_manager):\n    text = \"Hello, \" + Const(\"world!\")\n    res = await text.render_text({}, mock_manager)\n    assert res == \"Hello, world!\"\n\n\n@pytest.mark.asyncio\nasync def test_or(mock_manager):\n    text = Const(\"A\") | Const(\"B\")\n    res = await text.render_text({}, mock_manager)\n    assert res == \"A\"\n\n\n@pytest.mark.asyncio\nasync def test_ror_str(mock_manager):\n    text = \"A\" | Const(\"B\")\n    res = await text.render_text({}, mock_manager)\n    assert res == \"A\"\n\n\n@pytest.mark.asyncio\nasync def test_or_condition(mock_manager):\n    text = (\n        Const(\"A\", when=F[\"a\"]) |\n        Const(\"B\", when=F[\"b\"]) |\n        Const(\"C\")\n    )\n    res = await text.render_text({\"a\": True}, mock_manager)\n    assert res == \"A\"\n    res = await text.render_text({\"b\": True}, mock_manager)\n    assert res == \"B\"\n    res = await text.render_text({}, mock_manager)\n    assert res == \"C\"\n",
+    "tests/widgets/text/test_case.py": "import pytest\nfrom aiogram import F\n\nfrom aiogram_dialog.widgets.text import Case, Const, Format\n\n\n@pytest.mark.asyncio\nasync def test_render_case(mock_manager) -> None:\n    case = Case(\n        {\n            0: Format(\"{number} is even!\"),\n            1: Const(\"It is Odd\"),\n        },\n        selector=F[\"number\"] % 2,\n    )\n\n    rendered_text = await case.render_text(\n        data={\"number\": 10}, manager=mock_manager,\n    )\n\n    assert rendered_text == \"10 is even!\"\n",
+    "tests/widgets/text/test_format.py": "import pytest\n\nfrom aiogram_dialog.widgets.text import Format\n\n\n@pytest.mark.asyncio\nasync def test_render_format(mock_manager) -> None:\n    format_widget = Format(\"Hello, {name}!\")\n\n    rendered_text = await format_widget.render_text(\n        data={\"name\": \"Tishka17\"}, manager=mock_manager,\n    )\n\n    assert rendered_text == \"Hello, Tishka17!\"\n",
+    "tests/widgets/text/test_jinja.py": "import pytest\n\nfrom aiogram_dialog import DialogManager\nfrom aiogram_dialog.widgets.text import Jinja\n\n\n@pytest.fixture()\ndef mock_manager(mock_manager) -> DialogManager:\n    mock_manager.middleware_data = {}\n    return mock_manager\n\n\n@pytest.mark.asyncio\nasync def test_render_jinja(mock_manager) -> None:\n    jinja = Jinja(\"\"\"\n<b>{{title}}</b>\n{% for animal in animals %}\n* <a href=\"https://yandex.ru/search/?text={{ animal }}\">{{ animal|capitalize }}</a>\n{% endfor %}\n\"\"\")  # noqa: E501\n\n    data = {\n        \"title\": \"Animals list\",\n        \"animals\": [\"cat\", \"dog\", \"my brother's tortoise\"],\n    }\n\n    rendered_text = await jinja.render_text(\n        data=data, manager=mock_manager,\n    )\n\n    assert rendered_text == \"\"\"\n<b>Animals list</b>\n* <a href=\"https://yandex.ru/search/?text=cat\">Cat</a>\n* <a href=\"https://yandex.ru/search/?text=dog\">Dog</a>\n* <a href=\"https://yandex.ru/search/?text=my brother&#39;s tortoise\">My brother&#39;s tortoise</a>\n\"\"\"  # noqa: E501\n",
+    "tests/widgets/text/test_multi.py": "import pytest\n\nfrom aiogram_dialog.widgets.text import Const, Multi\n\n\n@pytest.mark.asyncio\nasync def test_render_multi(mock_manager) -> None:\n    multi = Multi(\n        Const(\"Hello!\"),\n        Const(\"And goodbye!\"),\n        sep=\" \",\n    )\n\n    rendered_text = await multi.render_text(\n        data={}, manager=mock_manager,\n    )\n\n    assert rendered_text == \"Hello! And goodbye!\"\n",
+    "example/custom_media_url.py": "import asyncio\nimport logging\nimport os.path\nfrom io import BytesIO\nfrom typing import Union\n\n\nfrom aiogram import Bot, Dispatcher\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.types import BufferedInputFile, ContentType, InputFile, Message\nfrom PIL import Image, ImageDraw, ImageFont\n\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager, setup_dialogs,\n    StartMode, Window,\n)\nfrom aiogram_dialog.api.entities import MediaAttachment\nfrom aiogram_dialog.manager.message_manager import MessageManager\nfrom aiogram_dialog.widgets.kbd import Back, Next, Row\nfrom aiogram_dialog.widgets.media import StaticMedia\nfrom aiogram_dialog.widgets.text import Const\n\n\nsrc_dir = os.path.normpath(os.path.join(__file__, os.path.pardir))\n\nAPI_TOKEN = os.getenv(\"BOT_TOKEN\")\nCUSTOM_URL_PREFIX = \"my://\"\n\n\ndef draw(text) -> bytes:\n    logging.info(\"Draw image\")\n    img = Image.new(\"RGB\", (200, 100), 0x800000)\n    draw = ImageDraw.Draw(img)\n\n    fontsize = 40\n    try:\n        font = ImageFont.truetype(\"FreeSans.ttf\", size=fontsize)\n    except OSError:\n        font = ImageFont.truetype(\"arial.ttf\", size=fontsize)\n    width = font.getlength(text)\n    draw.text((100 - width / 2, 10), str(text), font=font)\n\n    io = BytesIO()\n    img.save(io, \"PNG\")\n    io.seek(0)\n    return io.read()\n\n\nclass DialogSG(StatesGroup):\n    custom = State()\n    custom2 = State()\n    normal = State()\n\n\nclass CustomMessageManager(MessageManager):\n    async def get_media_source(\n        self, media: MediaAttachment, bot: Bot,\n    ) -> Union[InputFile, str]:\n        if media.file_id:\n            return await super().get_media_source(media, bot)\n        if media.url and media.url.startswith(CUSTOM_URL_PREFIX):\n            text = media.url[len(CUSTOM_URL_PREFIX):]\n            return BufferedInputFile(draw(text), f\"{text}.png\")\n        return await super().get_media_source(media, bot)\n\n\ndialog = Dialog(\n    Window(\n        Const(\"Custom image:\"),\n        StaticMedia(\n            url=\"my://text\",\n            type=ContentType.PHOTO,\n        ),\n        Next(),\n        state=DialogSG.custom,\n    ),\n    Window(\n        Const(\"Another custom image:\"),\n        StaticMedia(\n            url=\"my://another\",\n            type=ContentType.PHOTO,\n        ),\n        Row(Back(), Next()),\n        state=DialogSG.custom2,\n    ),\n    Window(\n        Const(\"Normal image:\"),\n        StaticMedia(\n            path=os.path.join(src_dir, \"python_logo.png\"),\n            type=ContentType.PHOTO,\n        ),\n        Back(),\n        state=DialogSG.normal,\n    ),\n)\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    # it is important to reset stack because user wants to restart everything\n    await dialog_manager.start(DialogSG.custom, mode=StartMode.RESET_STACK)\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    bot = Bot(token=API_TOKEN)\n\n    dp = Dispatcher()\n    dp.message.register(start, CommandStart())\n    dp.include_router(dialog)\n    setup_dialogs(dp, message_manager=CustomMessageManager())\n\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+    "example/input_media_group.py": "import asyncio\nimport logging\nimport os\n\nfrom aiogram import Bot, Dispatcher, F\nfrom aiogram.enums import ContentType\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation\nfrom aiogram.types import CallbackQuery, Message\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager, setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.api.entities import MediaAttachment, MediaId\nfrom aiogram_dialog.widgets.common import ManagedScroll\nfrom aiogram_dialog.widgets.input import MessageInput\nfrom aiogram_dialog.widgets.kbd import Button, Group, NumberedPager, StubScroll\nfrom aiogram_dialog.widgets.media import DynamicMedia\nfrom aiogram_dialog.widgets.text import Const, Format\n\n\nclass Medias(StatesGroup):\n    start = State()\n\n\nasync def on_input_photo(\n    message: Message,\n    widget: MessageInput,\n    dialog_manager: DialogManager,\n):\n    dialog_manager.dialog_data.setdefault(\"photos\", []).append(\n        (message.photo[-1].file_id, message.photo[-1].file_unique_id),\n    )\n\n\nasync def on_delete(\n        callback: CallbackQuery, widget: Button, dialog_manager: DialogManager,\n):\n    scroll: ManagedScroll = dialog_manager.find(\"pages\")\n    media_number = await scroll.get_page()\n    photos = dialog_manager.dialog_data.get(\"photos\", [])\n    del photos[media_number]\n    if media_number > 0:\n        await scroll.set_page(media_number - 1)\n\n\nasync def getter(dialog_manager: DialogManager, **kwargs) -> dict:\n    scroll: ManagedScroll = dialog_manager.find(\"pages\")\n    media_number = await scroll.get_page()\n    photos = dialog_manager.dialog_data.get(\"photos\", [])\n    if photos:\n        photo = photos[media_number]\n        media = MediaAttachment(\n            file_id=MediaId(*photo),\n            type=ContentType.PHOTO,\n        )\n    else:\n        media = MediaAttachment(\n            url=\"https://upload.wikimedia.org/wikipedia/commons/thumb/d/d1/Image_not_available.png/800px-Image_not_available.png?20210219185637\",  # noqa: E501\n            type=ContentType.PHOTO,\n        )\n    return {\n        \"media_count\": len(photos),\n        \"media_number\": media_number + 1,\n        \"media\": media,\n    }\n\n\ndialog = Dialog(Window(\n    Const(\"Send media\"),\n    DynamicMedia(selector=\"media\"),\n    StubScroll(id=\"pages\", pages=\"media_count\"),\n    Group(\n        NumberedPager(scroll=\"pages\", when=F[\"pages\"] > 1),\n        width=8,\n    ),\n    Button(\n        Format(\"🗑️ Delete photo #{media_number}\"),\n        id=\"del\",\n        on_click=on_delete,\n        when=\"media_count\",\n        # Alternative F['media_count']\n    ),\n    MessageInput(content_types=[ContentType.PHOTO], func=on_input_photo),\n    getter=getter,\n    state=Medias.start,\n))\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    await dialog_manager.start(Medias.start, mode=StartMode.RESET_STACK)\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    storage = MemoryStorage()\n    bot = Bot(token=os.getenv(\"BOT_TOKEN\"))\n    dp = Dispatcher(storage=storage, events_isolation=SimpleEventIsolation())\n    dp.include_router(dialog)\n\n    dp.message.register(start, CommandStart())\n    setup_dialogs(dp)\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+    "example/launch_modes.py": "import asyncio\nimport logging\nimport os\n\nfrom aiogram import Bot, Dispatcher\nfrom aiogram.filters import CommandStart\nfrom aiogram.filters.state import State, StatesGroup\nfrom aiogram.fsm.storage.memory import MemoryStorage\nfrom aiogram.types import Message\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager, LaunchMode, setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.widgets.kbd import Cancel, Row, Start\nfrom aiogram_dialog.widgets.text import Const, Format\n\nAPI_TOKEN = os.getenv(\"BOT_TOKEN\")\n\n\nclass BannerSG(StatesGroup):\n    default = State()\n\n\nclass MainSG(StatesGroup):\n    default = State()\n\n\nclass Product(StatesGroup):\n    show = State()\n\n\nbanner = Dialog(\n    Window(\n        Const(\"BANNER IS HERE\"),\n        Start(Const(\"Try start\"), id=\"start\", state=MainSG.default),\n        Cancel(),\n        state=BannerSG.default,\n    ),\n    launch_mode=LaunchMode.EXCLUSIVE,\n)\nmain_menu = Dialog(\n    Window(\n        Const(\"This is main menu\"),\n        Start(Const(\"Product\"), id=\"product\", state=Product.show),\n        Cancel(),\n        state=MainSG.default,\n    ),\n    # we do not worry about resetting stack\n    # each time we start dialog with ROOT launch mode\n    launch_mode=LaunchMode.ROOT,\n)\n\n\nasync def product_getter(dialog_manager: DialogManager, **kwargs):\n    return {\n        \"data\": dialog_manager.current_context().id,\n    }\n\n\nproduct = Dialog(\n    Window(\n        Format(\"This is product: {data}\"),\n        Row(\n            Start(Const(\"Main menu\"), id=\"main\", state=MainSG.default),\n            Start(Const(\"Banner\"), id=\"banner\", state=BannerSG.default),\n            Start(Const(\"Product\"), id=\"product\", state=Product.show),\n        ),\n        Cancel(),\n        getter=product_getter,\n        state=Product.show,\n    ),\n    # when this dialog is on top and tries to launch a copy\n    # it just replaces himself with it\n    launch_mode=LaunchMode.SINGLE_TOP,\n)\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    # it is important to reset stack because user wants to restart everything\n    await dialog_manager.start(MainSG.default, mode=StartMode.RESET_STACK)\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    storage = MemoryStorage()\n    bot = Bot(token=API_TOKEN)\n    dp = Dispatcher(storage=storage)\n    dp.include_routers(banner, product, main_menu)\n\n    dp.message.register(start, CommandStart())\n    setup_dialogs(dp)\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+    "example/list_group.py": "import asyncio\nimport logging\nimport os\nfrom typing import Dict\n\nfrom aiogram import Bot, Dispatcher\nfrom aiogram.filters import CommandStart\nfrom aiogram.filters.state import State, StatesGroup\nfrom aiogram.fsm.storage.memory import MemoryStorage\nfrom aiogram.types import Message\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager, LaunchMode,\n    setup_dialogs, StartMode, SubManager,\n    Window,\n)\nfrom aiogram_dialog.widgets.kbd import (\n    Checkbox, ListGroup,\n    ManagedCheckbox, Radio, Row,\n)\nfrom aiogram_dialog.widgets.text import Const, Format\n\nAPI_TOKEN = os.getenv(\"BOT_TOKEN\")\n\n\nclass DialogSG(StatesGroup):\n    greeting = State()\n\n\ndef when_checked(data: Dict, widget, manager: SubManager) -> bool:\n    # manager for our case is already adapted for current ListGroup row\n    # so `.find` returns widget adapted for current row\n    # if you need to find widgets outside the row, use `.find_in_parent`\n    check: ManagedCheckbox = manager.find(\"check\")\n    return check.is_checked()\n\n\nasync def data_getter(*args, **kwargs):\n    return {\n        \"fruits\": [\"mango\", \"papaya\", \"kiwi\"],\n        \"colors\": [\"blue\", \"pink\"],\n    }\n\n\ndialog = Dialog(\n    Window(\n        Const(\n            \"Hello, please check you options for each item:\",\n        ),\n        ListGroup(\n            Checkbox(\n                Format(\"✓ {item}\"),\n                Format(\"  {item}\"),\n                id=\"check\",\n            ),\n            Row(\n                Radio(\n                    Format(\"🔘 {item} ({data[item]})\"),\n                    Format(\"⚪️ {item} ({data[item]})\"),\n                    id=\"radio\",\n                    item_id_getter=str,\n                    items=[\"black\", \"white\"],\n                    # Alternatives:\n                    # items=F[\"data\"][\"colors\"],  # noqa: E800\n                    # items=lambda d: d[\"data\"][\"colors\"],  # noqa: E800\n                    when=when_checked,\n                ),\n            ),\n            id=\"lg\",\n            item_id_getter=str,\n            items=[\"apple\", \"orange\", \"pear\"],\n            # Alternatives:\n            # items=F[\"fruits\"],  # noqa: E800\n            # items=lambda d: d[\"fruits\"],  # noqa: E800\n        ),\n        state=DialogSG.greeting,\n        getter=data_getter,\n    ),\n    launch_mode=LaunchMode.SINGLE_TOP,\n)\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    # it is important to reset stack because user wants to restart everything\n    await dialog_manager.start(DialogSG.greeting, mode=StartMode.RESET_STACK)\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    storage = MemoryStorage()\n    bot = Bot(token=API_TOKEN)\n    dp = Dispatcher(storage=storage)\n    dp.include_router(dialog)\n    dp.message.register(start, CommandStart())\n    setup_dialogs(dp)\n\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+    "example/loading.py": "import asyncio\nimport logging\nimport os\n\nfrom aiogram import Bot, Dispatcher\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation\nfrom aiogram.types import CallbackQuery, Message\n\nfrom aiogram_dialog import (\n    BaseDialogManager, Dialog, DialogManager,\n    setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.widgets.kbd import Button\nfrom aiogram_dialog.widgets.text import Const, Multi, Progress\n\nAPI_TOKEN = os.getenv(\"BOT_TOKEN\")\n\n\n# name input dialog\n\nclass Bg(StatesGroup):\n    progress = State()\n\n\nasync def get_bg_data(dialog_manager: DialogManager, **kwargs):\n    return {\n        \"progress\": dialog_manager.dialog_data.get(\"progress\", 0),\n    }\n\n\nbg_dialog = Dialog(\n    Window(\n        Multi(\n            Const(\"Your click is processing, please wait...\"),\n            Progress(\"progress\", 10),\n        ),\n        state=Bg.progress,\n        getter=get_bg_data,\n    ),\n)\n\n\n# main dialog\nclass MainSG(StatesGroup):\n    main = State()\n\n\nasync def start_bg(\n    callback: CallbackQuery,\n    button: Button,\n    manager: DialogManager,\n):\n    await manager.start(Bg.progress)\n    asyncio.create_task(background(callback, manager.bg()))\n\n\nasync def background(callback: CallbackQuery, manager: BaseDialogManager):\n    count = 10\n    for i in range(1, count + 1):\n        await asyncio.sleep(1)\n        await manager.update({\n            \"progress\": i * 100 / count,\n        })\n    await asyncio.sleep(1)\n    await manager.done()\n\n\nmain_menu = Dialog(\n    Window(\n        Const(\"Press button to start processing\"),\n        Button(Const(\"Start\"), id=\"start\", on_click=start_bg),\n        state=MainSG.main,\n    ),\n)\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    await dialog_manager.start(MainSG.main, mode=StartMode.RESET_STACK)\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    logging.getLogger(\"aiogram_dialog\").setLevel(logging.DEBUG)\n    storage = MemoryStorage()\n    bot = Bot(token=API_TOKEN)\n    dp = Dispatcher(storage=storage, events_isolation=SimpleEventIsolation())\n    dp.include_router(bg_dialog)\n    dp.include_router(main_menu)\n\n    dp.message.register(start, CommandStart())\n    setup_dialogs(dp)\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+    "example/multistack.py": "import asyncio\nimport datetime\nimport logging\nimport operator\nimport os\n\nfrom aiogram import Bot, Dispatcher\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.fsm.storage.memory import MemoryStorage\nfrom aiogram.types import CallbackQuery, Message\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager,\n    setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.widgets.input import MessageInput\nfrom aiogram_dialog.widgets.kbd import Button, Cancel, Multiselect, Start\nfrom aiogram_dialog.widgets.text import Const, Format\n\nAPI_TOKEN = os.getenv(\"BOT_TOKEN\")\n\n\nclass DialogSG(StatesGroup):\n    greeting = State()\n\n\nasync def get_data(dialog_manager: DialogManager, **kwargs):\n    return {\n        \"stack\": dialog_manager.current_stack(),\n        \"context\": dialog_manager.current_context(),\n        \"now\": datetime.datetime.now(),\n        \"counter\": dialog_manager.dialog_data.get(\"counter\", 0),\n        \"last_text\": dialog_manager.dialog_data.get(\"last_text\", \"\"),\n        \"fruits\": [\n            (\"Apple\", 1),\n            (\"Pear\", 2),\n            (\"Orange\", 3),\n            (\"Banana\", 4),\n        ],\n    }\n\n\nasync def name_handler(\n        message: Message, message_input: MessageInput, manager: DialogManager,\n):\n    manager.dialog_data[\"last_text\"] = message.text\n    await message.answer(f\"Nice to meet you, {message.text}\")\n\n\nasync def on_click(\n    callback: CallbackQuery,\n    button: Button,\n    manager: DialogManager,\n):\n    counter = manager.dialog_data.get(\"counter\", 0)\n    manager.dialog_data[\"counter\"] = counter + 1\n\n\nmulti = Multiselect(\n    Format(\"✓ {item[0]}\"),  # E.g `✓ Apple`\n    Format(\"{item[0]}\"),\n    id=\"check\",\n    item_id_getter=operator.itemgetter(1),\n    items=\"fruits\",\n)\n\ndialog = Dialog(\n    Window(\n        Format(\"Clicked: {counter}\\n\"),\n        Format(\"Stack: {stack}\\n\"),\n        Format(\"Context: {context}\\n\"),\n        Format(\"Last text: {last_text}\\n\"),\n        Format(\"{now}\"),\n        Button(Const(\"Click me!\"), id=\"btn1\", on_click=on_click),\n        Start(\n            Const(\"Start new stack\"),\n            mode=StartMode.NEW_STACK,\n            state=DialogSG.greeting,\n            id=\"s1\",\n        ),\n        multi,\n        Cancel(),\n        # Inputs work only in default stack\n        # or via reply to a message with buttons\n        MessageInput(name_handler),\n        state=DialogSG.greeting,\n        getter=get_data,\n    ),\n)\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    await dialog_manager.start(DialogSG.greeting, mode=StartMode.NEW_STACK)\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    storage = MemoryStorage()\n    bot = Bot(token=API_TOKEN)\n    dp = Dispatcher(storage=storage)\n    dp.include_router(dialog)\n\n    # register handler which resets stack and start dialogs on /start command\n    dp.message.register(start, CommandStart())\n    setup_dialogs(dp)\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+    "example/scrolls.py": "import asyncio\nimport calendar\nimport logging\nimport os.path\nfrom operator import itemgetter\n\nfrom aiogram import Bot, Dispatcher\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.fsm.storage.memory import MemoryStorage\nfrom aiogram.types import Message\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager,\n    setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.widgets.kbd import (\n    CurrentPage, FirstPage, LastPage,\n    Multiselect, NextPage, NumberedPager,\n    PrevPage, Row, ScrollingGroup,\n    StubScroll, SwitchTo,\n)\nfrom aiogram_dialog.widgets.text import Const, Format, List, ScrollingText\n\n\nclass DialogSG(StatesGroup):\n    MAIN = State()\n    DEFAULT_PAGER = State()\n    PAGERS = State()\n    LIST = State()\n    TEXT = State()\n    STUB = State()\n\n\nVERY_LONG_TEXT = \"\"\"\\\nLorem ipsum dolor sit amet. Ex dolores porro ut praesentium necessitatibus qui internos libero ut ipsa voluptatum eum blanditiis consequatur. Aut facere internos et nisi Quis eos omnis cumque. Et deleniti reprehenderit est aspernatur nulla ut impedit praesentium quo amet animi?\n\nId aperiam doloribus et quasi dolorem qui sunt consequatur non magni praesentium sed possimus omnis ut dolor natus est voluptatem dicta. In iure corporis non suscipit tempore qui veniam expedita et dolorem perferendis. Est autem blanditiis aut eius maxime in dolorem provident et veniam asperiores ea maxime rerum At nostrum temporibus! Aut nesciunt voluptatem ut eius autem eum Quis voluptatem ut iusto voluptas sed illo consequuntur vel molestiae quod.\n\nQuo illo atque et pariatur magnam aut consectetur totam. Nam galisum neque ad laborum omnis 33 officia impedit ab odio officia est necessitatibus iste? Et ratione nulla non voluptas sunt vel dolores explicabo a quae enim et autem velit rem tempora nemo. Ut accusantium omnis vel iusto eius sit tempore illum aut aliquid vitae et accusamus repellat aut ducimus temporibus et omnis voluptates.\n\nEt neque sint aut eius inventore et iste rerum a natus aliquid et natus obcaecati. Et quibusdam quos non ullam cupiditate ea molestiae tempore. Non quia ipsum qui velit quae eos molestias consequatur et quod autem et voluptas dolores et possimus pariatur in porro galisum.\n\nEst molestiae laudantium non ullam facilis aut earum voluptatum ad omnis aliquid sed officia perferendis eum dignissimos debitis! Ea eaque architecto non voluptate possimus et dolores quos 33 rerum enim aut dolorem perferendis.\n\nEum minus impedit ut distinctio magni qui cupiditate minus qui distinctio beatae ut debitis velit rem accusantium accusantium et exercitationem nihil. Qui cupiditate porro ut sunt nemo et voluptatem ipsum. Et cumque dolorum eum quae earum aut impedit quasi nam fugit assumenda ex sapiente doloribus! A dolore Quis est labore nihil aut voluptatem rerum ut Quis voluptatem.\n\nRem culpa dolorum sed odio animi id quia inventore et molestiae quas. Qui suscipit placeat sit rerum alias eos esse aliquam est voluptas animi.\n\nEa illo recusandae et nisi possimus eos sunt corporis. Et dolor inventore aut nisi minus ut ipsam voluptas sed omnis ullam eos itaque galisum est omnis odit et cupiditate magnam.\n\nEos corporis quos aut magnam iure sed dicta galisum qui labore commodi rem nostrum ducimus vel nihil quia ut iste voluptate. Ut praesentium sint vel necessitatibus explicabo est aliquam rerum et dolorum aspernatur non neque modi est iste quos. Qui magnam voluptatem qui repellendus dolores ad voluptates nihil. Qui neque repellat et laboriosam officiis et officia eveniet qui iste porro et cupiditate error ea molestiae harum et dolorem modi.\n\nAut quae vitae nam ullam ratione sed blanditiis nihil aut nobis explicabo ab consequuntur quia ut unde quisquam qui impedit sunt. Ex dicta eligendi sed omnis facilis sed laudantium quas a corrupti iste! Quo vitae culpa eum saepe praesentium ad autem internos non Quis quidem qui vitae fuga. Et quis dolorem id voluptatibus dolor non quas incidunt in internos reprehenderit eos deserunt quas aut ipsum molestiae et rerum maiores?\n\nEos nulla eligendi rem galisum vero ut odio molestiae. Sed nulla iste quo deleniti possimus et doloremque sint vel sunt fuga sit laborum autem et doloribus laboriosam. Ab quae distinctio in magni quod est Quis explicabo ut tenetur magni in neque eius et ullam dolor.\n\nEa reprehenderit sunt aut voluptas vitae non iure consequatur. Aut repudiandae expedita et nulla sunt eum quae maiores non amet voluptas sed explicabo cumque ut totam laborum.\n\nEum odit tenetur eum galisum accusamus aut nulla iusto qui eaque illum non voluptatem magni. Ut placeat facere ea voluptatem voluptatem quo quia cumque aut provident cupiditate qui fuga voluptatem. Ad libero voluptatem rem aliquid deserunt est consequuntur pariatur et sequi asperiores et nostrum assumenda. Nam quia voluptatem aut quidem velit At fugit voluptas sit dicta dolores quo ratione delectus nam consectetur temporibus.\n\nId soluta voluptates a dolor amet est tempore modi et obcaecati dolor aut quae omnis. Qui nihil accusamus aut enim odit et ratione galisum cum assumenda sequi quo asperiores rerum et similique veniam non cumque ratione. Et nobis inventore aut facilis consequatur et commodi placeat eos quasi commodi non quis eligendi sit magnam consequatur et obcaecati Quis! Et expedita distinctio qui dolorum odio ut omnis tempore eos deserunt aspernatur vel sequi facilis.\n\"\"\"  # noqa: E501\n\n\nasync def product_getter(**_kwargs):\n    return {\n        \"products\": [(f\"Product {i}\", i) for i in range(1, 30)],\n    }\n\n\nasync def paging_getter(dialog_manager: DialogManager, **_kwargs):\n    current_page = await dialog_manager.find(\"stub_scroll\").get_page()\n    return {\n        \"pages\": 7,\n        \"current_page\": current_page + 1,\n        \"day\": calendar.day_name[current_page],\n    }\n\n\nMAIN_MENU_BTN = SwitchTo(Const(\"Main menu\"), id=\"main\", state=DialogSG.MAIN)\n\ndialog = Dialog(\n    Window(\n        Const(\"Scrolling variant demo. Please, select an option:\"),\n        SwitchTo(\n            Const(\"Default Pager\"),\n            state=DialogSG.DEFAULT_PAGER,\n            id=\"default\",\n        ),\n        SwitchTo(Const(\"Pager options\"), id=\"pagers\", state=DialogSG.PAGERS),\n        SwitchTo(Const(\"Text list scroll\"), id=\"list\", state=DialogSG.LIST),\n        SwitchTo(Const(\"Text scroll\"), id=\"text\", state=DialogSG.TEXT),\n        SwitchTo(Const(\"Stub: getter-based\"), id=\"stub\", state=DialogSG.STUB),\n        state=DialogSG.MAIN,\n    ),\n    Window(\n        Const(\"Scrolling group with default pager (legacy mode)\"),\n        ScrollingGroup(\n            Multiselect(\n                Format(\"✓ {item[0]}\"),\n                Format(\"{item[0]}\"),\n                id=\"ms\",\n                items=\"products\",\n                item_id_getter=itemgetter(1),\n            ),\n            width=1,\n            height=5,\n            id=\"scroll_with_pager\",\n        ),\n        MAIN_MENU_BTN,\n        getter=product_getter,\n        state=DialogSG.DEFAULT_PAGER,\n    ),\n    Window(\n        Const(\"Scrolling group with external paging controls\"),\n        NumberedPager(\n            scroll=\"scroll_no_pager\",\n            page_text=Format(\"{target_page1}\\uFE0F\\u20E3\"),\n            current_page_text=Format(\"{current_page1}\"),\n        ),\n        NumberedPager(\n            scroll=\"scroll_no_pager\",\n        ),\n        ScrollingGroup(\n            Multiselect(\n                Format(\"✓ {item[0]}\"),\n                Format(\"{item[0]}\"),\n                id=\"ms\",\n                items=\"products\",\n                item_id_getter=itemgetter(1),\n            ),\n            width=1,\n            height=5,\n            hide_pager=True,\n            id=\"scroll_no_pager\",\n        ),\n        Row(\n\n            FirstPage(\n                scroll=\"scroll_no_pager\", text=Format(\"⏮️ {target_page1}\"),\n            ),\n            PrevPage(\n                scroll=\"scroll_no_pager\", text=Format(\"◀️\"),\n            ),\n            CurrentPage(\n                scroll=\"scroll_no_pager\", text=Format(\"{current_page1}\"),\n            ),\n            NextPage(\n                scroll=\"scroll_no_pager\", text=Format(\"▶️\"),\n            ),\n            LastPage(\n                scroll=\"scroll_no_pager\", text=Format(\"{target_page1} ⏭️\"),\n            ),\n        ),\n        Row(\n            PrevPage(scroll=\"scroll_no_pager\"),\n            NextPage(scroll=\"scroll_no_pager\"),\n            MAIN_MENU_BTN,\n        ),\n        getter=product_getter,\n        state=DialogSG.PAGERS,\n    ),\n    Window(\n        Const(\"Text list scrolling:\\n\"),\n        List(\n            Format(\"{pos}. {item[0]}\"),\n            items=\"products\",\n            id=\"list_scroll\",\n            page_size=10,\n        ),\n        NumberedPager(\n            scroll=\"list_scroll\",\n        ),\n        MAIN_MENU_BTN,\n        getter=product_getter,\n        state=DialogSG.LIST,\n    ),\n    Window(\n        Const(\"Text scrolling:\\n\"),\n        ScrollingText(\n            text=Const(VERY_LONG_TEXT),\n            id=\"text_scroll\",\n            page_size=1000,\n        ),\n        NumberedPager(\n            scroll=\"text_scroll\",\n        ),\n        MAIN_MENU_BTN,\n        state=DialogSG.TEXT,\n    ),\n    Window(\n        Const(\"Stub Scroll. Getter is used to paginate\\n\"),\n        Format(\"You are at page {current_page} of {pages}\"),\n        Format(\"Day by number is {day}\"),\n        StubScroll(id=\"stub_scroll\", pages=\"pages\"),\n        NumberedPager(\n            scroll=\"stub_scroll\",\n        ),\n        MAIN_MENU_BTN,\n        state=DialogSG.STUB,\n        getter=paging_getter,\n    ),\n)\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    # it is important to reset stack because user wants to restart everything\n    await dialog_manager.start(DialogSG.MAIN, mode=StartMode.RESET_STACK)\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    bot = Bot(token=os.getenv(\"BOT_TOKEN\"))\n\n    storage = MemoryStorage()\n    dp = Dispatcher(storage=storage)\n    dp.message.register(start, CommandStart())\n    dp.include_router(dialog)\n    setup_dialogs(dp)\n\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+    "example/simple.py": "import asyncio\nimport logging\nimport os.path\nfrom typing import Any\n\nfrom aiogram import Bot, Dispatcher\nfrom aiogram.filters import CommandStart, ExceptionTypeFilter\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.fsm.storage.redis import DefaultKeyBuilder, RedisStorage\nfrom aiogram.types import CallbackQuery, ContentType, Message\nfrom redis.asyncio.client import Redis\n\nfrom aiogram_dialog import (\n    ChatEvent, Dialog, DialogManager,\n    setup_dialogs, ShowMode,\n    StartMode, Window,\n)\nfrom aiogram_dialog.api.exceptions import UnknownIntent, UnknownState\nfrom aiogram_dialog.widgets.input import MessageInput\nfrom aiogram_dialog.widgets.kbd import Back, Button, Row, Select, SwitchTo\nfrom aiogram_dialog.widgets.media import StaticMedia\nfrom aiogram_dialog.widgets.text import Const, Format, Multi\n\nsrc_dir = os.path.normpath(os.path.join(__file__, os.path.pardir))\n\nAPI_TOKEN = os.getenv(\"BOT_TOKEN\")\n\n\nclass DialogSG(StatesGroup):\n    greeting = State()\n    age = State()\n    finish = State()\n\n\nasync def get_data(dialog_manager: DialogManager, **kwargs):\n    age = dialog_manager.dialog_data.get(\"age\", None)\n    return {\n        \"name\": dialog_manager.dialog_data.get(\"name\", \"\"),\n        \"age\": age,\n        \"can_smoke\": age in (\"18-25\", \"25-40\", \"40+\"),\n    }\n\n\nasync def name_handler(\n    message: Message,\n    message_input: MessageInput,\n    manager: DialogManager,\n):\n    if manager.is_preview():\n        await manager.next()\n        return\n    manager.dialog_data[\"name\"] = message.text\n    await message.answer(f\"Nice to meet you, {message.text}\")\n    await manager.next()\n\n\nasync def other_type_handler(\n    message: Message,\n    message_input: MessageInput,\n    manager: DialogManager,\n):\n    await message.answer(\"Text is expected\")\n\n\nasync def on_finish(\n    callback: CallbackQuery,\n    button: Button,\n    manager: DialogManager,\n):\n    if manager.is_preview():\n        await manager.done()\n        return\n    await callback.message.answer(\"Thank you. To start again click /start\")\n    await manager.done()\n\n\nasync def on_age_changed(\n    callback: ChatEvent,\n    select: Any,\n    manager: DialogManager,\n    item_id: str,\n):\n    manager.dialog_data[\"age\"] = item_id\n    await manager.next()\n\n\ndialog = Dialog(\n    Window(\n        Const(\"Greetings! Please, introduce yourself:\"),\n        StaticMedia(\n            path=os.path.join(src_dir, \"python_logo.png\"),\n            type=ContentType.PHOTO,\n        ),\n        MessageInput(name_handler, content_types=[ContentType.TEXT]),\n        MessageInput(other_type_handler),\n        state=DialogSG.greeting,\n    ),\n    Window(\n        Format(\"{name}! How old are you?\"),\n        Select(\n            Format(\"{item}\"),\n            items=[\"0-12\", \"12-18\", \"18-25\", \"25-40\", \"40+\"],\n            item_id_getter=lambda x: x,\n            id=\"w_age\",\n            on_click=on_age_changed,\n        ),\n        state=DialogSG.age,\n        getter=get_data,\n        preview_data={\"name\": \"Tishka17\"},\n    ),\n    Window(\n        Multi(\n            Format(\"{name}! Thank you for your answers.\"),\n            Const(\"Hope you are not smoking\", when=\"can_smoke\"),\n            sep=\"\\n\\n\",\n        ),\n        Row(\n            Back(),\n            SwitchTo(Const(\"Restart\"), id=\"restart\", state=DialogSG.greeting),\n            Button(Const(\"Finish\"), on_click=on_finish, id=\"finish\"),\n        ),\n        getter=get_data,\n        state=DialogSG.finish,\n    ),\n)\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    # it is important to reset stack because user wants to restart everything\n    await dialog_manager.start(DialogSG.greeting, mode=StartMode.RESET_STACK)\n\n\nasync def on_unknown_intent(event, dialog_manager: DialogManager):\n    # Example of handling UnknownIntent Error and starting new dialog.\n    logging.error(\"Restarting dialog: %s\", event.exception)\n    await dialog_manager.start(\n        DialogSG.greeting, mode=StartMode.RESET_STACK, show_mode=ShowMode.SEND,\n    )\n\n\nasync def on_unknown_state(event, dialog_manager: DialogManager):\n    # Example of handling UnknownState Error and starting new dialog.\n    logging.error(\"Restarting dialog: %s\", event.exception)\n    await dialog_manager.start(\n        DialogSG.greeting, mode=StartMode.RESET_STACK, show_mode=ShowMode.SEND,\n    )\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    bot = Bot(token=API_TOKEN)\n\n    storage = RedisStorage(\n        Redis(),\n        # in case of redis you need to configure key builder\n        key_builder=DefaultKeyBuilder(with_destiny=True),\n    )\n    dp = Dispatcher(storage=storage)\n    dp.message.register(start, CommandStart())\n    dp.errors.register(\n        on_unknown_intent,\n        ExceptionTypeFilter(UnknownIntent),\n    )\n    dp.errors.register(\n        on_unknown_state,\n        ExceptionTypeFilter(UnknownState),\n    )\n    dp.include_router(dialog)\n    setup_dialogs(dp)\n\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+    "example/subdialog.py": "import asyncio\nimport logging\nimport os\nfrom typing import Any\n\nfrom aiogram import Bot, Dispatcher, F, Router\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.fsm.storage.memory import MemoryStorage\nfrom aiogram.types import CallbackQuery, Message\n\nfrom aiogram_dialog import (\n    Data, Dialog, DialogManager,\n    setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.tools import render_preview, render_transitions\nfrom aiogram_dialog.widgets.input import MessageInput\nfrom aiogram_dialog.widgets.kbd import (\n    Back, Button, Cancel,\n    Group, Next, Row, Start,\n)\nfrom aiogram_dialog.widgets.text import Const, Format, Multi\n\nAPI_TOKEN = os.getenv(\"BOT_TOKEN\")\n\n\n# name input dialog\nclass NameSG(StatesGroup):\n    input = State()\n    confirm = State()\n\n\nasync def name_handler(\n    message: Message,\n    widget: MessageInput,\n    manager: DialogManager,\n):\n    manager.dialog_data[\"name\"] = message.text\n    await manager.next()\n\n\nasync def get_name_data(dialog_manager: DialogManager, **kwargs):\n    return {\n        \"name\": dialog_manager.dialog_data.get(\"name\"),\n    }\n\n\nasync def on_finish(\n    callback: CallbackQuery,\n    button: Button,\n    manager: DialogManager,\n):\n    await manager.done({\"name\": manager.dialog_data[\"name\"]})\n\n\nname_dialog = Dialog(\n    Window(\n        Const(\"What is your name?\"),\n        Cancel(),\n        MessageInput(name_handler),\n        state=NameSG.input,\n        preview_add_transitions=[Next()],  # hint for graph rendering\n    ),\n    Window(\n        Format(\"Your name is `{name}`, it is correct?\"),\n        Row(\n            Back(Const(\"No\")),\n            Button(Const(\"Yes\"), id=\"yes\", on_click=on_finish),\n        ),\n        state=NameSG.confirm,\n        getter=get_name_data,\n        preview_add_transitions=[Cancel()],  # hint for graph rendering\n        preview_data={\"name\": \"John Doe\"},  # for preview rendering\n    ),\n)\n\n\n# main dialog\nclass MainSG(StatesGroup):\n    main = State()\n\n\nasync def process_result(\n    start_data: Data,\n    result: Any,\n    manager: DialogManager,\n):\n    if result:\n        manager.dialog_data[\"name\"] = result[\"name\"]\n\n\nasync def get_main_data(dialog_manager: DialogManager, **kwargs):\n    return {\n        \"name\": dialog_manager.dialog_data.get(\"name\"),\n    }\n\n\nasync def on_reset_name(\n    callback: CallbackQuery,\n    button: Button,\n    manager: DialogManager,\n):\n    del manager.dialog_data[\"name\"]\n\n\nmain_menu = Dialog(\n    Window(\n        Multi(\n            Format(\"Hello, {name}\", when=\"name\"),\n            Const(\"Hello, unknown person\", when=~F[\"name\"]),\n        ),\n        Group(\n            Start(Const(\"Enter name\"), id=\"set\", state=NameSG.input),\n            Button(\n                Const(\"Reset name\"),\n                id=\"reset\",\n                on_click=on_reset_name,\n                when=\"name\",\n                # Alternative F['name']\n            ),\n        ),\n        state=MainSG.main,\n        getter=get_main_data,\n        preview_data={\"name\": \"John Doe\"},  # for preview rendering\n    ),\n    on_process_result=process_result,\n)\n\ndialog_router = Router()\ndialog_router.include_router(name_dialog)\ndialog_router.include_router(main_menu)\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    # it is important to reset stack because user wants to restart everything\n    await dialog_manager.start(MainSG.main, mode=StartMode.RESET_STACK)\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    storage = MemoryStorage()\n    bot = Bot(token=API_TOKEN)\n    dp = Dispatcher(storage=storage)\n    dp.include_router(dialog_router)\n    dp.message.register(start, CommandStart())\n\n    # render graph with current transitions\n    render_transitions(dp)\n    # render windows preview\n    await render_preview(dp, \"preview.html\")\n\n    # setup dispatcher to use dialogs\n    setup_dialogs(dp)\n\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+    "example/wizard.py": "import asyncio\nimport logging\nimport os\n\nfrom aiogram import Bot, Dispatcher, F\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.types import Message\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager, setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.widgets.input import TextInput\nfrom aiogram_dialog.widgets.kbd import Checkbox, Next, SwitchTo\nfrom aiogram_dialog.widgets.text import Const, Jinja\n\n\nclass Wizard(StatesGroup):\n    title = State()\n    description = State()\n    options = State()\n    preview = State()\n\n\nFINISHED_KEY = \"finished\"\n\nCANCEL_EDIT = SwitchTo(\n    Const(\"Отменить редактирование\"),\n    when=F[\"dialog_data\"][FINISHED_KEY],\n    id=\"cnl_edt\",\n    state=Wizard.preview,\n)\n\n\nasync def next_or_end(event, widget, dialog_manager: DialogManager, *_):\n    if dialog_manager.dialog_data.get(FINISHED_KEY):\n        await dialog_manager.switch_to(Wizard.preview)\n    else:\n        await dialog_manager.next()\n\n\nasync def result_getter(dialog_manager: DialogManager, **kwargs):\n    dialog_manager.dialog_data[FINISHED_KEY] = True\n    options = []\n    if dialog_manager.find(\"pink\").is_checked():\n        options.append(\"Розовые\")\n    if dialog_manager.find(\"glitter\").is_checked():\n        options.append(\"Блестки\")\n    if dialog_manager.find(\"bow\").is_checked():\n        options.append(\"С бантиком\")\n    return {\n        \"options\": options,\n        \"title\": dialog_manager.find(\"title\").get_value(),\n        \"description\": dialog_manager.find(\"description\").get_value(),\n    }\n\n\ndialog = Dialog(\n    Window(\n        Const(\"Введите название\"),\n        TextInput(id=\"title\", on_success=next_or_end),\n        CANCEL_EDIT,\n        state=Wizard.title,\n    ),\n    Window(\n        Const(\"Введите описание\"),\n        TextInput(id=\"description\", on_success=next_or_end),\n        CANCEL_EDIT,\n        state=Wizard.description,\n    ),\n    Window(\n        Const(\"Выберите опции\"),\n        Checkbox(Const(\"✓ Розовый\"), Const(\"Розовый\"), id=\"pink\"),\n        Checkbox(Const(\"✓ Блестки\"), Const(\"Блестки\"), id=\"glitter\"),\n        Checkbox(Const(\"✓ С бантиком\"), Const(\"С бантиком\"), id=\"bow\"),\n        Next(Const(\"Далее\")),\n        CANCEL_EDIT,\n        state=Wizard.options,\n    ),\n    Window(\n        Jinja(\n            \"<u>Вы ввели</u>:\\n\\n\"\n            \"<b>Название</b>: {{title}}\\n\"\n            \"<b>Описание</b>: {{description}}\\n\"\n            \"<b>Опции</b>: \\n\"\n            \"{% for item in options %}\"\n            \"• {{item}}\\n\"\n            \"{% endfor %}\",\n        ),\n        SwitchTo(\n            Const(\"Изменить название\"),\n            state=Wizard.title, id=\"to_title\",\n        ),\n        SwitchTo(\n            Const(\"Изменить описание\"),\n            state=Wizard.description, id=\"to_desc\",\n        ),\n        SwitchTo(\n            Const(\"Изменить опции\"),\n            state=Wizard.options, id=\"to_opts\",\n        ),\n        state=Wizard.preview,\n        getter=result_getter,\n        parse_mode=\"html\",\n    ),\n)\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    # it is important to reset stack because user wants to restart everything\n    await dialog_manager.start(Wizard.title, mode=StartMode.RESET_STACK)\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    bot = Bot(token=os.getenv(\"BOT_TOKEN\"))\n    dp = Dispatcher()\n    dp.include_router(dialog)\n    dp.message.register(start, CommandStart())\n    setup_dialogs(dp)\n\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+    "example/i18n/bot.py": "\"\"\"\nThis is example of i18n with aiogram-dialog.\n\nTo use it you need to install `fluent.runtime` package\nTranslation files are located in `translations` directory\n\"\"\"\n\nimport asyncio\nimport logging\nimport os.path\n\nfrom aiogram import Bot, Dispatcher\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.types import Message\nfrom fluent.runtime import FluentLocalization, FluentResourceLoader\nfrom i18n_format import I18NFormat\nfrom i18n_middleware import I18nMiddleware\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager, setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.widgets.kbd import Button, Cancel, Row\n\n\nclass DialogSG(StatesGroup):\n    greeting = State()\n\n\nasync def get_data(dialog_manager: DialogManager, **kwargs):\n    name = dialog_manager.event.from_user.full_name\n    return {\n        \"name\": name,\n    }\n\n\ndialog = Dialog(\n    Window(\n        I18NFormat(\"Hello-user\"),\n        Row(\n            Button(I18NFormat(\"Demo-button\"), id=\"demo\"),\n            Cancel(text=I18NFormat(\"Cancel\")),\n        ),\n        getter=get_data,\n        state=DialogSG.greeting,\n    ),\n)\n\nDEFAULT_LOCALE = \"en\"\nLOCALES = [\"en\"]\n\n\ndef make_i18n_middleware():\n    loader = FluentResourceLoader(os.path.join(\n        os.path.dirname(__file__),\n        \"translations\",\n        \"{locale}\",\n    ))\n    l10ns = {\n        locale: FluentLocalization(\n            [locale, DEFAULT_LOCALE], [\"main.ftl\"], loader,\n        )\n        for locale in LOCALES\n    }\n    return I18nMiddleware(l10ns, DEFAULT_LOCALE)\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    # it is important to reset stack because user wants to restart everything\n    await dialog_manager.start(DialogSG.greeting, mode=StartMode.RESET_STACK)\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    dp = Dispatcher()\n\n    i18n_middleware = make_i18n_middleware()\n    dp.message.middleware(i18n_middleware)\n    dp.callback_query.middleware(i18n_middleware)\n\n    dp.include_router(dialog)\n    dp.message.register(start, CommandStart())\n    setup_dialogs(dp)\n\n    bot = Bot(token=os.getenv(\"BOT_TOKEN\"))\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+    "example/i18n/i18n_format.py": "from typing import Any, Dict, Protocol\n\nfrom aiogram_dialog.api.protocols import DialogManager\nfrom aiogram_dialog.widgets.common import WhenCondition\nfrom aiogram_dialog.widgets.text import Text\n\nI18N_FORMAT_KEY = \"aiogd_i18n_format\"\n\n\nclass Values(Protocol):\n    def __getitem__(self, item: Any) -> Any:\n        raise NotImplementedError\n\n\ndef default_format_text(text: str, data: Values) -> str:\n    return text.format_map(data)\n\n\nclass I18NFormat(Text):\n    def __init__(self, text: str, when: WhenCondition = None):\n        super().__init__(when)\n        self.text = text\n\n    async def _render_text(self, data: Dict, manager: DialogManager) -> str:\n        format_text = manager.middleware_data.get(\n            I18N_FORMAT_KEY, default_format_text,\n        )\n        return format_text(self.text, data)\n",
+    "example/i18n/i18n_middleware.py": "from typing import Any, Awaitable, Callable, Dict, Union\n\nfrom aiogram.dispatcher.middlewares.base import BaseMiddleware\nfrom aiogram.types import CallbackQuery, Message\nfrom fluent.runtime import FluentLocalization\nfrom i18n_format import I18N_FORMAT_KEY\n\n\nclass I18nMiddleware(BaseMiddleware):\n    def __init__(\n            self,\n            l10ns: Dict[str, FluentLocalization],\n            default_lang: str,\n    ):\n        super().__init__()\n        self.l10ns = l10ns\n        self.default_lang = default_lang\n\n    async def __call__(\n            self,\n            handler: Callable[\n                [Union[Message, CallbackQuery], Dict[str, Any]],\n                Awaitable[Any],\n            ],\n            event: Union[Message, CallbackQuery],\n            data: Dict[str, Any],\n    ) -> Any:\n        # some language/locale retrieving logic\n        if event.from_user:\n            lang = event.from_user.language_code\n        else:\n            lang = self.default_lang\n        if lang not in self.l10ns:\n            lang = self.default_lang\n\n        l10n = self.l10ns[lang]\n        # we use fluent.runtime here, but you can create custom functions\n        data[I18N_FORMAT_KEY] = l10n.format_value\n\n        return await handler(event, data)\n",
+    "example/mega/bot.py": "import asyncio\nimport logging\nimport os.path\n\nfrom aiogram import Bot, Dispatcher, F, Router\nfrom aiogram.exceptions import TelegramBadRequest\nfrom aiogram.filters import ExceptionTypeFilter\nfrom aiogram.fsm.storage.memory import MemoryStorage\nfrom aiogram.types import ErrorEvent, Message, ReplyKeyboardRemove\nfrom bot_dialogs import states\nfrom bot_dialogs.calendar import calendar_dialog\nfrom bot_dialogs.counter import counter_dialog\nfrom bot_dialogs.layouts import layouts_dialog\nfrom bot_dialogs.main import main_dialog\nfrom bot_dialogs.mutltiwidget import multiwidget_dialog\nfrom bot_dialogs.reply_buttons import reply_kbd_dialog\nfrom bot_dialogs.scrolls import scroll_dialog\nfrom bot_dialogs.select import selects_dialog\nfrom bot_dialogs.switch import switch_dialog\n\nfrom aiogram_dialog import DialogManager, setup_dialogs, ShowMode, StartMode\nfrom aiogram_dialog.api.exceptions import UnknownIntent\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    # it is important to reset stack because user wants to restart everything\n    await dialog_manager.start(states.Main.MAIN, mode=StartMode.RESET_STACK)\n\n\nasync def on_unknown_intent(event: ErrorEvent, dialog_manager: DialogManager):\n    # Example of handling UnknownIntent Error and starting new dialog.\n    logging.error(\"Restarting dialog: %s\", event.exception)\n    if event.update.callback_query:\n        await event.update.callback_query.answer(\n            \"Bot process was restarted due to maintenance.\\n\"\n            \"Redirecting to main menu.\",\n        )\n        if event.update.callback_query.message:\n            try:\n                await event.update.callback_query.message.delete()\n            except TelegramBadRequest:\n                pass  # whatever\n    elif event.update.message:\n        await event.update.message.answer(\n            \"Bot process was restarted due to maintenance.\\n\"\n            \"Redirecting to main menu.\",\n            reply_markup=ReplyKeyboardRemove(),\n        )\n    await dialog_manager.start(\n        states.Main.MAIN,\n        mode=StartMode.RESET_STACK,\n        show_mode=ShowMode.SEND,\n    )\n\n\ndialog_router = Router()\ndialog_router.include_routers(\n    layouts_dialog,\n    scroll_dialog,\n    main_dialog,\n    calendar_dialog,\n    selects_dialog,\n    counter_dialog,\n    multiwidget_dialog,\n    switch_dialog,\n    reply_kbd_dialog,\n)\n\n\ndef setup_dp():\n    storage = MemoryStorage()\n    dp = Dispatcher(storage=storage)\n    dp.message.register(start, F.text == \"/start\")\n    dp.errors.register(\n        on_unknown_intent,\n        ExceptionTypeFilter(UnknownIntent),\n    )\n    dp.include_router(dialog_router)\n    setup_dialogs(dp)\n    return dp\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    bot = Bot(token=os.getenv(\"BOT_TOKEN\"))\n    dp = setup_dp()\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+    "example/mega/bot_dialogs/__init__.py": "",
+    "example/mega/bot_dialogs/calendar.py": "from datetime import date\nfrom typing import Dict\n\nfrom aiogram import F\nfrom babel.dates import get_day_names, get_month_names\n\nfrom aiogram_dialog import ChatEvent, Dialog, DialogManager, Window\nfrom aiogram_dialog.widgets.kbd import (\n    Calendar, CalendarScope, ManagedCalendar, SwitchTo,\n)\nfrom aiogram_dialog.widgets.kbd.calendar_kbd import (\n    CalendarDaysView, CalendarMonthView,\n    CalendarScopeView, CalendarYearsView,\n    DATE_TEXT, TODAY_TEXT,\n)\nfrom aiogram_dialog.widgets.text import Const, Format, Text\nfrom . import states\nfrom .common import MAIN_MENU_BUTTON\n\nSELECTED_DAYS_KEY = \"selected_dates\"\n\n\nclass WeekDay(Text):\n    async def _render_text(self, data, manager: DialogManager) -> str:\n        selected_date: date = data[\"date\"]\n        locale = manager.event.from_user.language_code\n        return get_day_names(\n            width=\"short\", context='stand-alone', locale=locale,\n        )[selected_date.weekday()].title()\n\n\nclass MarkedDay(Text):\n    def __init__(self, mark: str, other: Text):\n        super().__init__()\n        self.mark = mark\n        self.other = other\n\n    async def _render_text(self, data, manager: DialogManager) -> str:\n        current_date: date = data[\"date\"]\n        serial_date = current_date.isoformat()\n        selected = manager.dialog_data.get(SELECTED_DAYS_KEY, [])\n        if serial_date in selected:\n            return self.mark\n        return await self.other.render_text(data, manager)\n\n\nclass Month(Text):\n    async def _"
+  },
+  "file_inventory": [
+    ".flake8",
+    ".gitignore",
+    ".readthedocs.yaml",
+    "LICENSE",
+    "MANIFEST.in",
+    "Makefile",
+    "README.md",
+    "make.bat",
+    "pyproject.toml",
+    "requirements_dev.txt",
+    "requirements_doc.txt",
+    ".github/workflows/setup.yml",
+    "docs/conf.py",
+    "docs/faq.rst",
+    "docs/index.rst",
+    "docs/migration.rst",
+    "docs/helper_tools/import.py",
+    "docs/helper_tools/import_preview.py",
+    "docs/helper_tools/index.rst",
+    "docs/helper_tools/install.sh",
+    "docs/helper_tools/preview_summary.py",
+    "docs/helper_tools/render.py",
+    "docs/helper_tools/render_hints.py",
+    "docs/helper_tools/render_preview.py",
+    "docs/helper_tools/render_preview_data.py",
+    "docs/helper_tools/web_preview.sh",
+    "docs/how_are_messages_updated/example.py",
+    "docs/how_are_messages_updated/index.rst",
+    "docs/overview/index.rst",
+    "docs/quickstart/bot.py",
+    "docs/quickstart/dialog.py",
+    "docs/quickstart/index.rst",
+    "docs/quickstart/install.sh",
+    "docs/quickstart/register.py",
+    "docs/quickstart/setup_dialogs.py",
+    "docs/quickstart/sg.py",
+    "docs/quickstart/start.py",
+    "docs/quickstart/start_bot.py",
+    "docs/quickstart/summary.py",
+    "docs/quickstart/window.py",
+    "docs/resources/button.png",
+    "docs/resources/calendar_custom.png",
+    "docs/resources/calendar_days.png",
+    "docs/resources/calendar_months.png",
+    "docs/resources/calendar_years.png",
+    "docs/resources/case.png",
+    "docs/resources/checkbox_checked.png",
+    "docs/resources/checkbox_unchecked.png",
+    "docs/resources/column.png",
+    "docs/resources/const.png",
+    "docs/resources/dynamic_media.png",
+    "docs/resources/format.png",
+    "docs/resources/getter.png",
+    "docs/resources/group.png",
+    "docs/resources/group_width.png",
+    "docs/resources/layout_example.png",
+    "docs/resources/layout_example2.png",
+    "docs/resources/list.png",
+    "docs/resources/multiselect.png",
+    "docs/resources/passing_data_example.png",
+    "docs/resources/progress.png",
+    "docs/resources/quickstart.png",
+    "docs/resources/radio.png",
+    "docs/resources/render_hints.png",
+    "docs/resources/render_preview_result.png",
+    "docs/resources/render_simple.png",
+    "docs/resources/row.png",
+    "docs/resources/scrolling_group1.png",
+    "docs/resources/scrolling_group2.png",
+    "docs/resources/select.png",
+    "docs/resources/stack_transitions.png",
+    "docs/resources/static_media.png",
+    "docs/resources/switchstate.png",
+    "docs/resources/toggle.gif",
+    "docs/resources/url.png",
+    "docs/resources/whenable.png",
+    "docs/resources/whenable_extended.png",
+    "docs/resources/window_example.png",
+    "docs/transitions/buttons.py",
+    "docs/transitions/done.py",
+    "docs/transitions/index.rst",
+    "docs/transitions/launchmode.py",
+    "docs/transitions/start.py",
+    "docs/transitions/startmode.py",
+    "docs/transitions/switch.py",
+    "docs/widgets/index.rst",
+    "docs/widgets/custom_widgets/index.rst",
+    "docs/widgets/custom_widgets/switch_inline_query_current_chat/example.py",
+    "docs/widgets/custom_widgets/switch_inline_query_current_chat/index.rst",
+    "docs/widgets/hiding/example.py",
+    "docs/widgets/hiding/index.rst",
+    "docs/widgets/input/index.rst",
+    "docs/widgets/input/message_input/example.py",
+    "docs/widgets/input/message_input/index.rst",
+    "docs/widgets/input/text_input/example.py",
+    "docs/widgets/input/text_input/index.rst",
+    "docs/widgets/keyboard/index.rst",
+    "docs/widgets/keyboard/button/example.py",
+    "docs/widgets/keyboard/button/index.rst",
+    "docs/widgets/keyboard/calendar/custom.py",
+    "docs/widgets/keyboard/calendar/example.py",
+    "docs/widgets/keyboard/calendar/index.rst",
+    "docs/widgets/keyboard/cancel/equal_solution.py",
+    "docs/widgets/keyboard/cancel/example.py",
+    "docs/widgets/keyboard/cancel/index.rst",
+    "docs/widgets/keyboard/checkbox/example.py",
+    "docs/widgets/keyboard/checkbox/index.rst",
+    "docs/widgets/keyboard/column/example.py",
+    "docs/widgets/keyboard/column/index.rst",
+    "docs/widgets/keyboard/counter/example.py",
+    "docs/widgets/keyboard/counter/index.rst",
+    "docs/widgets/keyboard/group/example.py",
+    "docs/widgets/keyboard/group/example_width.py",
+    "docs/widgets/keyboard/group/index.rst",
+    "docs/widgets/keyboard/list_group/example.py",
+    "docs/widgets/keyboard/list_group/index.rst",
+    "docs/widgets/keyboard/multiselect/example.py",
+    "docs/widgets/keyboard/multiselect/index.rst",
+    "docs/widgets/keyboard/next_and_back/equal_solution.py",
+    "docs/widgets/keyboard/next_and_back/example.py",
+    "docs/widgets/keyboard/next_and_back/index.rst",
+    "docs/widgets/keyboard/radio/example.py",
+    "docs/widgets/keyboard/radio/index.rst",
+    "docs/widgets/keyboard/row/example.py",
+    "docs/widgets/keyboard/row/index.rst",
+    "docs/widgets/keyboard/scrolling_group/example.py",
+    "docs/widgets/keyboard/scrolling_group/index.rst",
+    "docs/widgets/keyboard/select/example.py",
+    "docs/widgets/keyboard/select/index.rst",
+    "docs/widgets/keyboard/start/equal_solution.py",
+    "docs/widgets/keyboard/start/example.py",
+    "docs/widgets/keyboard/start/index.rst",
+    "docs/widgets/keyboard/switch_inline_query/example.py",
+    "docs/widgets/keyboard/switch_inline_query/index.rst",
+    "docs/widgets/keyboard/switch_to/equal_solution.py",
+    "docs/widgets/keyboard/switch_to/example.py",
+    "docs/widgets/keyboard/switch_to/index.rst",
+    "docs/widgets/keyboard/toggle/example.py",
+    "docs/widgets/keyboard/toggle/index.rst",
+    "docs/widgets/keyboard/url/example.py",
+    "docs/widgets/keyboard/url/index.rst",
+    "docs/widgets/media/index.rst",
+    "docs/widgets/media/dynamic_media/example.py",
+    "docs/widgets/media/dynamic_media/index.rst",
+    "docs/widgets/media/other_media_sources/example.py",
+    "docs/widgets/media/other_media_sources/index.rst",
+    "docs/widgets/media/static_media/example.py",
+    "docs/widgets/media/static_media/index.rst",
+    "docs/widgets/passing_data/data_in_handlers.py",
+    "docs/widgets/passing_data/example.py",
+    "docs/widgets/passing_data/index.rst",
+    "docs/widgets/text/index.rst",
+    "docs/widgets/text/case/example.py",
+    "docs/widgets/text/case/index.rst",
+    "docs/widgets/text/const/example.py",
+    "docs/widgets/text/const/index.rst",
+    "docs/widgets/text/format/example.py",
+    "docs/widgets/text/format/index.rst",
+    "docs/widgets/text/jinja/example.html",
+    "docs/widgets/text/jinja/example.py",
+    "docs/widgets/text/jinja/index.rst",
+    "docs/widgets/text/list/example.py",
+    "docs/widgets/text/list/index.rst",
+    "docs/widgets/text/multi/example.py",
+    "docs/widgets/text/multi/index.rst",
+    "docs/widgets/text/progress/bg_manager_example.py",
+    "docs/widgets/text/progress/example.py",
+    "docs/widgets/text/progress/index.rst",
+    "docs/widgets/text/progress/prevent_new_message.py",
+    "example/custom_media_url.py",
+    "example/input_media_group.py",
+    "example/launch_modes.py",
+    "example/list_group.py",
+    "example/loading.py",
+    "example/multistack.py",
+    "example/python_logo.png",
+    "example/scrolls.py",
+    "example/simple.py",
+    "example/subdialog.py",
+    "example/wizard.py",
+    "example/i18n/bot.py",
+    "example/i18n/i18n_format.py",
+    "example/i18n/i18n_middleware.py",
+    "example/i18n/translations/en/main.ftl",
+    "example/mega/bot.py",
+    "example/mega/bot_dialogs/__init__.py",
+    "example/mega/bot_dialogs/calendar.py",
+    "example/mega/bot_dialogs/common.py",
+    "example/mega/bot_dialogs/counter.py",
+    "example/mega/bot_dialogs/layouts.py",
+    "example/mega/bot_dialogs/main.py",
+    "example/mega/bot_dialogs/mutltiwidget.py",
+    "example/mega/bot_dialogs/reply_buttons.py",
+    "example/mega/bot_dialogs/scrolls.py",
+    "example/mega/bot_dialogs/select.py",
+    "example/mega/bot_dialogs/states.py",
+    "example/mega/bot_dialogs/switch.py",
+    "example/mega/media/1.png",
+    "example/mega/media/2.png",
+    "example/mega/media/3.png",
+    "example/mega/media/4.png",
+    "example/mega/media/5.png",
+    "example/mega/media/6.png",
+    "example/mega/media/7.png",
+    "src/aiogram_dialog/__init__.py",
+    "src/aiogram_dialog/about.py",
+    "src/aiogram_dialog/dialog.py",
+    "src/aiogram_dialog/py.typed",
+    "src/aiogram_dialog/setup.py",
+    "src/aiogram_dialog/utils.py",
+    "src/aiogram_dialog/window.py",
+    "src/aiogram_dialog/api/__init__.py",
+    "src/aiogram_dialog/api/exceptions.py",
+    "src/aiogram_dialog/api/entities/__init__.py",
+    "src/aiogram_dialog/api/entities/context.py",
+    "src/aiogram_dialog/api/entities/events.py",
+    "src/aiogram_dialog/api/entities/launch_mode.py",
+    "src/aiogram_dialog/api/entities/media.py",
+    "src/aiogram_dialog/api/entities/modes.py",
+    "src/aiogram_dialog/api/entities/new_message.py",
+    "src/aiogram_dialog/api/entities/stack.py",
+    "src/aiogram_dialog/api/entities/update_event.py",
+    "src/aiogram_dialog/api/internal/__init__.py",
+    "src/aiogram_dialog/api/internal/fake_data.py",
+    "src/aiogram_dialog/api/internal/manager.py",
+    "src/aiogram_dialog/api/internal/middleware.py",
+    "src/aiogram_dialog/api/internal/widgets.py",
+    "src/aiogram_dialog/api/internal/window.py",
+    "src/aiogram_dialog/api/protocols/__init__.py",
+    "src/aiogram_dialog/api/protocols/dialog.py",
+    "src/aiogram_dialog/api/protocols/manager.py",
+    "src/aiogram_dialog/api/protocols/media.py",
+    "src/aiogram_dialog/api/protocols/message_manager.py",
+    "src/aiogram_dialog/api/protocols/registry.py",
+    "src/aiogram_dialog/context/__init__.py",
+    "src/aiogram_dialog/context/intent_filter.py",
+    "src/aiogram_dialog/context/intent_middleware.py",
+    "src/aiogram_dialog/context/media_storage.py",
+    "src/aiogram_dialog/context/storage.py",
+    "src/aiogram_dialog/manager/__init__.py",
+    "src/aiogram_dialog/manager/bg_manager.py",
+    "src/aiogram_dialog/manager/manager.py",
+    "src/aiogram_dialog/manager/manager_factory.py",
+    "src/aiogram_dialog/manager/manager_middleware.py",
+    "src/aiogram_dialog/manager/message_manager.py",
+    "src/aiogram_dialog/manager/sub_manager.py",
+    "src/aiogram_dialog/manager/update_handler.py",
+    "src/aiogram_dialog/manager/updater.py",
+    "src/aiogram_dialog/test_tools/__init__.py",
+    "src/aiogram_dialog/test_tools/bot_client.py",
+    "src/aiogram_dialog/test_tools/keyboard.py",
+    "src/aiogram_dialog/test_tools/mock_message_manager.py",
+    "src/aiogram_dialog/tools/__init__.py",
+    "src/aiogram_dialog/tools/calculator.png",
+    "src/aiogram_dialog/tools/preview.py",
+    "src/aiogram_dialog/tools/transitions.py",
+    "src/aiogram_dialog/tools/web_preview.py",
+    "src/aiogram_dialog/tools/templates/__init__.py",
+    "src/aiogram_dialog/tools/templates/message.html",
+    "src/aiogram_dialog/widgets/__init__.py",
+    "src/aiogram_dialog/widgets/utils.py",
+    "src/aiogram_dialog/widgets/widget_event.py",
+    "src/aiogram_dialog/widgets/common/__init__.py",
+    "src/aiogram_dialog/widgets/common/action.py",
+    "src/aiogram_dialog/widgets/common/base.py",
+    "src/aiogram_dialog/widgets/common/items.py",
+    "src/aiogram_dialog/widgets/common/managed.py",
+    "src/aiogram_dialog/widgets/common/scroll.py",
+    "src/aiogram_dialog/widgets/common/when.py",
+    "src/aiogram_dialog/widgets/data/__init__.py",
+    "src/aiogram_dialog/widgets/data/data_context.py",
+    "src/aiogram_dialog/widgets/input/__init__.py",
+    "src/aiogram_dialog/widgets/input/base.py",
+    "src/aiogram_dialog/widgets/input/combined.py",
+    "src/aiogram_dialog/widgets/input/text.py",
+    "src/aiogram_dialog/widgets/kbd/__init__.py",
+    "src/aiogram_dialog/widgets/kbd/base.py",
+    "src/aiogram_dialog/widgets/kbd/button.py",
+    "src/aiogram_dialog/widgets/kbd/calendar_kbd.py",
+    "src/aiogram_dialog/widgets/kbd/checkbox.py",
+    "src/aiogram_dialog/widgets/kbd/counter.py",
+    "src/aiogram_dialog/widgets/kbd/group.py",
+    "src/aiogram_dialog/widgets/kbd/list_group.py",
+    "src/aiogram_dialog/widgets/kbd/pager.py",
+    "src/aiogram_dialog/widgets/kbd/request.py",
+    "src/aiogram_dialog/widgets/kbd/scrolling_group.py",
+    "src/aiogram_dialog/widgets/kbd/select.py",
+    "src/aiogram_dialog/widgets/kbd/state.py",
+    "src/aiogram_dialog/widgets/kbd/stub_scroll.py",
+    "src/aiogram_dialog/widgets/markup/__init__.py",
+    "src/aiogram_dialog/widgets/markup/force_reply.py",
+    "src/aiogram_dialog/widgets/markup/inline_keyboard.py",
+    "src/aiogram_dialog/widgets/markup/reply_keyboard.py",
+    "src/aiogram_dialog/widgets/media/__init__.py",
+    "src/aiogram_dialog/widgets/media/base.py",
+    "src/aiogram_dialog/widgets/media/dynamic.py",
+    "src/aiogram_dialog/widgets/media/scroll.py",
+    "src/aiogram_dialog/widgets/media/static.py",
+    "src/aiogram_dialog/widgets/text/__init__.py",
+    "src/aiogram_dialog/widgets/text/base.py",
+    "src/aiogram_dialog/widgets/text/format.py",
+    "src/aiogram_dialog/widgets/text/jinja.py",
+    "src/aiogram_dialog/widgets/text/list.py",
+    "src/aiogram_dialog/widgets/text/multi.py",
+    "src/aiogram_dialog/widgets/text/progress.py",
+    "src/aiogram_dialog/widgets/text/scrolling_text.py",
+    "tests/test_click.py",
+    "tests/test_create.py",
+    "tests/test_events.py",
+    "tests/test_nested_transitions.py",
+    "tests/test_transitions.py",
+    "tests/test_utils.py",
+    "tests/widgets/__init__.py",
+    "tests/widgets/conftest.py",
+    "tests/widgets/kbd/__init__.py",
+    "tests/widgets/kbd/test_base.py",
+    "tests/widgets/kbd/test_calendar.py",
+    "tests/widgets/kbd/test_checkbox.py",
+    "tests/widgets/kbd/test_column.py",
+    "tests/widgets/kbd/test_counter.py",
+    "tests/widgets/kbd/test_group.py",
+    "tests/widgets/kbd/test_multiselect.py",
+    "tests/widgets/kbd/test_radio.py",
+    "tests/widgets/kbd/test_row.py",
+    "tests/widgets/kbd/test_select.py",
+    "tests/widgets/kbd/test_toggle.py",
+    "tests/widgets/kbd/test_url.py",
+    "tests/widgets/media/__init__.py",
+    "tests/widgets/media/test_base.py",
+    "tests/widgets/media/test_scroll.py",
+    "tests/widgets/text/__init__.py",
+    "tests/widgets/text/test_base.py",
+    "tests/widgets/text/test_case.py",
+    "tests/widgets/text/test_format.py",
+    "tests/widgets/text/test_jinja.py",
+    "tests/widgets/text/test_multi.py"
+  ],
+  "manifests": {
+    "pyproject.toml": true,
+    "setup.py": false,
+    "setup.cfg": false,
+    "uv.lock": false,
+    "poetry.lock": false,
+    "pdm.lock": false,
+    "Pipfile": false,
+    "Pipfile.lock": false,
+    "hatch.toml": false,
+    "environment.yml": false,
+    "environment.yaml": false,
+    "conda-lock.yml": false,
+    "conda-lock.yaml": false,
+    "pylock.toml": false,
+    "pixi.toml": false,
+    "pixi.lock": false
+  },
+  "pixi_locks": {},
+  "dependency_profiles": {
+    "torch_lock": false
+  },
+  "project": {
+    "name": "aiogram_dialog",
+    "build_backend": "setuptools.build_meta",
+    "has_build_system": true,
+    "build_requires": [
+      "setuptools>=66.0"
+    ],
+    "native_build_files": {},
+    "native_build_evidence": [],
+    "native_build_requirements": [],
+    "dynamic_version": false,
+    "scm_version": false,
+    "installable": true,
+    "optional_dependencies": [
+      "tools"
+    ],
+    "dependency_groups": [],
+    "dependency_group_requirements": {},
+    "poetry_groups": [],
+    "pdm_dev_groups": [],
+    "hatch_envs": {},
+    "requirements_files": [
+      "requirements_dev.txt",
+      "requirements_doc.txt"
+    ],
+    "uv_workspace": false,
+    "dependencies": [
+      "aiogram>=3.0.0",
+      "jinja2",
+      "cachetools>=4.0.0,<6.0.0",
+      "magic_filter"
+    ]
+  },
+  "python": {
+    "requires_python": ">=3.8",
+    "requires_python_source": "pyproject.toml:[project]",
+    "version_hint": null,
+    "ci_versions": [
+      "3.8",
+      "3.9",
+      "3.10",
+      "3.11",
+      "3.12"
+    ],
+    "recipe_constraints": [],
+    "selected_version": "3.8"
+  },
+  "managers": {
+    "uv": false,
+    "poetry": false,
+    "pdm": false,
+    "pipenv": false,
+    "hatch": false,
+    "pixi": false,
+    "conda": false,
+    "pip": true
+  },
+  "tests": {
+    "ci_reporting_environment": {
+      "complete": false,
+      "scan_complete": false,
+      "dynamic_environment_files": [
+        "docs/widgets/text/list/example.py"
+      ],
+      "references": {
+        "COVERALLS_REPO_TOKEN": [],
+        "GITHUB_TOKEN": []
+      },
+      "omission_vetoes": {
+        "COVERALLS_REPO_TOKEN": [],
+        "GITHUB_TOKEN": []
+      },
+      "implicit_github_consumers": []
+    },
+    "ci_environment_usage": {},
+    "runner": "pytest",
+    "runner_evidence": [
+      {
+        "file": ".github/workflows/setup.yml",
+        "line": 49,
+        "runner": "pytest"
+      }
+    ],
+    "runner_ambiguous": false,
+    "service_evidence": [
+      {
+        "file": "pyproject.toml",
+        "line": 39,
+        "text": "\"Homepage\" = \"https://github.com/tishka17/aiogram_dialog\""
+      },
+      {
+        "file": "pyproject.toml",
+        "line": 40,
+        "text": "\"Documentation\" = \"https://aiogram-dialog.readthedocs.org\""
+      },
+      {
+        "file": "pyproject.toml",
+        "line": 41,
+        "text": "\"Bug Tracker\" = \"https://github.com/tishka17/aiogram_dialog/issues\""
+      },
+      {
+        "file": "README.md",
+        "line": 3,
+        "text": "[![PyPI version](https://badge.fury.io/py/aiogram-dialog.svg)](https://badge.fury.io/py/aiogram-dialog)"
+      },
+      {
+        "file": "README.md",
+        "line": 4,
+        "text": "[![Doc](https://readthedocs.org/projects/aiogram-dialog/badge/?version=latest&style=flat)](https://aiogram-dialog.readthedocs.io)"
+      },
+      {
+        "file": "README.md",
+        "line": 5,
+        "text": "[![downloads](https://img.shields.io/pypi/dm/aiogram_dialog.svg)](https://pypistats.org/packages/aiogram_dialog)"
+      },
+      {
+        "file": "README.md",
+        "line": 6,
+        "text": "[![license](https://img.shields.io/github/license/Tishka17/aiogram_dialog.svg)](https://github.com/Tishka17/aiogram_dialog/blob/master/LICENSE)"
+      },
+      {
+        "file": "README.md",
+        "line": 7,
+        "text": "[![license](https://img.shields.io/badge/💬-Telegram-blue)](https://t.me/aiogram_dialog)"
+      },
+      {
+        "file": "README.md",
+        "line": 27,
+        "text": "For more details see [documentation](https://aiogram-dialog.readthedocs.io) and [examples](example)"
+      },
+      {
+        "file": "tests/widgets/kbd/test_url.py",
+        "line": 11,
+        "text": "Const(\"https://github.com/Tishka17/aiogram_dialog/\"),"
+      },
+      {
+        "file": "tests/widgets/kbd/test_url.py",
+        "line": 17,
+        "text": "assert keyboard[0][0].url == \"https://github.com/Tishka17/aiogram_dialog/\""
+      },
+      {
+        "file": "tests/widgets/text/test_jinja.py",
+        "line": 18,
+        "text": "* <a href=\"https://yandex.ru/search/?text={{ animal }}\">{{ animal|capitalize }}</a>"
+      },
+      {
+        "file": "tests/widgets/text/test_jinja.py",
+        "line": 33,
+        "text": "* <a href=\"https://yandex.ru/search/?text=cat\">Cat</a>"
+      },
+      {
+        "file": "tests/widgets/text/test_jinja.py",
+        "line": 34,
+        "text": "* <a href=\"https://yandex.ru/search/?text=dog\">Dog</a>"
+      },
+      {
+        "file": "tests/widgets/text/test_jinja.py",
+        "line": 35,
+        "text": "* <a href=\"https://yandex.ru/search/?text=my brother&#39;s tortoise\">My brother&#39;s tortoise</a>"
+      },
+      {
+        "file": "example/custom_media_url.py",
+        "line": 29,
+        "text": "CUSTOM_URL_PREFIX = \"my://\""
+      },
+      {
+        "file": "example/custom_media_url.py",
+        "line": 73,
+        "text": "url=\"my://text\","
+      },
+      {
+        "file": "example/custom_media_url.py",
+        "line": 82,
+        "text": "url=\"my://another\","
+      },
+      {
+        "file": "example/input_media_group.py",
+        "line": 60,
+        "text": "url=\"https://upload.wikimedia.org/wikipedia/commons/thumb/d/d1/Image_not_available.png/800px-Image_not_available.png?20210219185637\",  # noqa: E501"
+      },
+      {
+        "file": "docs/widgets/keyboard/list_group/example.py",
+        "line": 28,
+        "text": "\"url\": \"https://www.ferrari.com/\"},"
+      },
+      {
+        "file": "docs/widgets/keyboard/list_group/example.py",
+        "line": 30,
+        "text": "\"url\": \"https://wikipedia.org/wiki/Detroit:_Become_Human\"},"
+      },
+      {
+        "file": "docs/widgets/keyboard/url/example.py",
+        "line": 6,
+        "text": "Const('https://github.com/Tishka17/aiogram_dialog/'),"
+      },
+      {
+        "file": "docs/widgets/text/jinja/example.py",
+        "line": 22,
+        "text": "* <a href=\"https://yandex.ru/search/?text={{ animal }}\">{{ animal|capitalize }}</a>"
+      },
+      {
+        "file": "src/aiogram_dialog/tools/web_preview.py",
+        "line": 87,
+        "text": "http://127.0.0.1:{PORT}/"
+      },
+      {
+        "file": "src/aiogram_dialog/tools/web_preview.py",
+        "line": 90,
+        "text": "http://127.0.0.1:{PORT}/transitions"
+      },
+      {
+        "file": "src/aiogram_dialog/widgets/media/dynamic.py",
+        "line": 5,
+        "text": "https://github.com/SamWarden/aiogram_dialog_extras"
+      }
+    ],
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "local_import_candidates": [
+      "aiogram_dialog",
+      "example"
+    ],
+    "service_files": {
+      ".github/workflows/setup.yml": "# This workflow will install Python dependencies, run tests and lint with a single version of Python\n# For more information see: https://help.github.com/actions/language-and-framework-guides/using-python-with-github-actions\n\nname: CI\n\non:\n  push:\n    branches: [develop]\n    paths-ignore:\n      - \"docs/**\"\n  pull_request:\n    branches: [develop]\n    paths-ignore:\n      - \"docs/**\"\n\njobs:\n  cpython:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os:\n          - ubuntu-latest\n        python-version:\n          - \"3.8\"\n          - \"3.9\"\n          - \"3.10\"\n          - \"3.11\"\n          - \"3.12\"\n\n    steps:\n      - uses: actions/checkout@v2\n      - name: Set up Python ${{ matrix.python-version }} on ${{ matrix.os }}\n        uses: actions/setup-python@v5\n        with:\n          python-version: ${{ matrix.python-version }}\n\n      - name: Install dependencies\n        run: |\n          python -m pip install --upgrade pip\n          pip install . -r requirements_dev.txt\n          pip install diagrams\n\n      - name: Run flake8\n        run: |\n          python -m flake8 src/aiogram_dialog tests example\n\n      - name: Run tests\n        run: |\n          pytest\n\n      - name: Run vulture\n        run: |\n          python -m vulture src/aiogram_dialog --min-confidence 70\n",
+      "docs/conf.py": "# Configuration file for the Sphinx documentation builder.\n#\n# This file only contains a selection of the most common options. For a full\n# list see the documentation:\n# https://www.sphinx-doc.org/en/master/usage/configuration.html\n\n# -- Path setup --------------------------------------------------------------\n\n# If extensions (or modules to document with autodoc) are in another directory,\n# add these directories to sys.path here. If the directory is relative to the\n# documentation root, use os.path.abspath to make it absolute, like shown here.\n#\n# import os\n# import sys\n# sys.path.insert(0, os.path.abspath('.'))\n\nimport datetime\n\n# -- Project information -----------------------------------------------------\n\nproject = 'aiogram-dialog'\ncopyright = f'{datetime.date.today().year}, Tishka17'\nauthor = 'Tishka17'\nmaster_doc = 'index'\n\n# -- General configuration ---------------------------------------------------\n\n# Add any Sphinx extension module names here, as strings. They can be\n# extensions coming with Sphinx (named 'sphinx.ext.*') or your custom\n# ones.\nextensions = [\n    'sphinx.ext.autodoc',\n    'sphinx_copybutton',\n]\nautodoc_type_aliases = {\n}\nautodoc_typehints = 'description'\n\n# Add any paths that contain templates here, relative to this directory.\ntemplates_path = ['_templates']\n\n# List of patterns, relative to source directory, that match files and\n# directories to ignore when looking for source files.\n# This pattern also affects html_static_path and html_extra_path.\nexclude_patterns = []\n\n# -- Options for HTML output -------------------------------------------------\n\n# The theme to use for HTML and HTML Help pages.  See the documentation for\n# a list of builtin themes.\n#\nhtml_theme = 'furo'\n\n# Add any paths that contain custom static files (such as style sheets) here,\n# relative to this directory. They are copied after the builtin static files,\n# so a file named \"default.css\" will overwrite the builtin \"default.css\".\nhtml_static_path = ['_static']\n",
+      "docs/widgets/keyboard/list_group/example.py": "from aiogram import F\nfrom aiogram.filters.state import State, StatesGroup\nfrom aiogram_dialog import (\n    Window,\n    Dialog,\n)\nfrom aiogram_dialog.widgets.kbd import (\n    Url,\n    ListGroup,\n    SwitchTo,\n    Back,\n)\nfrom aiogram_dialog.widgets.text import Const, Format\n\n\nclass SG(StatesGroup):\n    main = State()\n    result = State()\n\n\nsuccess = F[\"products\"]\nfail = ~success\n\n\nasync def actions(**kwargs):\n    products = [\n        {\"id\": 1, \"name\": \"Ferrari\", \"category\": \"car\",\n         \"url\": \"https://www.ferrari.com/\"},\n        {\"id\": 2, \"name\": \"Detroit\", \"category\": \"game\",\n         \"url\": \"https://wikipedia.org/wiki/Detroit:_Become_Human\"},\n    ]\n    return {\n        \"products\": products,\n    }\n\n\ndialog = Dialog(\n    Window(\n        Const(\"Click find products to show a list of available products:\"),\n        SwitchTo(Const(\"Find products\"), id=\"search\", state=SG.result),\n        state=SG.main,\n    ),\n    Window(\n        Const(\"Searching results:\", when=success),\n        Const(\"Search did not return any results\", when=fail),\n        ListGroup(\n            Url(\n                Format(\"{item[name]} ({item[category]})\"),\n                Format(\"{item[url]}\"),\n                id=\"url\",\n            ),\n            id=\"select_search\",\n            item_id_getter=lambda item: item[\"id\"],\n            items=\"products\",\n        ),\n        Back(Const(\"Back\")),\n        state=SG.result,\n        getter=actions,\n    )\n)\n",
+      "docs/widgets/keyboard/url/example.py": "from aiogram_dialog.widgets.kbd import Url\nfrom aiogram_dialog.widgets.text import Const\n\ngo_btn = Url(\n    Const(\"Github\"),\n    Const('https://github.com/Tishka17/aiogram_dialog/'),\n)\n",
+      "docs/widgets/text/jinja/example.py": "from aiogram.filters.state import StatesGroup, State\n\nfrom aiogram_dialog import Window\nfrom aiogram_dialog.widgets.text import Jinja\n\n\nclass DialogSG(StatesGroup):\n    ANIMALS = State()\n\n\n# let's assume this is our window data getter\nasync def get_data(**kwargs):\n    return {\n        \"title\": \"Animals list\",\n        \"animals\": [\"cat\", \"dog\", \"my brother's tortoise\"]\n    }\n\n\nhtml_text = Jinja(\"\"\"\n<b>{{title}}</b>\n{% for animal in animals %}\n* <a href=\"https://yandex.ru/search/?text={{ animal }}\">{{ animal|capitalize }}</a>\n{% endfor %}\n\"\"\")\n\nwindow = Window(\n    html_text,\n    parse_mode=\"HTML\",  # do not forget to set parse mode\n    state=DialogSG.ANIMALS,\n    getter=get_data\n)\n",
+      "example/custom_media_url.py": "import asyncio\nimport logging\nimport os.path\nfrom io import BytesIO\nfrom typing import Union\n\n\nfrom aiogram import Bot, Dispatcher\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.types import BufferedInputFile, ContentType, InputFile, Message\nfrom PIL import Image, ImageDraw, ImageFont\n\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager, setup_dialogs,\n    StartMode, Window,\n)\nfrom aiogram_dialog.api.entities import MediaAttachment\nfrom aiogram_dialog.manager.message_manager import MessageManager\nfrom aiogram_dialog.widgets.kbd import Back, Next, Row\nfrom aiogram_dialog.widgets.media import StaticMedia\nfrom aiogram_dialog.widgets.text import Const\n\n\nsrc_dir = os.path.normpath(os.path.join(__file__, os.path.pardir))\n\nAPI_TOKEN = os.getenv(\"BOT_TOKEN\")\nCUSTOM_URL_PREFIX = \"my://\"\n\n\ndef draw(text) -> bytes:\n    logging.info(\"Draw image\")\n    img = Image.new(\"RGB\", (200, 100), 0x800000)\n    draw = ImageDraw.Draw(img)\n\n    fontsize = 40\n    try:\n        font = ImageFont.truetype(\"FreeSans.ttf\", size=fontsize)\n    except OSError:\n        font = ImageFont.truetype(\"arial.ttf\", size=fontsize)\n    width = font.getlength(text)\n    draw.text((100 - width / 2, 10), str(text), font=font)\n\n    io = BytesIO()\n    img.save(io, \"PNG\")\n    io.seek(0)\n    return io.read()\n\n\nclass DialogSG(StatesGroup):\n    custom = State()\n    custom2 = State()\n    normal = State()\n\n\nclass CustomMessageManager(MessageManager):\n    async def get_media_source(\n        self, media: MediaAttachment, bot: Bot,\n    ) -> Union[InputFile, str]:\n        if media.file_id:\n            return await super().get_media_source(media, bot)\n        if media.url and media.url.startswith(CUSTOM_URL_PREFIX):\n            text = media.url[len(CUSTOM_URL_PREFIX):]\n            return BufferedInputFile(draw(text), f\"{text}.png\")\n        return await super().get_media_source(media, bot)\n\n\ndialog = Dialog(\n    Window(\n        Const(\"Custom image:\"),\n        StaticMedia(\n            url=\"my://text\",\n            type=ContentType.PHOTO,\n        ),\n        Next(),\n        state=DialogSG.custom,\n    ),\n    Window(\n        Const(\"Another custom image:\"),\n        StaticMedia(\n            url=\"my://another\",\n            type=ContentType.PHOTO,\n        ),\n        Row(Back(), Next()),\n        state=DialogSG.custom2,\n    ),\n    Window(\n        Const(\"Normal image:\"),\n        StaticMedia(\n            path=os.path.join(src_dir, \"python_logo.png\"),\n            type=ContentType.PHOTO,\n        ),\n        Back(),\n        state=DialogSG.normal,\n    ),\n)\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    # it is important to reset stack because user wants to restart everything\n    await dialog_manager.start(DialogSG.custom, mode=StartMode.RESET_STACK)\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    bot = Bot(token=API_TOKEN)\n\n    dp = Dispatcher()\n    dp.message.register(start, CommandStart())\n    dp.include_router(dialog)\n    setup_dialogs(dp, message_manager=CustomMessageManager())\n\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+      "example/input_media_group.py": "import asyncio\nimport logging\nimport os\n\nfrom aiogram import Bot, Dispatcher, F\nfrom aiogram.enums import ContentType\nfrom aiogram.filters import CommandStart\nfrom aiogram.fsm.state import State, StatesGroup\nfrom aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation\nfrom aiogram.types import CallbackQuery, Message\n\nfrom aiogram_dialog import (\n    Dialog, DialogManager, setup_dialogs, StartMode, Window,\n)\nfrom aiogram_dialog.api.entities import MediaAttachment, MediaId\nfrom aiogram_dialog.widgets.common import ManagedScroll\nfrom aiogram_dialog.widgets.input import MessageInput\nfrom aiogram_dialog.widgets.kbd import Button, Group, NumberedPager, StubScroll\nfrom aiogram_dialog.widgets.media import DynamicMedia\nfrom aiogram_dialog.widgets.text import Const, Format\n\n\nclass Medias(StatesGroup):\n    start = State()\n\n\nasync def on_input_photo(\n    message: Message,\n    widget: MessageInput,\n    dialog_manager: DialogManager,\n):\n    dialog_manager.dialog_data.setdefault(\"photos\", []).append(\n        (message.photo[-1].file_id, message.photo[-1].file_unique_id),\n    )\n\n\nasync def on_delete(\n        callback: CallbackQuery, widget: Button, dialog_manager: DialogManager,\n):\n    scroll: ManagedScroll = dialog_manager.find(\"pages\")\n    media_number = await scroll.get_page()\n    photos = dialog_manager.dialog_data.get(\"photos\", [])\n    del photos[media_number]\n    if media_number > 0:\n        await scroll.set_page(media_number - 1)\n\n\nasync def getter(dialog_manager: DialogManager, **kwargs) -> dict:\n    scroll: ManagedScroll = dialog_manager.find(\"pages\")\n    media_number = await scroll.get_page()\n    photos = dialog_manager.dialog_data.get(\"photos\", [])\n    if photos:\n        photo = photos[media_number]\n        media = MediaAttachment(\n            file_id=MediaId(*photo),\n            type=ContentType.PHOTO,\n        )\n    else:\n        media = MediaAttachment(\n            url=\"https://upload.wikimedia.org/wikipedia/commons/thumb/d/d1/Image_not_available.png/800px-Image_not_available.png?20210219185637\",  # noqa: E501\n            type=ContentType.PHOTO,\n        )\n    return {\n        \"media_count\": len(photos),\n        \"media_number\": media_number + 1,\n        \"media\": media,\n    }\n\n\ndialog = Dialog(Window(\n    Const(\"Send media\"),\n    DynamicMedia(selector=\"media\"),\n    StubScroll(id=\"pages\", pages=\"media_count\"),\n    Group(\n        NumberedPager(scroll=\"pages\", when=F[\"pages\"] > 1),\n        width=8,\n    ),\n    Button(\n        Format(\"🗑️ Delete photo #{media_number}\"),\n        id=\"del\",\n        on_click=on_delete,\n        when=\"media_count\",\n        # Alternative F['media_count']\n    ),\n    MessageInput(content_types=[ContentType.PHOTO], func=on_input_photo),\n    getter=getter,\n    state=Medias.start,\n))\n\n\nasync def start(message: Message, dialog_manager: DialogManager):\n    await dialog_manager.start(Medias.start, mode=StartMode.RESET_STACK)\n\n\nasync def main():\n    # real main\n    logging.basicConfig(level=logging.INFO)\n    storage = MemoryStorage()\n    bot = Bot(token=os.getenv(\"BOT_TOKEN\"))\n    dp = Dispatcher(storage=storage, events_isolation=SimpleEventIsolation())\n    dp.include_router(dialog)\n\n    dp.message.register(start, CommandStart())\n    setup_dialogs(dp)\n    await dp.start_polling(bot)\n\n\nif __name__ == '__main__':\n    asyncio.run(main())\n",
+      "src/aiogram_dialog/tools/web_preview.py": "import asyncio\nimport importlib\nimport inspect\nimport os.path\nimport sys\nfrom concurrent.futures import ProcessPoolExecutor\nfrom tempfile import NamedTemporaryFile\n\nfrom aiohttp import web\n\nfrom aiogram_dialog.tools.preview import render_preview_content\nfrom aiogram_dialog.tools.transitions import render_transitions\n\n\ndef removesuffix(s, suffix):\n    if s.endswith(suffix):\n        return s[:-len(suffix)]\n    return s\n\n\nclass Renderer:\n    def __init__(self, app_module, dialogs_router):\n        self.app_module = app_module\n        self.dialogs_router = dialogs_router\n\n    async def _get_router(self):\n        app_module = importlib.import_module(self.app_module)\n        raw_router = getattr(app_module, self.dialogs_router)\n        if inspect.iscoroutinefunction(raw_router):\n            router = await raw_router()\n        elif inspect.isfunction(raw_router):\n            router = raw_router()\n        else:\n            router = raw_router\n        return router\n\n    async def _load_preview(self):\n        router = await self._get_router()\n        return await render_preview_content(router, simulate_events=True)\n\n    async def _load_transitions(self, path: str):\n        router = await self._get_router()\n        name = removesuffix(path, \".png\")\n        render_transitions(router, filename=name)\n\n    def load_preview(self):\n        return asyncio.run(self._load_preview())\n\n    def load_transitions(self, path):\n        return asyncio.run(self._load_transitions(path))\n\n\nclass Controller:\n    def __init__(self, app_module, dialogs_router):\n        self.renderer = Renderer(app_module, dialogs_router)\n\n    async def preview(self, _request):\n        loop = asyncio.get_event_loop()\n        with ProcessPoolExecutor(max_workers=1) as executor:\n            text = await loop.run_in_executor(\n                executor, self.renderer.load_preview,\n            )\n        return web.Response(\n            text=text,\n            headers={\"Content-Type\": \"text/html\"},\n        )\n\n    async def transitions(self, _request):\n        loop = asyncio.get_event_loop()\n        with NamedTemporaryFile(suffix=\".png\") as f:\n            with ProcessPoolExecutor(max_workers=1) as executor:\n                await loop.run_in_executor(\n                    executor, self.renderer.load_transitions, f.name,\n                )\n            return web.Response(\n                body=f.read(),\n                headers={\"Content-Type\": \"image/png\"},\n            )\n\n\nPORT = 9876\nINTRO = f\"\"\"\nAiogram Dialog\n====================\n\nHTML preview:\nhttp://127.0.0.1:{PORT}/\n\nPNG transitions diagram:\nhttp://127.0.0.1:{PORT}/transitions\n\n======================\n\"\"\"\n\n\ndef disable_print(*_args, **_kwargs):\n    pass\n\n\ndef main():\n    path, _, app_spec = sys.argv[1].rpartition(os.path.sep)\n    if path:\n        sys.path.append(path)\n    else:\n        sys.path.append(os.curdir)\n    app_module, dialogs_router = app_spec.split(\":\")\n    controller = Controller(app_module, dialogs_router)\n    routes = web.RouteTableDef()\n    routes.get(\"/transitions\")(controller.transitions)\n    routes.get(\"/\")(controller.preview)\n\n    app = web.Application()\n    app.add_routes(routes)\n    print(INTRO)  # noqa: T201\n    web.run_app(app, port=PORT, print=disable_print)\n",
+      "src/aiogram_dialog/widgets/media/dynamic.py": "\"\"\"\nDynamic media.\n\nOriginally developed in aiogram-dialog-extras project\nhttps://github.com/SamWarden/aiogram_dialog_extras\n\"\"\"\n\nfrom operator import itemgetter\nfrom typing import Callable, Optional, Union\n\nfrom aiogram_dialog import DialogManager\nfrom aiogram_dialog.api.entities import MediaAttachment\nfrom aiogram_dialog.widgets.common import WhenCondition\nfrom aiogram_dialog.widgets.media import Media\n\nMediaSelector = Callable[[dict], MediaAttachment]\n\n\nclass DynamicMedia(Media):\n    def __init__(\n            self,\n            selector: Union[str, MediaSelector],\n            when: WhenCondition = None,\n    ):\n        super().__init__(when=when)\n        if isinstance(selector, str):\n            self.selector: MediaSelector = itemgetter(selector)\n        else:\n            self.selector = selector\n\n    async def _render_media(\n            self, data: dict, manager: DialogManager,\n    ) -> Optional[MediaAttachment]:\n        media: Optional[MediaAttachment] = self.selector(data)\n        return media\n",
+      "tests/widgets/kbd/test_url.py": "import pytest\n\nfrom aiogram_dialog.widgets.kbd import Url\nfrom aiogram_dialog.widgets.text import Const\n\n\n@pytest.mark.asyncio\nasync def test_render_url(mock_manager) -> None:\n    url = Url(\n        Const(\"Github\"),\n        Const(\"https://github.com/Tishka17/aiogram_dialog/\"),\n    )\n\n    keyboard = await url.render_keyboard(data={}, manager=mock_manager)\n\n    assert keyboard[0][0].text == \"Github\"\n    assert keyboard[0][0].url == \"https://github.com/Tishka17/aiogram_dialog/\"\n",
+      "tests/widgets/text/test_jinja.py": "import pytest\n\nfrom aiogram_dialog import DialogManager\nfrom aiogram_dialog.widgets.text import Jinja\n\n\n@pytest.fixture()\ndef mock_manager(mock_manager) -> DialogManager:\n    mock_manager.middleware_data = {}\n    return mock_manager\n\n\n@pytest.mark.asyncio\nasync def test_render_jinja(mock_manager) -> None:\n    jinja = Jinja(\"\"\"\n<b>{{title}}</b>\n{% for animal in animals %}\n* <a href=\"https://yandex.ru/search/?text={{ animal }}\">{{ animal|capitalize }}</a>\n{% endfor %}\n\"\"\")  # noqa: E501\n\n    data = {\n        \"title\": \"Animals list\",\n        \"animals\": [\"cat\", \"dog\", \"my brother's tortoise\"],\n    }\n\n    rendered_text = await jinja.render_text(\n        data=data, manager=mock_manager,\n    )\n\n    assert rendered_text == \"\"\"\n<b>Animals list</b>\n* <a href=\"https://yandex.ru/search/?text=cat\">Cat</a>\n* <a href=\"https://yandex.ru/search/?text=dog\">Dog</a>\n* <a href=\"https://yandex.ru/search/?text=my brother&#39;s tortoise\">My brother&#39;s tortoise</a>\n\"\"\"  # noqa: E501\n"
+    },
+    "runtime_files": {
+      ".github/workflows/setup.yml": "# This workflow will install Python dependencies, run tests and lint with a single version of Python\n# For more information see: https://help.github.com/actions/language-and-framework-guides/using-python-with-github-actions\n\nname: CI\n\non:\n  push:\n    branches: [develop]\n    paths-ignore:\n      - \"docs/**\"\n  pull_request:\n    branches: [develop]\n    paths-ignore:\n      - \"docs/**\"\n\njobs:\n  cpython:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os:\n          - ubuntu-latest\n        python-version:\n          - \"3.8\"\n          - \"3.9\"\n          - \"3.10\"\n          - \"3.11\"\n          - \"3.12\"\n\n    steps:\n      - uses: actions/checkout@v2\n      - name: Set up Python ${{ matrix.python-version }} on ${{ matrix.os }}\n        uses: actions/setup-python@v5\n        with:\n          python-version: ${{ matrix.python-version }}\n\n      - name: Install dependencies\n        run: |\n          python -m pip install --upgrade pip\n          pip install . -r requirements_dev.txt\n          pip install diagrams\n\n      - name: Run flake8\n        run: |\n          python -m flake8 src/aiogram_dialog tests example\n\n      - name: Run tests\n        run: |\n          pytest\n\n      - name: Run vulture\n        run: |\n          python -m vulture src/aiogram_dialog --min-confidence 70\n",
+      "Makefile": "# Minimal makefile for Sphinx documentation\n#\n\n# You can set these variables from the command line, and also\n# from the environment for the first two.\nSPHINXOPTS    ?=\nSPHINXBUILD   ?= sphinx-build\nSOURCEDIR     = docs\nBUILDDIR      = build\n\n# Put it first so that \"make\" without argument is like \"make help\".\nhelp:\n\t@$(SPHINXBUILD) -M help \"$(SOURCEDIR)\" \"$(BUILDDIR)\" $(SPHINXOPTS) $(O)\n\n.PHONY: help Makefile\n\n# Catch-all target: route all unknown targets to Sphinx using the new\n# \"make mode\" option.  $(O) is meant as a shortcut for $(SPHINXOPTS).\n%: Makefile\n\t@$(SPHINXBUILD) -M $@ \"$(SOURCEDIR)\" \"$(BUILDDIR)\" $(SPHINXOPTS) $(O)\n",
+      "pyproject.toml": "[build-system]\nrequires = [\"setuptools>=66.0\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[tool.setuptools]\ninclude-package-data = true\n\n[tool.setuptools.packages.find]\nwhere = [\"src\"]\n\n[project]\nname = \"aiogram_dialog\"\nversion = \"2.1.0\"\nreadme = \"README.md\"\nauthors = [\n    { name = \"Andrey Tikhonov\", email = \"17@itishka.org\" },\n]\nlicense = { text = \"Apache-2.0\" }\ndescription = \"Telegram bot UI framework on top of aiogram\"\nrequires-python = \">=3.8\"\nclassifiers = [\n    \"Programming Language :: Python :: 3\",\n    \"Intended Audience :: Developers\",\n    \"License :: OSI Approved :: Apache Software License\",\n    \"Operating System :: OS Independent\",\n]\ndependencies = [\n    'aiogram>=3.0.0',\n    'jinja2',\n    'cachetools>=4.0.0,<6.0.0',\n    'magic_filter',\n]\n[project.optional-dependencies]\ntools = [\n    \"diagrams\",\n    \"aiohttp\",\n]\n[project.urls]\n\"Homepage\" = \"https://github.com/tishka17/aiogram_dialog\"\n\"Documentation\" = \"https://aiogram-dialog.readthedocs.org\"\n\"Bug Tracker\" = \"https://github.com/tishka17/aiogram_dialog/issues\"\n\n[project.scripts]\naiogram-dialog-preview = \"aiogram_dialog.tools.web_preview:main\"\n\n[tool.coverage.run]\nbranch = true\nrelative_files = true\ninclude = [\"src/**\"]\n",
+      "tests/widgets/conftest.py": "from unittest.mock import MagicMock, Mock\n\nimport pytest\nfrom aiogram.fsm.state import State\n\nfrom aiogram_dialog import DialogManager\nfrom aiogram_dialog.api.entities import Context\n\n\n@pytest.fixture()\ndef mock_manager() -> DialogManager:\n    manager = MagicMock()\n    context = Context(\n        dialog_data={},\n        start_data={},\n        widget_data={},\n        state=State(),\n        _stack_id=\"_stack_id\",\n        _intent_id=\"_intent_id\",\n    )\n    manager.current_context = Mock(side_effect=lambda: context)\n    return manager\n"
+    },
+    "documentation_files": {
+      "README.md": "# Aiogram Dialog\n\n[![PyPI version](https://badge.fury.io/py/aiogram-dialog.svg)](https://badge.fury.io/py/aiogram-dialog)\n[![Doc](https://readthedocs.org/projects/aiogram-dialog/badge/?version=latest&style=flat)](https://aiogram-dialog.readthedocs.io)\n[![downloads](https://img.shields.io/pypi/dm/aiogram_dialog.svg)](https://pypistats.org/packages/aiogram_dialog)\n[![license](https://img.shields.io/github/license/Tishka17/aiogram_dialog.svg)](https://github.com/Tishka17/aiogram_dialog/blob/master/LICENSE)\n[![license](https://img.shields.io/badge/💬-Telegram-blue)](https://t.me/aiogram_dialog)\n\n#### Version status:\n* v2.x - actual release, supports aiogram v3.x\n* v1.x - old release, supports aiogram v2.x, critical fix only\n\n### About \n`aiogram-dialog` is a framework for developing interactive messages and menus in your telegram bot like a normal GUI application.  \n \nIt is inspired by ideas of Android SDK and other tools.\n\nMain ideas are:\n* **split data retrieving, rendering and action processing** - you need nothing to do for showing same content after some actions, also you can show same data in multiple ways. \n* **reusable widgets**  - you can create calendar or multiselect at any point of your application without copy-pasting its internal logic  \n* **limited scope of context** - any dialog keeps some data until closed, multiple opened dialogs process their data separately\n\nDesigning you bot with `aiogram-dialog` you **think about user**, what he sees and what he does. Then you split this vision into reusable parts and design your bot combining dialogs, widows and widgets. By this moment you can review interface and add your core logic. \n\nMany components are ready for use, but you can extend and add your own widgets and even core features. \n\nFor more details see [documentation](https://aiogram-dialog.readthedocs.io) and [examples](example)\n\n### Supported features:\n* Rich text rendering using `format` function or `Jinja2` template engine. \n* Automatic message updating after user actions\n* Multiple independent dialog stacks with own data storage and transitions\n* Inline keyboard widgets like `SwitchTo`, `Start`, `Cancel` for state switching, `Calendar` for date selection and others. \n* Stateful widgets: `Checkbox`, `Multiselect`, `Counter`, `TextInput`. They record user actions and allow you to retrieve this data later. \n* Multiple buttons layouts including simple grouping (`Group`, `Column`), page scrolling (`ScrollingGroup`), repeating of same buttons for list of data (`ListGroup`). \n* Sending media (like photo or video) with fileid caching and handling switching to/from message with no media. \n* Different rules of transitions between windows/dialogs like keeping only one dialog on top of stack or force sending enw message instead of updating one. \n* Offline HTML-preview for messages and transitions diagram. They can be used to check all states without emulating real use cases or exported for demonstration purposes. \n\n\n### Usage\n\nExample below is suitable for aiogram_dialog v2.x and aiogram v3.x\n\n#### Declaring Window\n\nEach window consists of:\n\n* Text widgets. Render text of message.\n* Keyboard widgets. Render inline keyboard\n* Media widget. Renders media if need\n* Message handler. Called when user sends a message when window is shown\n* Data getter functions (`getter=`). They load data from any source which can be used in text/keyboard\n* State. Used when switching between windows\n\n**Info:** always create `State` inside `StatesGroup`\n\n\n```python\nfrom aiogram.fsm.state import StatesGroup, State\nfrom aiogram_dialog.widgets.text import Format, Const\nfrom aiogram_dialog.widgets.kbd import Button\nfrom aiogram_dialog import Window\n\n\nclass MySG(StatesGroup):\n    main = State()\n\n\nasync def get_data(**kwargs):\n    return {\"name\": \"world\"}\n\n\nWindow(\n    Format(\"Hello, {name}!\"),\n    Button(Const(\"Empty button\"), id=\"nothing\"),\n    state=MySG.main,\n    getter=get_data,\n)\n```\n\n### Declaring dialog\n\nWindow itself can do nothing, just prepares message. To use it you need dialog:\n\n```python\nfrom aiogram.fsm.state import StatesGroup, State\nfrom aiogram_dialog import Dialog, Window\n\n\nclass MySG(StatesGroup):\n    first = State()\n    second = State()\n\n\ndialog = Dialog(\n    Window(..., state=MySG.first),\n    Window(..., state=MySG.second),\n)\n```\n\n> **Info:** All windows in a dialog MUST have states from then same `StatesGroup`\n\nAfter creating a dialog you need to register it into the Dispatcher and set it up using the `setup_dialogs` function:\n\n```python\nfrom aiogram import Dispatcher\nfrom aiogram_dialog import setup_dialogs\n\n...\ndp = Dispatcher(storage=storage)  # create as usual\ndp.include_router(dialog)\nsetup_dialogs(dp)\n```\n\nThen start dialog when you are ready to use it. Dialog is started via `start` method of `DialogManager` instance. You\nshould provide corresponding state to switch into (usually it is state of first window in dialog).\n\nFor example in `/start` command handler:\n\n```python\nasync def user_start(message: Message, dialog_manager: DialogManager):\n    await dialog_manager.start(MySG.first, mode=StartMode.RESET_STACK)\n\ndp.message.register(user_start, CommandStart())\n```\n\n> **Info:** Always set `mode=StartMode.RESET_STACK` in your top level start command. Otherwise, dialogs are stacked just as they do\non your mobile phone, so you can reach stackoverflow error\n"
+    },
+    "local_service_urls": [],
+    "service_requirements": [],
+    "static_imports": {
+      "aiogram_dialog": 478,
+      "aiogram": 240,
+      "typing": 91,
+      "pytest": 24,
+      "logging": 21,
+      "abc": 19,
+      "asyncio": 16,
+      "os": 14,
+      "operator": 12,
+      "bot_dialogs": 10,
+      "datetime": 9,
+      "unittest": 8,
+      "dataclasses": 8,
+      "magic_filter": 6,
+      "enum": 6,
+      "importlib": 3,
+      "__future__": 3,
+      "fluent": 2,
+      "i18n_format": 2,
+      "calendar": 2,
+      "pathlib": 2,
+      "copy": 2,
+      "uuid": 2,
+      "re": 2,
+      "jinja2": 2,
+      "diagrams": 2,
+      "io": 1,
+      "PIL": 1,
+      "i18n_middleware": 1,
+      "babel": 1,
+      "redis": 1,
+      "random": 1,
+      "string": 1,
+      "time": 1,
+      "pydantic": 1,
+      "cachetools": 1,
+      "contextvars": 1,
+      "html": 1,
+      "inspect": 1,
+      "sys": 1,
+      "concurrent": 1,
+      "tempfile": 1,
+      "aiohttp": 1,
+      "itertools": 1,
+      "warnings": 1
+    },
+    "external_commands": {},
+    "sampled_source_files": 222,
+    "total_source_files": 222,
+    "limitations": "Static import hints are sampled; optional, conditional, dynamic and platform imports require runtime interpretation.",
+    "remote_workflows": {},
+    "remote_actions": {},
+    "entry_candidate_discovery": {
+      "discovered": 5,
+      "returned": 5,
+      "truncated": false,
+      "discovery_truncated": false,
+      "discovery_limit": 512,
+      "omitted_candidates": [],
+      "continuation": "Call test_entry_recipes with a larger limit to inspect further discovered candidates."
+    },
+    "selected_entry": {
+      "source": "github_actions",
+      "provider_context": {},
+      "file": ".github/workflows/setup.yml",
+      "job": "cpython",
+      "runs_on": "ubuntu-latest",
+      "container": null,
+      "post_validation": [],
+      "post_validation_evidence": [],
+      "discovered_test_steps": [
+        {
+          "ci_step_index": 5,
+          "name": "Run tests",
+          "command": "pytest",
+          "validation_command": "pytest",
+          "cwd": ".",
+          "source": {
+            "file": ".github/workflows/setup.yml",
+            "definition_step_index": 5,
+            "call_chain": [],
+            "original_run": "pytest\n",
+            "original_uses": ""
+          },
+          "execution": {
+            "kind": "native_python",
+            "blockers": []
+          }
+        }
+      ],
+      "runs_on_candidates": [],
+      "runner": "pytest",
+      "command": "pytest",
+      "required_setup_gaps": [],
+      "original_command": "pytest",
+      "citation_file": ".github/workflows/setup.yml",
+      "citation_commands": [
+        "pytest"
+      ],
+      "command_source": {
+        "file": ".github/workflows/setup.yml",
+        "definition_step_index": 5,
+        "call_chain": [],
+        "original_run": "pytest\n",
+        "original_uses": ""
+      },
+      "source_command": "pytest",
+      "matrix_values": {
+        "os": "ubuntu-latest",
+        "python-version": "3.8"
+      },
+      "env": {},
+      "unresolved_env": [],
+      "compose": [],
+      "install_commands": [
+        "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install . -r requirements_dev.txt",
+        "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install diagrams"
+      ],
+      "install_steps": [
+        {
+          "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install . -r requirements_dev.txt",
+          "cwd": ".",
+          "env": {},
+          "ci_step_index": 3
+        },
+        {
+          "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install diagrams",
+          "cwd": ".",
+          "env": {},
+          "ci_step_index": 3
+        }
+      ],
+      "manager_bootstraps": {
+        "pip": null
+      },
+      "system_packages": [],
+      "setup_actions": [
+        "actions/checkout@v2",
+        "actions/setup-python@v5"
+      ],
+      "source_requirements": {},
+      "python_runtime": {
+        "version": "3.8",
+        "architecture": "",
+        "file": ".github/workflows/setup.yml",
+        "ci_step_index": 2,
+        "source": "actions/setup-python"
+      },
+      "controller_resolutions": [
+        {
+          "gap": "unmodeled_action:actions/checkout@v2#step-1",
+          "kind": "controller_satisfied",
+          "resource": "source-checkout",
+          "checkout_path": ".",
+          "repository": "https://github.com/tishka17/aiogram_dialog.git",
+          "commit": "1e8acfff912c720e2eae28aeca32abf696976363",
+          "ref_binding": {
+            "mode": "default_source",
+            "inputs": {
+              "repository": "${{ github.repository }}",
+              "ref": "${{ github.sha }}"
+            },
+            "repository": "https://github.com/tishka17/aiogram_dialog.git",
+            "commit": "1e8acfff912c720e2eae28aeca32abf696976363",
+            "requested_version": "1e8acfff912c720e2eae28aeca32abf696976363",
+            "selectors": [],
+            "event_ref_equality_verified": false
+          },
+          "file": ".github/workflows/setup.yml",
+          "source_evidence": "actions/checkout@v2",
+          "rationale": "Replay the acquired fixed revision under the recorded source binding; historical event refs are not asserted equal. Verified source assets are retained; non-root destinations are materialized in an isolated CI workspace."
+        }
+      ],
+      "setup_order": {
+        "unmodeled_action:actions/checkout@v2#step-1": 1,
+        "unmodeled_action:actions/setup-python@v5#step-2": 2,
+        "unmodeled_run_step:Run flake8#step-4": 4
+      },
+      "setup_gap_evidence": {
+        "unmodeled_action:actions/checkout@v2#step-1": {
+          "file": ".github/workflows/setup.yml",
+          "definition_step_index": 1,
+          "call_chain": [],
+          "original_run": "",
+          "original_uses": "actions/checkout@v2",
+          "ci_step_index": 1,
+          "cwd": ".",
+          "uses": "actions/checkout@v2",
+          "with": {},
+          "needs": []
+        },
+        "unmodeled_action:actions/setup-python@v5#step-2": {
+          "file": ".github/workflows/setup.yml",
+          "definition_step_index": 2,
+          "call_chain": [],
+          "original_run": "",
+          "original_uses": "actions/setup-python@v5",
+          "ci_step_index": 2,
+          "cwd": ".",
+          "uses": "actions/setup-python@v5",
+          "with": {
+            "python-version": "3.8"
+          },
+          "needs": []
+        },
+        "unmodeled_run_step:Run flake8#step-4": {
+          "file": ".github/workflows/setup.yml",
+          "definition_step_index": 4,
+          "call_chain": [],
+          "original_run": "python -m flake8 src/aiogram_dialog tests example\n",
+          "original_uses": "",
+          "ci_step_index": 4,
+          "cwd": ".",
+          "run": "python -m flake8 src/aiogram_dialog tests example\n",
+          "env": {},
+          "shell": "bash"
+        }
+      },
+      "ancillary_steps": [],
+      "services": {},
+      "runtime_services": [],
+      "service_checks": {},
+      "cwd": ".",
+      "semantic_gaps": [
+        "complex_matrix",
+        "unmodeled_run_step:Run flake8#step-4"
+      ],
+      "test_scope_coverage": {
+        "status": "complete",
+        "basis": "static_repository_test_paths",
+        "paths": [
+          "."
+        ],
+        "missing_paths": [],
+        "discovery_complete": true,
+        "test_file_count": 25,
+        "member_count": 1
+      },
+      "test_intent": "confirmed",
+      "assessment": {
+        "structural_blockers": [],
+        "eligible": true,
+        "preparation_classifications": [],
+        "preparation_blockers": [],
+        "preparation_unknowns": [],
+        "selectable": true
+      },
+      "candidate_id": "entry-1",
+      "preflight": {
+        "remaining_gaps": [],
+        "blockers": [],
+        "initial_plan_gaps": [],
+        "execution_sha256": "4b80125986eb4ef52df403195f6ceb095474efac03adcc2f0b053dc291a2b8eb"
+      }
+    },
+    "entry_locked": true,
+    "entry_resolution_pending": false,
+    "runtime_variants": {
+      "selected_candidate_id": "entry-1",
+      "recipe_sha256": "96bb1773090f6a7eafd1b96b617b3cc7f5fc6895e9fea36f812adcc7e5f79696",
+      "variants": [
+        {
+          "version": "3.8",
+          "candidate_id": "entry-1",
+          "execution_sha256": "4b80125986eb4ef52df403195f6ceb095474efac03adcc2f0b053dc291a2b8eb"
+        },
+        {
+          "version": "3.9",
+          "candidate_id": "entry-2",
+          "execution_sha256": "cde7edbe4aa392982b286aeafddb673d2946d61bfbb31cb51de7034bc07c5bbb"
+        },
+        {
+          "version": "3.10",
+          "candidate_id": "entry-3",
+          "execution_sha256": "c6df9077e03b7fe7e28c0bd781d0cf3d44d0cac274aaa5b1ece26fb281e93329"
+        },
+        {
+          "version": "3.11",
+          "candidate_id": "entry-4",
+          "execution_sha256": "f056dcc2447bc3fc4dedcfd3dbfcfac99fe9a60ede4ad9687948d383a8995e94"
+        },
+        {
+          "version": "3.12",
+          "candidate_id": "entry-5",
+          "execution_sha256": "cbc44dcb1166b8f36f83651bc7fd9433fc5d9a7130ff6ff8580c2a74e149bbfe"
+        }
+      ]
+    },
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "pytest",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    }
+  },
+  "coverage": {
+    "text_chars": 100000,
+    "text_budget": 100000,
+    "truncated_files": [
+      "example/mega/bot_dialogs/calendar.py"
+    ],
+    "skipped_large_or_unreadable": []
+  },
+  "diagnostics": [],
+  "source_assets": {
+    "git_lfs": []
+  },
+  "hypothesis": {
+    "python": {
+      "requires_python": ">=3.8",
+      "version_hint": null,
+      "ci_versions": [
+        "3.8",
+        "3.9",
+        "3.10",
+        "3.11",
+        "3.12"
+      ]
+    },
+    "manager_candidates": [
+      {
+        "name": "pip",
+        "confidence": "fallback",
+        "reason": "universal Python fallback"
+      }
+    ],
+    "installable_project": true,
+    "requirements_files": [
+      "requirements_dev.txt",
+      "requirements_doc.txt"
+    ],
+    "test": {
+      "runner": "pytest",
+      "roots": [
+        "tests"
+      ],
+      "runner_evidence": [
+        {
+          "file": ".github/workflows/setup.yml",
+          "line": 49,
+          "runner": "pytest"
+        }
+      ]
+    },
+    "principle": "Prefer repository-authored constraints first; use runtime failures to revise only the uncertain parts."
+  },
+  "requirement_graph": {
+    "schema_version": 1,
+    "nodes": [
+      {
+        "id": "interpreter:python",
+        "kind": "interpreter",
+        "value": ">=3.8",
+        "source": "pyproject.toml:[project]",
+        "confidence": "explicit",
+        "required_by": [
+          "project"
+        ]
+      },
+      {
+        "id": "validation:cpython",
+        "kind": "validation",
+        "value": "pytest",
+        "source": ".github/workflows/setup.yml",
+        "confidence": "explicit",
+        "required_by": [
+          "ready_verdict"
+        ]
+      }
+    ]
+  },
+  "source": {
+    "repository": "https://github.com/tishka17/aiogram_dialog.git",
+    "requested_version": "1e8acfff912c720e2eae28aeca32abf696976363",
+    "commit": "1e8acfff912c720e2eae28aeca32abf696976363",
+    "warnings": [
+      "Shallow exact-ref checkout: history-dependent setuptools-scm versions may need explicit version configuration."
+    ],
+    "submodules": {
+      "initialized": false,
+      "recursive": false,
+      "requested": false,
+      "source": "none"
+    },
+    "git_history": {
+      "complete": false,
+      "tags_complete": false,
+      "scm_required": false,
+      "ci_requirements": {
+        "complete": false,
+        "tags": false,
+        "submodules": false,
+        "recursive_submodules": false,
+        "sources": []
+      },
+      "acquisition": {
+        "status": "not_needed",
+        "mandatory": false,
+        "commit": "1e8acfff912c720e2eae28aeca32abf696976363",
+        "requested_complete": false,
+        "requested_tags": false
+      }
+    },
+    "host_architecture": "arm64",
+    "target_platform_source": "github_actions",
+    "target_platform_detail": ".github/workflows/setup.yml:cpython runs-on='ubuntu-latest'",
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "pytest",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    },
+    "ci_semantic_gaps": [
+      "complex_matrix",
+      "unmodeled_run_step:Run flake8#step-4"
+    ],
+    "required_setup_gaps": [],
+    "recipe_resolution": {
+      "status": "resolved",
+      "selected": {
+        "source": "github_actions",
+        "file": ".github/workflows/setup.yml",
+        "job": "cpython",
+        "command": "pytest",
+        "cwd": "."
+      },
+      "scope_changes_during_repair": false,
+      "test_scope_coverage": {
+        "status": "complete",
+        "basis": "static_repository_test_paths",
+        "paths": [
+          "."
+        ],
+        "missing_paths": [],
+        "discovery_complete": true,
+        "test_file_count": 25,
+        "member_count": 1
+      },
+      "test_scope_members": [],
+      "controller_resolutions": [
+        {
+          "gap": "unmodeled_action:actions/checkout@v2#step-1",
+          "kind": "controller_satisfied",
+          "resource": "source-checkout",
+          "checkout_path": ".",
+          "repository": "https://github.com/tishka17/aiogram_dialog.git",
+          "commit": "1e8acfff912c720e2eae28aeca32abf696976363",
+          "ref_binding": {
+            "mode": "default_source",
+            "inputs": {
+              "repository": "${{ github.repository }}",
+              "ref": "${{ github.sha }}"
+            },
+            "repository": "https://github.com/tishka17/aiogram_dialog.git",
+            "commit": "1e8acfff912c720e2eae28aeca32abf696976363",
+            "requested_version": "1e8acfff912c720e2eae28aeca32abf696976363",
+            "selectors": [],
+            "event_ref_equality_verified": false
+          },
+          "file": ".github/workflows/setup.yml",
+          "source_evidence": "actions/checkout@v2",
+          "rationale": "Replay the acquired fixed revision under the recorded source binding; historical event refs are not asserted equal. Verified source assets are retained; non-root destinations are materialized in an isolated CI workspace."
+        }
+      ],
+      "gap_classifications": [],
+      "remaining_gaps": []
+    },
+    "dependency_profile": {},
+    "dns_selection": {
+      "mode": "auto",
+      "source": "host_dns_configuration",
+      "hostnames": [
+        "pypi.org"
+      ],
+      "target_source": "package_index_control",
+      "selected": [
+        "202.120.80.2"
+      ],
+      "attempts": [
+        {
+          "server": "198.18.0.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-acb19c52042983c6.invalid",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "198.18.0.23",
+                    "is_global": false,
+                    "synthetic_range": true
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "198.18.0.23",
+                        "is_global": false,
+                        "synthetic_range": true
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-acb19c52042983c6.invalid",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "not_attempted",
+                "answers": []
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "not_attempted",
+                "answers": []
+              }
+            ],
+            "findings": [
+              "synthetic_address"
+            ],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "198.18.0.2"
+            ],
+            "duration_seconds": 0.003,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-10-28T03:52:38.858492085Z",
+              "FinishedAt": "2026-10-28T03:52:39.405750919Z"
+            },
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-tishka17/logs/run.log",
+            "controller_command": "dns-auto-1-1"
+          }
+        },
+        {
+          "server": "202.120.80.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-d28a1706e78bf216.invalid",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "151.101.0.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.128.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.192.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.64.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "151.101.0.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.128.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.192.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.64.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-d28a1706e78bf216.invalid",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "2a04:4e42:400::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:200::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:600::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "2a04:4e42:400::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:200::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:600::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "findings": [],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "202.120.80.2"
+            ],
+            "duration_seconds": 0.195,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-10-28T03:52:39.601173211Z",
+              "FinishedAt": "2026-10-28T03:52:40.306718711Z"
+            },
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-tishka17/logs/run.log",
+            "controller_command": "dns-auto-2-1"
+          }
+        }
+      ],
+      "scope": "test_container_dns_preflight",
+      "retry_policy": {
+        "scope": "transient_queries_in_same_probe",
+        "query_attempts": 3,
+        "query_timeouts_seconds": [
+          0.75,
+          1.5,
+          3.0
+        ],
+        "total_seconds": 60
+      },
+      "causality": "DNS checks do not prove application connectivity or passing tests",
+      "candidates": [
+        "198.18.0.2",
+        "202.120.80.2",
+        "202.120.81.2"
+      ],
+      "probe_provenance": {
+        "runtime_id": "186f0adc50504d71b2ccafa3d54e12ad",
+        "version": "0.21.159",
+        "source": "execution/runtime_probe.py",
+        "sha256": "b56409b215ec767c576ac525769a8acf2eceef3cebce393a9a82e39ebd3dc9a4",
+        "bytes": 498650,
+        "origin": "package_import_snapshot"
+      },
+      "status": "verified"
+    },
+    "runtime_contract": {
+      "schema_version": 3,
+      "platform": "linux/amd64",
+      "github_api_auth": {
+        "enabled": true,
+        "host": "api.github.com",
+        "mechanism": "netrc"
+      },
+      "policy": {
+        "test_network": "bridge",
+        "memory": "8g",
+        "cpus": 8.0,
+        "pids_limit": 1024,
+        "test_timeout": 3600,
+        "collection_timeout": 600,
+        "test_dns": [
+          "202.120.80.2"
+        ]
+      },
+      "test_timeout_policy": {
+        "version": 3,
+        "default_seconds": 120,
+        "extended_seconds": 1000,
+        "initial_extensions_per_test": 1,
+        "evidence": [
+          "test_process_data_file_progress",
+          "test_thread_computation_progress",
+          "test_http_response_body_progress"
+        ],
+        "http_transfer": {
+          "evidence": "test_http_response_body_progress",
+          "renewal_seconds": 120,
+          "maximum_test_seconds": 3600,
+          "minimum_bytes_per_sample": 65536,
+          "requires_matching_owner_and_response": true,
+          "bounded_by_suite": true
+        },
+        "sample_interval_seconds": 5.0,
+        "recent_window_seconds": 15.0,
+        "minimum_bytes": 65536,
+        "computation_history_seconds": 60.0,
+        "computation_min_cpu_ratio": 0.1,
+        "computation_min_locations": 3,
+        "computation_max_samples": 32,
+        "maximum_extended_tests": 100,
+        "outer_deadlines_retained": true
+      },
+      "test": {
+        "python": "/opt/venv/bin/python",
+        "cwd": ".",
+        "roots": [
+          "tests"
+        ],
+        "imports": [],
+        "runner": "command",
+        "command": "pytest",
+        "per_test_timeout": 120,
+        "env": {},
+        "services": []
+      }
+    },
+    "source_symlinks": {
+      "policy": "preserve-no-follow-v1",
+      "count": 0,
+      "links": [],
+      "external_targets_read": false,
+      "blocking": false
+    },
+    "builder_runtime": {
+      "version": "0.21.159",
+      "runtime_id": "186f0adc50504d71b2ccafa3d54e12ad",
+      "process_id": 61248,
+      "source_sha256": "7d0fdd8bff6e33dccd50ff7384da0527b7465337ac3a57825bdaa8733c393ee7",
+      "source_hash_scope": "package_import_snapshot",
+      "probe_sha256": "b56409b215ec767c576ac525769a8acf2eceef3cebce393a9a82e39ebd3dc9a4",
+      "probe_hash_scope": "package_import_snapshot; delivered harness hashes are recorded separately",
+      "loaded_code_sha256": "320d2a31dba75245217133821e4e546495513e3e53973158b9ccb4d93e5211ac",
+      "loaded_source_state": "matches_startup_snapshot",
+      "module_execution_count": 157,
+      "disk_source_sha256": "7d0fdd8bff6e33dccd50ff7384da0527b7465337ac3a57825bdaa8733c393ee7",
+      "disk_version": "0.21.159",
+      "disk_changed_since_startup": false,
+      "disk_changed_files": [],
+      "acceptance_policy": "three-layers-passing-v2",
+      "validation_hostname": "repo-env-validation"
+    },
+    "base_image": "python:3.8-slim-bookworm@sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f",
+    "platform": "linux/amd64",
+    "dockerfile_format": 6,
+    "provisioning_policy": {
+      "user": "0:0",
+      "exploration_no_new_privileges": true,
+      "scope": "bootstrap_installation_and_constructed_image",
+      "owner": "controller"
+    },
+    "plan_sha256": "c49151117b53b2e08b90626ee2cca83f4271db6f1aeacc9a0ff4e5b7a3656557",
+    "dockerfile_sha256": "7ff478b87e18a9ac4d52e9d378256c82a8dc1529da065792814167172c1c53ba",
+    "source_manifest_sha256": "0032434804707aca7f905d0345f4013e2650237d9ae5b8ee2b167d1585f790e3",
+    "harness_delivery": "controller_temporary_copy",
+    "runtime_contract_sha256": "64e6db966d49b414417042e941ff6f91370e3b44abd684d04e36e247d1a6388a",
+    "approved_wheel_recipes": {},
+    "resolved_manifest_sha256": "eca9969d606df48eedf6bddc6c4cba2416430505db318b8637e748e8e9a1281c",
+    "frozen_input_sha256": {
+      "constraints-5e9e782492abe769.txt": "681ad601eb262e4d56993693130e9d5e7f262e56b0f5c528bcfa980f5bf27e78",
+      "project-constraints.txt": "681ad601eb262e4d56993693130e9d5e7f262e56b0f5c528bcfa980f5bf27e78",
+      "wheels/setuptools-75.3.4-py3-none-any.whl": "2dd50a7f42dddfa1d02a36f275dbe716f38ed250224f609d35fb60a09593d93e",
+      "wheels/wheel-0.45.1-py3-none-any.whl": "708e7481cc80179af0e556bbf0cc00b8444c7321e2700b8d8580231d13017248"
+    },
+    "frozen_wheel_recipes": {
+      "83c3aad04ab02e98e08504feeffe4db63a54c88170fbc08c9751a2f778d70ceb": "mkdir -p /opt/env-agent-wheels",
+      "dad8e2675a8c1750a60d41c51793331e6025e733675ea37148b9b1b29f1e89e9": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=66.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel"
+    },
+    "frozen_wheel_restores": {},
+    "frozen_local_archives": [],
+    "frozen_installation_scopes": [
+      {
+        "step": "bootstrap-pip",
+        "python": null,
+        "constrained": false,
+        "reason": "unsupported_installation"
+      },
+      {
+        "step": "ci-test-prereq-01",
+        "python": "/opt/venv/bin/python",
+        "constrained": false,
+        "reason": "historical_installation_preserves_original_constraints"
+      },
+      {
+        "step": "ci-test-prereq-02",
+        "python": "/opt/venv/bin/python",
+        "constrained": false,
+        "reason": "historical_installation_preserves_original_constraints"
+      },
+      {
+        "step": "install-project",
+        "python": "/opt/venv/bin/python",
+        "constrained": true,
+        "constraints": "constraints-5e9e782492abe769.txt",
+        "inventory_complete": true
+      }
+    ],
+    "dependency_guarantee": "scoped_final_install_constraints_and_hashed_build_wheels_with_full_inventory_comparison"
+  },
+  "tool_versions": {},
+  "controller": {
+    "requested_python": null,
+    "requested_platform": null,
+    "host_architecture": "arm64",
+    "builder_mode": "temporary_container_checkpointed",
+    "test_network": "bridge",
+    "dependency_profile": "auto",
+    "repository_services_enabled": true,
+    "target_platform": "linux/amd64",
+    "target_platform_source": "github_actions",
+    "target_platform_detail": ".github/workflows/setup.yml:cpython runs-on='ubuntu-latest'",
+    "runtime_capabilities": {
+      "plan_field": "test.runtime_capabilities",
+      "repair_field": "test_updates.runtime_capabilities",
+      "allowed": [
+        "SETUID",
+        "SETGID"
+      ],
+      "default": [],
+      "scope": "Explicit opt-in for container-local uid/gid transitions required by real installed programs, for example sudo. Supply repository or runtime evidence and retain the original commands. These capabilities do not install sudo or configure a supervisor.",
+      "policy": "The controller retains cap-drop ALL, no-new-privileges, private PID namespaces, existing network policy and no host mounts; adds only the listed capabilities to fresh project validation containers. No privileged mode or other capabilities are supported.",
+      "verification": "Configuration is a hypothesis. The original commands and tests must execute successfully in Builder and fresh Evaluator; no stubs or synthetic success."
+    },
+    "process_session": {
+      "supported": {
+        "login_identity": "current_user"
+      },
+      "plan_field": "test.process_session",
+      "repair_field": "test_updates.process_session",
+      "scope": "Initialize the real Linux process login identity before unchanged tests; available to Builder and clean Evaluator. Does not replace Python APIs or stdin.",
+      "verification": "Runtime reports the observed loginuid/getlogin result; configuration alone is not success."
+    },
+    "service_requirements": {
+      "status": "unknown",
+      "configured_services": [],
+      "observations": [],
+      "runtime_verified": false,
+      "instruction": "No detected/configured services does not mean no service requirements. Inspect the selected tests and fixture lifecycle. Propose missing service support when evidence warrants it, or explain how the existing test setup provides it. Unknown alone does not block execution; validate any proposal with the original tests."
+    }
+  },
+  "artifact_source_hints": [],
+  "artifact_source_cache": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/.artifact-sources",
+  "artifact_run_history": "/Users/bin/Desktop/auto-env-agent-evaluate/runs"
+}
