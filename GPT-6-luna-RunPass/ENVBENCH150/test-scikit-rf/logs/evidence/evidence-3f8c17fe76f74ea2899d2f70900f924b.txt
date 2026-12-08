@@ -1,0 +1,259 @@
+{
+  "plan": {
+    "python_version": "3.7",
+    "manager": "pip",
+    "rationale": "The provisioning traceback shows tox-gh-actions imports `tox.config.cli.parser.Parsed`, which is missing from the installed tox API. Experiment with tox 4 while retaining installation of the CI plugin; the evidence does not establish which specific tox/plugin release tuple is compatible, so this remains a hypothesis for the controller’s fresh unchanged-suite run.",
+    "tool_versions": {
+      "pip": "24.0",
+      "uv": "0.6.17",
+      "poetry": "1.5.1",
+      "pdm": "2.5.6",
+      "pipenv": "2023.8.26",
+      "hatch": "1.7.0",
+      "micromamba": "2.0.5",
+      "pytest": "7.4.4"
+    },
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "PIP_CACHE_DIR": "/opt/env-agent-cache/pip",
+      "PIP_DEFAULT_TIMEOUT": "120",
+      "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+      "PIP_FIND_LINKS": "/opt/env-agent-wheels",
+      "PIP_NO_CACHE_DIR": "",
+      "PIP_NO_INPUT": "1",
+      "PIP_RETRIES": "5",
+      "POETRY_CACHE_DIR": "/opt/env-agent-cache/poetry",
+      "SHELL": "/bin/bash",
+      "UV_CACHE_DIR": "/opt/env-agent-cache/uv",
+      "UV_NO_CACHE": "false",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==24.0 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install 'tox>=4' tox-gh-actions",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '7']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.7']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==7.4.4']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools >= 64' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-tests-1",
+        "command": "/usr/local/bin/python - <<'REA_TOX_PREPARE'\n# argv: [\"tox\"]\nimport os, pathlib, subprocess, tempfile\nwith tempfile.TemporaryDirectory(prefix=\"rea-tox-prepare-\") as folder:\n    pathlib.Path(folder, \"sitecustomize.py\").write_text('import importlib.machinery, importlib.util, os, sys\\npaths = [p for p in sys.path if os.path.realpath(p) != os.path.realpath(os.path.dirname(__file__))]\\nspec = importlib.machinery.PathFinder.find_spec(\"sitecustomize\", paths)\\nif spec is not None:\\n    spec.loader.exec_module(importlib.util.module_from_spec(spec))\\ndef _install_tox_setup_adapter(*, preparing=False):\\n    \"\"\"Reuse only a successful, unchanged tox-pdm dependency installation.\\n\\n    Embedded in preparation and loaded by the validation sitecustomize. Test\\n    commands and tox environment/package setup retain their native behavior.\\n    \"\"\"\\n    import hashlib\\n    try:\\n        from importlib import metadata as _metadata\\n    except ImportError:\\n        try:\\n            import importlib_metadata as _metadata\\n        except ImportError:\\n            return  # Optional tox-pdm cache; native setup still runs normally.\\n    import json\\n    import os\\n    from pathlib import Path\\n    import sys\\n    import time\\n\\n    argv = getattr(sys, \\'orig_argv\\', [])\\n    if not (Path(sys.argv[0]).name in {\\'tox\\', \\'tox.exe\\'} or\\n            any(argv[i:i + 2] == [\\'-m\\', \\'tox\\'] for i in range(len(argv) - 1))):\\n        return\\n    try:\\n        from tox_pdm.plugin import PdmRunner\\n        from tox.execute.api import Outcome\\n        from tox.execute.request import ExecuteRequest\\n    except ImportError:\\n        return\\n    if getattr(PdmRunner.execute, \\'_repo_env_setup_adapter\\', False):\\n        return\\n    original = PdmRunner.execute\\n\\n    def execute(self, cmd, stdin, show=None, cwd=None, run_id=\\'\\', executor=None):\\n        def native():\\n            return original(self, cmd, stdin, show, cwd, run_id, executor)\\n        # Only tox-pdm\\'s own dependency phase qualifies. Commands, commands_pre\\n        # and custom executors must always execute, even if they invoke PDM.\\n        if (run_id != \\'install_deps\\' or executor is not None or len(cmd) < 3\\n                or str(cmd[0]) != self.options.pdm or list(cmd[1:3]) != [\\'sync\\', \\'--no-self\\']):\\n            return native()\\n        receipt = Path(self.env_dir) / \\'.repo-env-pdm-setup.json\\'\\n        try:\\n            root = Path(self.core[\\'tox_root\\'])\\n            inputs = {}\\n            for name in (\\'pyproject.toml\\', \\'pdm.lock\\', \\'pdm.toml\\', \\'.pdm.toml\\', \\'tox.ini\\', \\'setup.cfg\\', \\'.pdm-python\\'):\\n                path = root / name\\n                if path.exists():\\n                    if path.stat().st_size > 8_000_000:\\n                        return native()\\n                    inputs[name] = hashlib.sha256(path.read_bytes()).hexdigest()\\n            if \\'pdm.lock\\' not in inputs:\\n                return native()\\n            environment = self.environment_variables\\n            policy = {k: v for k, v in environment.items()\\n                      if k.startswith((\\'PDM_\\', \\'PIP_\\', \\'UV_\\')) or k == \\'VIRTUAL_ENV\\'}\\n            for key in (\\'PIP_CONSTRAINT\\', \\'PIP_BUILD_CONSTRAINT\\', \\'PIP_REQUIREMENT\\',\\n                        \\'UV_CONSTRAINT\\', \\'UV_BUILD_CONSTRAINT\\'):\\n                for name in policy.get(key, \\'\\').split():\\n                    path = Path(cwd or root) / name\\n                    if not path.is_file() or path.stat().st_size > 8_000_000:\\n                        return native()\\n                    inputs[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()\\n            identity = {\\'command\\': [str(arg) for arg in cmd], \\'cwd\\': str(cwd or root),\\n                \\'environment\\': str(self.env_dir), \\'policy\\': policy, \\'inputs\\': inputs,\\n                \\'venv\\': (Path(self.env_dir) / \\'pyvenv.cfg\\').read_text(),\\n                \\'tools\\': {name: _metadata.version(name) for name in (\\'tox\\', \\'tox-pdm\\')}}\\n            key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()\\n            saved = json.loads(receipt.read_text()) if receipt.is_file() and receipt.stat().st_size < 4096 else {}\\n        except (OSError, ValueError, KeyError, AttributeError, _metadata.PackageNotFoundError):\\n            return native()\\n        if not preparing and saved == {\\'schema_version\\': 1, \\'key\\': key, \\'exit_code\\': 0}:\\n            notice = \\'[repo-env-setup] Reusing prepared PDM dependencies in \\' + str(self.env_dir)\\n            print(notice, file=sys.stderr, flush=True)\\n            now = time.monotonic()\\n            return Outcome(ExecuteRequest(cmd, Path(cwd or root), environment, stdin, run_id),\\n                False, 0, \\'\\', notice + \\'\\\\n\\', now, now, [str(arg) for arg in cmd],\\n                {\\'repo_env_setup\\': \\'reused_preparation\\', \\'receipt_sha256\\': key})\\n        # Never retain an earlier success if a new preparation fails.\\n        try:\\n            receipt.unlink()\\n        except FileNotFoundError:\\n            pass\\n        outcome = native()\\n        if preparing and outcome.exit_code == 0:\\n            receipt.write_text(json.dumps({\\'schema_version\\': 1, \\'key\\': key, \\'exit_code\\': 0}))\\n        return outcome\\n\\n    execute._repo_env_setup_adapter = True\\n    PdmRunner.execute = execute\\n\\n_install_tox_setup_adapter(preparing=True)\\n')\n    env = dict(os.environ)\n    env[\"PYTHONPATH\"] = os.pathsep.join([folder, env.get(\"PYTHONPATH\", \"\")]).rstrip(os.pathsep)\n    raise SystemExit(subprocess.call(['tox', '--notest'], env=env))\nREA_TOX_PREPARE",
+        "cwd": ".",
+        "env": {
+          "TOXENV": "py37"
+        }
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "skrf",
+        "doc/source/examples",
+        "doc/source/tutorials"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "tox",
+      "per_test_timeout": 120,
+      "env": {
+        "TOXENV": "py37"
+      },
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/testing.yml: tox",
+      "The failing interpreter’s installed tox and tox-gh-actions versions and candidate release metadata were unavailable. The `tox>=4` requirement is an API-generation experiment, not a verified compatible tuple."
+    ]
+  },
+  "feedback": {
+    "stage": "provisioning",
+    "mode": "checkpointed_exploration",
+    "failed_step": "prepare-native-tests-1",
+    "failed_step_index": 8,
+    "completed_steps": 8,
+    "reused_steps": 3,
+    "returncode": 1,
+    "command_returncode": 1,
+    "integrity": null,
+    "timed_out": false,
+    "cancelled": false,
+    "log_tail": "Traceback (most recent call last):\n  File \"/opt/venv/bin/tox\", line 8, in <module>\n    sys.exit(cmdline())\n  File \"/opt/venv/lib/python3.7/site-packages/tox/session/__init__.py\", line 44, in cmdline\n    main(args)\n  File \"/opt/venv/lib/python3.7/site-packages/tox/session/__init__.py\", line 65, in main\n    config = load_config(args)\n  File \"/opt/venv/lib/python3.7/site-packages/tox/session/__init__.py\", line 81, in load_config\n    config = parseconfig(args)\n  File \"/opt/venv/lib/python3.7/site-packages/tox/config/__init__.py\", line 284, in parseconfig\n    pm = get_plugin_manager(plugins)\n  File \"/opt/venv/lib/python3.7/site-packages/tox/config/__init__.py\", line 100, in get_plugin_manager\n    pm.load_setuptools_entrypoints(\"tox\")\n  File \"/opt/venv/lib/python3.7/site-packages/pluggy/_manager.py\", line 364, in load_setuptools_entrypoints\n    plugin = ep.load()\n  File \"/opt/venv/lib/python3.7/site-packages/importlib_metadata/__init__.py\", line 167, in load\n    module = import_module(match.group('module'))\n  File \"/usr/local/lib/python3.7/importlib/__init__.py\", line 127, in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n  File \"<frozen importlib._bootstrap>\", line 1006, in _gcd_import\n  File \"<frozen importlib._bootstrap>\", line 983, in _find_and_load\n  File \"<frozen importlib._bootstrap>\", line 967, in _find_and_load_unlocked\n  File \"<frozen importlib._bootstrap>\", line 677, in _load_unlocked\n  File \"<frozen importlib._bootstrap_external>\", line 728, in exec_module\n  File \"<frozen importlib._bootstrap>\", line 219, in _call_with_frames_removed\n  File \"/opt/venv/lib/python3.7/site-packages/tox_gh_actions/plugin.py\", line 8, in <module>\n    from tox.config.cli.parser import Parsed\nModuleNotFoundError: No module named 'tox.config.cli'\n",
+    "failure_detail": "ModuleNotFoundError: No module named 'tox.config.cli'",
+    "build_context": {},
+    "log_path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-scikit-rf/logs/run.log",
+    "output_truncated": false,
+    "log_truncated": false,
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-d08b58f5278e4e93a00af0d338117a81",
+        "kind": "command_output",
+        "name": "builder-02-explore-step-09-prepare-native-tests-1",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-scikit-rf/logs/evidence/evidence-d08b58f5278e4e93a00af0d338117a81.txt",
+        "sha256": "11609612d52494b3dfe6ee4c707376b0b8e7c6e1feb579dcdd1ab422801572ce",
+        "bytes": 1789,
+        "original_bytes": 1789,
+        "truncated": false,
+        "source_output_truncated": false
+      }
+    ],
+    "failed_command": {
+      "id": "prepare-native-tests-1",
+      "command": "/usr/local/bin/python - <<'REA_TOX_PREPARE'\n# argv: [\"tox\"]\nimport os, pathlib, subprocess, tempfile\nwith tempfile.TemporaryDirectory(prefix=\"rea-tox-prepare-\") as folder:\n    pathlib.Path(folder, \"sitecustomize.py\").write_text('import importlib.machinery, importlib.util, os, sys\\npaths = [p for p in sys.path if os.path.realpath(p) != os.path.realpath(os.path.dirname(__file__))]\\nspec = importlib.machinery.PathFinder.find_spec(\"sitecustomize\", paths)\\nif spec is not None:\\n    spec.loader.exec_module(importlib.util.module_from_spec(spec))\\ndef _install_tox_setup_adapter(*, preparing=False):\\n    \"\"\"Reuse only a successful, unchanged tox-pdm dependency installation.\\n\\n    Embedded in preparation and loaded by the validation sitecustomize. Test\\n    commands and tox environment/package setup retain their native behavior.\\n    \"\"\"\\n    import hashlib\\n    try:\\n        from importlib import metadata as _metadata\\n    except ImportError:\\n        try:\\n            import importlib_metadata as _metadata\\n        except ImportError:\\n            return  # Optional tox-pdm cache; native setup still runs normally.\\n    import json\\n    import os\\n    from pathlib import Path\\n    import sys\\n    import time\\n\\n    argv = getattr(sys, \\'orig_argv\\', [])\\n    if not (Path(sys.argv[0]).name in {\\'tox\\', \\'tox.exe\\'} or\\n            any(argv[i:i + 2] == [\\'-m\\', \\'tox\\'] for i in range(len(argv) - 1))):\\n        return\\n    try:\\n        from tox_pdm.plugin import PdmRunner\\n        from tox.execute.api import Outcome\\n        from tox.execute.request import ExecuteRequest\\n    except ImportError:\\n        return\\n    if getattr(PdmRunner.execute, \\'_repo_env_setup_adapter\\', False):\\n        return\\n    original = PdmRunner.execute\\n\\n    def execute(self, cmd, stdin, show=None, cwd=None, run_id=\\'\\', executor=None):\\n        def native():\\n            return original(self, cmd, stdin, show, cwd, run_id, executor)\\n        # Only tox-pdm\\'s own dependency phase qualifies. Commands, commands_pre\\n        # and custom executors must always execute, even if they invoke PDM.\\n        if (run_id != \\'install_deps\\' or executor is not None or len(cmd) < 3\\n                or str(cmd[0]) != self.options.pdm or list(cmd[1:3]) != [\\'sync\\', \\'--no-self\\']):\\n            return native()\\n        receipt = Path(self.env_dir) / \\'.repo-env-pdm-setup.json\\'\\n        try:\\n            root = Path(self.core[\\'tox_root\\'])\\n            inputs = {}\\n            for name in (\\'pyproject.toml\\', \\'pdm.lock\\', \\'pdm.toml\\', \\'.pdm.toml\\', \\'tox.ini\\', \\'setup.cfg\\', \\'.pdm-python\\'):\\n                path = root / name\\n                if path.exists():\\n                    if path.stat().st_size > 8_000_000:\\n                        return native()\\n                    inputs[name] = hashlib.sha256(path.read_bytes()).hexdigest()\\n            if \\'pdm.lock\\' not in inputs:\\n                return native()\\n            environment = self.environment_variables\\n            policy = {k: v for k, v in environment.items()\\n                      if k.startswith((\\'PDM_\\', \\'PIP_\\', \\'UV_\\')) or k == \\'VIRTUAL_ENV\\'}\\n            for key in (\\'PIP_CONSTRAINT\\', \\'PIP_BUILD_CONSTRAINT\\', \\'PIP_REQUIREMENT\\',\\n                        \\'UV_CONSTRAINT\\', \\'UV_BUILD_CONSTRAINT\\'):\\n                for name in policy.get(key, \\'\\').split():\\n                    path = Path(cwd or root) / name\\n                    if not path.is_file() or path.stat().st_size > 8_000_000:\\n                        return native()\\n                    inputs[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()\\n            identity = {\\'command\\': [str(arg) for arg in cmd], \\'cwd\\': str(cwd or root),\\n                \\'environment\\': str(self.env_dir), \\'policy\\': policy, \\'inputs\\': inputs,\\n                \\'venv\\': (Path(self.env_dir) / \\'pyvenv.cfg\\').read_text(),\\n                \\'tools\\': {name: _metadata.version(name) for name in (\\'tox\\', \\'tox-pdm\\')}}\\n            key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()\\n            saved = json.loads(receipt.read_text()) if receipt.is_file() and receipt.stat().st_size < 4096 else {}\\n        except (OSError, ValueError, KeyError, AttributeError, _metadata.PackageNotFoundError):\\n            return native()\\n        if not preparing and saved == {\\'schema_version\\': 1, \\'key\\': key, \\'exit_code\\': 0}:\\n            notice = \\'[repo-env-setup] Reusing prepared PDM dependencies in \\' + str(self.env_dir)\\n            print(notice, file=sys.stderr, flush=True)\\n            now = time.monotonic()\\n            return Outcome(ExecuteRequest(cmd, Path(cwd or root), environment, stdin, run_id),\\n                False, 0, \\'\\', notice + \\'\\\\n\\', now, now, [str(arg) for arg in cmd],\\n                {\\'repo_env_setup\\': \\'reused_preparation\\', \\'receipt_sha256\\': key})\\n        # Never retain an earlier success if a new preparation fails.\\n        try:\\n            receipt.unlink()\\n        except FileNotFoundError:\\n            pass\\n        outcome = native()\\n        if preparing and outcome.exit_code == 0:\\n            receipt.write_text(json.dumps({\\'schema_version\\': 1, \\'key\\': key, \\'exit_code\\': 0}))\\n        return outcome\\n\\n    execute._repo_env_setup_adapter = True\\n    PdmRunner.execute = execute\\n\\n_install_tox_setup_adapter(preparing=True)\\n')\n    env = dict(os.environ)\n    env[\"PYTHONPATH\"] = os.pathsep.join([folder, env.get(\"PYTHONPATH\", \"\")]).rstrip(os.pathsep)\n    raise SystemExit(subprocess.call(['tox', '--notest'], env=env))\nREA_TOX_PREPARE",
+      "cwd": ".",
+      "env": {
+        "TOXENV": "py37"
+      }
+    },
+    "execution_environment": {
+      "base_image": "python:3.7-slim-bookworm@sha256:b53f496ca43e5af6994f8e316cf03af31050bf7944e0e4a308ad86c001cf028b",
+      "platform": "linux/amd64",
+      "installation_cache": {
+        "volume": null,
+        "volumes": {
+          "pip": "repo-env-agent-install-892993ba980b24ceab6832bc5611682f-pip",
+          "uv": "repo-env-agent-install-892993ba980b24ceab6832bc5611682f-uv",
+          "poetry": "repo-env-agent-install-892993ba980b24ceab6832bc5611682f-poetry",
+          "apt": "repo-env-agent-install-892993ba980b24ceab6832bc5611682f-apt"
+        },
+        "reused": true,
+        "layout": "installer_directories_v2",
+        "policy": "shared",
+        "contents": "installer_downloads_and_built_artifacts"
+      },
+      "os_release": {
+        "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+        "VERSION_ID": "12",
+        "VERSION_CODENAME": "bookworm",
+        "ID": "debian"
+      },
+      "inventories": [
+        {
+          "python": "/opt/venv/bin/python",
+          "source": "failure_output_environment",
+          "available": false
+        }
+      ]
+    },
+    "critic": {
+      "category": "missing_dependency",
+      "retryable": true,
+      "diagnosis": "matched provisioning failure evidence",
+      "suggested_action": "identify the missing distribution from repository metadata/import evidence",
+      "evidence": "ModuleNotFoundError: No module named",
+      "source": "deterministic_critic",
+      "component": "environment",
+      "confidence": "evidence_matched",
+      "recovery_route": "repair_environment"
+    },
+    "transport_history": [],
+    "transport_evidence": {
+      "failed_packages": [],
+      "interruptions": [],
+      "incomplete_reads": [],
+      "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+      "detail": "ModuleNotFoundError: No module named 'tox.config.cli'",
+      "proxy_failure": false,
+      "apt_state_incomplete": false
+    },
+    "last_activity": null,
+    "timeout_reason": null,
+    "transport_repair_requested": null,
+    "transport_retries_exhausted": false,
+    "exploration_runs": 1,
+    "repair_routing": {
+      "allowed": true,
+      "owner": "builder",
+      "reason": "diagnose_environment_with_llm"
+    },
+    "diagnostic_sources": [
+      {
+        "source_id": "evidence-d08b58f5278e4e93a00af0d338117a81",
+        "label": "failed-installation-command",
+        "context": {
+          "stage": "provisioning",
+          "step": {
+            "id": "prepare-native-tests-1",
+            "command": "/usr/local/bin/python - <<'REA_TOX_PREPARE'\n# argv: [\"tox\"]\nimport os, pathlib, subprocess, tempfile\nwith tempfile.TemporaryDirectory(prefix=\"rea-tox-prepare-\") as folder:\n    pathlib.Path(folder, \"sitecustomize.py\").write_text('import importlib.machinery, importlib.util, os, sys\\npaths = [p for p in sys.path if os.path.realpath(p) != os.path.realpath(os.path.dirname(__file__))]\\nspec = importlib.machinery.PathFinder.find_spec(\"sitecustomize\", paths)\\nif spec is not None:\\n    spec.loader.exec_module(importlib.util.module_from_spec(spec))\\ndef _install_tox_setup_adapter(*, preparing=False):\\n    \"\"\"Reuse only a successful, unchanged tox-pdm dependency installation.\\n\\n    Embedded in preparation and loaded by the validation sitecustomize. Test\\n    commands and tox environment/package setup retain their native behavior.\\n    \"\"\"\\n    import hashlib\\n    try:\\n        from importlib import metadata as _metadata\\n    except ImportError:\\n        try:\\n            import importlib_metadata as _metadata\\n        except ImportError:\\n            return  # Optional tox-pdm cache; native setup still runs normally.\\n    import json\\n    import os\\n    from pathlib import Path\\n    import sys\\n    import time\\n\\n    argv = getattr(sys, \\'orig_argv\\', [])\\n    if not (Path(sys.argv[0]).name in {\\'tox\\', \\'tox.exe\\'} or\\n            any(argv[i:i + 2] == [\\'-m\\', \\'tox\\'] for i in range(len(argv) - 1))):\\n        return\\n    try:\\n        from tox_pdm.plugin import PdmRunner\\n        from tox.execute.api import Outcome\\n        from tox.execute.request import ExecuteRequest\\n    except ImportError:\\n        return\\n    if getattr(PdmRunner.execute, \\'_repo_env_setup_adapter\\', False):\\n        return\\n    original = PdmRunner.execute\\n\\n    def execute(self, cmd, stdin, show=None, cwd=None, run_id=\\'\\', executor=None):\\n        def native():\\n            return original(self, cmd, stdin, show, cwd, run_id, executor)\\n        # Only tox-pdm\\'s own dependency phase qualifies. Commands, commands_pre\\n        # and custom executors must always execute, even if they invoke PDM.\\n        if (run_id != \\'install_deps\\' or executor is not None or len(cmd) < 3\\n                or str(cmd[0]) != self.options.pdm or list(cmd[1:3]) != [\\'sync\\', \\'--no-self\\']):\\n            return native()\\n        receipt = Path(self.env_dir) / \\'.repo-env-pdm-setup.json\\'\\n        try:\\n            root = Path(self.core[\\'tox_root\\'])\\n            inputs = {}\\n            for name in (\\'pyproject.toml\\', \\'pdm.lock\\', \\'pdm.toml\\', \\'.pdm.toml\\', \\'tox.ini\\', \\'setup.cfg\\', \\'.pdm-python\\'):\\n                path = root / name\\n                if path.exists():\\n                    if path.stat().st_size > 8_000_000:\\n                        return native()\\n                    inputs[name] = hashlib.sha256(path.read_bytes()).hexdigest()\\n            if \\'pdm.lock\\' not in inputs:\\n                return native()\\n            environment = self.environment_variables\\n            policy = {k: v for k, v in environment.items()\\n                      if k.startswith((\\'PDM_\\', \\'PIP_\\', \\'UV_\\')) or k == \\'VIRTUAL_ENV\\'}\\n            for key in (\\'PIP_CONSTRAINT\\', \\'PIP_BUILD_CONSTRAINT\\', \\'PIP_REQUIREMENT\\',\\n                        \\'UV_CONSTRAINT\\', \\'UV_BUILD_CONSTRAINT\\'):\\n                for name in policy.get(key, \\'\\').split():\\n                    path = Path(cwd or root) / name\\n                    if not path.is_file() or path.stat().st_size > 8_000_000:\\n                        return native()\\n                    inputs[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()\\n            identity = {\\'command\\': [str(arg) for arg in cmd], \\'cwd\\': str(cwd or root),\\n                \\'environment\\': str(self.env_dir), \\'policy\\': policy, \\'inputs\\': inputs,\\n                \\'venv\\': (Path(self.env_dir) / \\'pyvenv.cfg\\').read_text(),\\n                \\'tools\\': {name: _metadata.version(name) for name in (\\'tox\\', \\'tox-pdm\\')}}\\n            key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()\\n            saved = json.loads(receipt.read_text()) if receipt.is_file() and receipt.stat().st_size < 4096 else {}\\n        except (OSError, ValueError, KeyError, AttributeError, _metadata.PackageNotFoundError):\\n            return native()\\n        if not preparing and saved == {\\'schema_version\\': 1, \\'key\\': key, \\'exit_code\\': 0}:\\n            notice = \\'[repo-env-setup] Reusing prepared PDM dependencies in \\' + str(self.env_dir)\\n            print(notice, file=sys.stderr, flush=True)\\n            now = time.monotonic()\\n            return Outcome(ExecuteRequest(cmd, Path(cwd or root), environment, stdin, run_id),\\n                False, 0, \\'\\', notice + \\'\\\\n\\', now, now, [str(arg) for arg in cmd],\\n                {\\'repo_env_setup\\': \\'reused_preparation\\', \\'receipt_sha256\\': key})\\n        # Never retain an earlier success if a new preparation fails.\\n        try:\\n            receipt.unlink()\\n        except FileNotFoundError:\\n            pass\\n        outcome = native()\\n        if preparing and outcome.exit_code == 0:\\n            receipt.write_text(json.dumps({\\'schema_version\\': 1, \\'key\\': key, \\'exit_code\\': 0}))\\n        return outcome\\n\\n    execute._repo_env_setup_adapter = True\\n    PdmRunner.execute = execute\\n\\n_install_tox_setup_adapter(preparing=True)\\n')\n    env = dict(os.environ)\n    env[\"PYTHONPATH\"] = os.pathsep.join([folder, env.get(\"PYTHONPATH\", \"\")]).rstrip(os.pathsep)\n    raise SystemExit(subprocess.call(['tox', '--notest'], env=env))\nREA_TOX_PREPARE",
+            "cwd": ".",
+            "env": {
+              "TOXENV": "py37"
+            }
+          },
+          "returncode": 1,
+          "timed_out": false,
+          "execution_environment": {
+            "base_image": "python:3.7-slim-bookworm@sha256:b53f496ca43e5af6994f8e316cf03af31050bf7944e0e4a308ad86c001cf028b",
+            "platform": "linux/amd64",
+            "os_release": {
+              "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+              "VERSION_ID": "12",
+              "VERSION_CODENAME": "bookworm",
+              "ID": "debian"
+            },
+            "interpreters": [
+              {
+                "python": "/opt/venv/bin/python",
+                "source": "failure_output_environment",
+                "available": false,
+                "python_metadata": null
+              }
+            ]
+          }
+        },
+        "candidate_plan_sha256": "b1fb3670655ce2b4b56b51ca461edb6501ec3cb96747abe3766ea00e0bcda689",
+        "source_complete": true
+      }
+    ],
+    "candidate_plan_sha256": "b1fb3670655ce2b4b56b51ca461edb6501ec3cb96747abe3766ea00e0bcda689"
+  },
+  "execution_index": 2
+}
