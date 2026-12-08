@@ -1,0 +1,89 @@
+{
+  "controller": {
+    "host_architecture": "arm64",
+    "requested_platform": null,
+    "requested_python": null,
+    "target_platform": "linux/amd64"
+  },
+  "remote_actions": {
+    "jrmcdonald/blackbox-github-actions@v0.2.0": {
+      "files": {
+        "action.yaml": {
+          "content": "name: 'Blackbox GitHub Actions'\ndescription: 'Runs Blackbox commands via GitHub Actions.'\nauthor: 'Jamie McDonald <jamie@qwyck.net>'\nbranding:\n  icon: 'terminal'\n  color: 'purple'\ninputs:\n  bb_actions_subcommand:\n    description: 'Blackbox subcommand to execute.'\n    required: true\n  bb_actions_working_dir:\n    description: 'Blackbox working directory.'\n    default: '.'\nruns:\n  using: 'docker'\n  image: './Dockerfile'\n\n",
+          "sha256": "43357f2c5ad33d262801a8612759c1ba4b154db9f26bfb0d6c26e786dbeba31a",
+          "url": "https://raw.githubusercontent.com/jrmcdonald/blackbox-github-actions/v0.2.0/action.yaml"
+        }
+      },
+      "identity": "sha256_of_downloaded_contents",
+      "implementation_collected": false,
+      "status": "collected",
+      "uses": "jrmcdonald/blackbox-github-actions@v0.2.0"
+    },
+    "snok/install-poetry@v1": {
+      "files": {
+        "action.yml": {
+          "content": "name: \"Install Poetry Action\"\nauthor: \"Sondre Lillebø Gundersen <sondrelg@live.no>\"\ndescription: \"Installs and configures Poetry\"\nbranding:\n  icon: \"package\"\n  color: \"green\"\ninputs:\n  version:\n    description: \"The Poetry version to install\"\n    required: true\n    default: \"latest\"\n  virtualenvs-create:\n    description: \"Whether Poetry should create a virtualenv or not\"\n    required: false\n    default: \"true\"\n  virtualenvs-in-project:\n    description: \"Whether Poetry should create virtualenvs in the project directory or not\"\n    required: false\n    default: \"false\"\n  virtualenvs-path:\n    description: \"The Poetry virtualenv path\"\n    required: false\n    default: \"{cache-dir}/virtualenvs\"\n  installer-parallel:\n    description: \"Whether to install many packages at once or one by one. This can fix PyPI DNS resolution errors, but also slows down the installation\"\n    required: false\n    default: \"true\"\n  installation-arguments:\n    description: \"Arguments passed directly to the Poetry installation script. For example --force.\"\n    required: false\n  plugins:\n    description: \"Whitespace-delimited list of poetry plugins to install. Requires Poetry>=1.2\"\n    required: false\nruns:\n  using: \"composite\"\n  steps:\n    - name: Install and configure Poetry\n      run: $GITHUB_ACTION_PATH/main.sh\n      shell: bash\n      env:\n        VERSION:                ${{ inputs.version }}\n        VIRTUALENVS_CREATE:     ${{ inputs.virtualenvs-create }}\n        VIRTUALENVS_IN_PROJECT: ${{ inputs.virtualenvs-in-project }}\n        VIRTUALENVS_PATH:       ${{ inputs.virtualenvs-path }}\n        INSTALLER_PARALLEL:     ${{ inputs.installer-parallel }}\n        INSTALLATION_ARGUMENTS: ${{ inputs.installation-arguments }}\n        POETRY_PLUGINS:         ${{ inputs.plugins }}\n",
+          "sha256": "32e7374f544601247fb652aa6be2b163851a2909b44105fd95759d4a2658144a",
+          "url": "https://raw.githubusercontent.com/snok/install-poetry/v1/action.yml"
+        },
+        "main.sh": {
+          "content": "#!/usr/bin/env bash\n\nset -eo pipefail\n\ndownload_script() {\n  python3 -c 'import urllib.request, sys; print(urllib.request.urlopen(f\"{sys.argv[1]}\").read().decode(\"utf8\"))' $1\n}\n\nINSTALL_PATH=\"${POETRY_HOME:-$HOME/.local}\"\n\nYELLOW=\"\\033[33m\"\nRESET=\"\\033[0m\"\n\nINSTALLATION_SCRIPT=\"$(mktemp)\"\n\n# Pin the installer to a specific commit for supply-chain security.\n# To update, replace the commit hash below and verify the diff at:\n# https://github.com/python-poetry/install.python-poetry.org/compare/<old-hash>...<new-hash>\nINSTALLER_COMMIT=\"d7fd0502ef807e711f65204b1ab39c1a1e23c69c\"\nINSTALLER_URL=\"https://raw.githubusercontent.com/python-poetry/install.python-poetry.org/${INSTALLER_COMMIT}/install-poetry.py\"\n\ndownload_script \"$INSTALLER_URL\" >\"$INSTALLATION_SCRIPT\"\n\necho -e \"\\n${YELLOW}Setting Poetry installation path as $INSTALL_PATH${RESET}\\n\"\necho -e \"${YELLOW}Installing Poetry 👷${RESET}\\n\"\n\nif [ \"$VERSION\" == \"latest\" ]; then\n  # Note: If we quote installation arguments, the call below fails\n  # shellcheck disable=SC2086\n  POETRY_HOME=$INSTALL_PATH python3 \"$INSTALLATION_SCRIPT\" --yes $INSTALLATION_ARGUMENTS\nelse\n  # shellcheck disable=SC2086\n  POETRY_HOME=$INSTALL_PATH python3 \"$INSTALLATION_SCRIPT\" --yes --version=\"$VERSION\" $INSTALLATION_ARGUMENTS\nfi\n\necho \"$INSTALL_PATH/bin\" >>\"$GITHUB_PATH\"\nexport PATH=\"$INSTALL_PATH/bin:$PATH\"\n\n# Expand any \"~\" in VIRTUALENVS_PATH\nVIRTUALENVS_PATH=\"${VIRTUALENVS_PATH/#\\~/$HOME}\"\n\npoetry config virtualenvs.create \"$VIRTUALENVS_CREATE\"\npoetry config virtualenvs.in-project \"$VIRTUALENVS_IN_PROJECT\"\npoetry config virtualenvs.path \"$VIRTUALENVS_PATH\"\n\n# Parse plugin array from string, handle whitespace or newline delimiters\nif [ -n \"$POETRY_PLUGINS\" ]; then\n  plugins=\"$(echo \"$POETRY_PLUGINS\" | tr -s ' ')\" # Replace linesep to space\n  if [[ \"$plugins\" && \"$plugins\" != \" \" ]]; then\n    echo \"Installing plugins: ${plugins}\"\n    poetry self add ${plugins} || exit 1\n  fi\nfi\n\nconfig=\"$(poetry config --list)\"\n\nif echo \"$config\" | grep -q -c \"installer.parallel\"; then\n  poetry config installer.parallel \"$INSTALLER_PARALLEL\"\nfi\n\nif [ \"$RUNNER_OS\" == \"Windows\" ]; then\n  # When inside a virtualenv, python uses the scripts dir, with no shortcut\n  act=\"source .venv/scripts/activate\"\n  echo \"VENV=.venv/scripts/activate\" >>\"$GITHUB_ENV\"\nelse\n  act=\"source .venv/bin/activate\"\n  echo \"VENV=.venv/bin/activate\" >>\"$GITHUB_ENV\"\nfi\n\necho -e \"\\n${YELLOW}Done ✅${RESET}\"\n\nif [ \"$VIRTUALENVS_CREATE\" == true ] || [ \"$VIRTUALENVS_CREATE\" == \"true\" ]; then\n  echo -e \"\\n${YELLOW}If you are creating a venv in your project, you can activate it by running '$act'. If you're running this in an OS matrix, you can use 'source \\$VENV' instead, as an OS agnostic option${RESET}\"\nfi\nif [ \"$RUNNER_OS\" == \"Windows\" ]; then\n  echo -e \"\\n${YELLOW}Make sure to set your default shell to bash when on Windows.${RESET}\"\n  echo -e \"\\n${YELLOW}See the github action docs for more information and examples.${RESET}\"\nfi\n",
+          "sha256": "70a5f65e387e38611485099b1258a257b140ecbd0f3e373f7540788417ccfc39",
+          "url": "https://raw.githubusercontent.com/snok/install-poetry/v1/main.sh"
+        }
+      },
+      "identity": "sha256_of_downloaded_contents",
+      "implementation_collected": true,
+      "implementation_resources": [
+        "main.sh"
+      ],
+      "status": "collected",
+      "uses": "snok/install-poetry@v1"
+    }
+  },
+  "remote_workflows": {},
+  "schema_version": 1,
+  "source": {
+    "commit": "422acacc4b1a9a56fd6b5da07491662a114a97a8",
+    "git_history": {
+      "acquisition": {
+        "commit": "422acacc4b1a9a56fd6b5da07491662a114a97a8",
+        "mandatory": false,
+        "requested_complete": false,
+        "requested_tags": false,
+        "status": "not_needed"
+      },
+      "ci_requirements": {
+        "complete": false,
+        "recursive_submodules": false,
+        "sources": [],
+        "submodules": false,
+        "tags": false
+      },
+      "complete": false,
+      "scm_required": false,
+      "tags_complete": false,
+      "version_source": {
+        "consumers": [],
+        "declared_scm": false,
+        "diagnostics": [],
+        "evidence": [],
+        "providers": [],
+        "requires_git": false,
+        "requires_history": false,
+        "requires_tags": false,
+        "status": "static_or_undeclared"
+      }
+    },
+    "repository": "https://github.com/compserv/hknweb.git",
+    "requested_version": "422acacc4b1a9a56fd6b5da07491662a114a97a8",
+    "submodules": {
+      "initialized": false,
+      "recursive": false,
+      "requested": false,
+      "source": "none"
+    }
+  },
+  "source_manifest_sha256": "b4ef2274cfe3b350cd1074b96deb493bc18db522ca9ce3f409f5e5911499af62",
+  "tool_versions": {}
+}
