@@ -1,0 +1,4202 @@
+{
+  "plan": {
+    "python_version": "3.11",
+    "manager": "pip",
+    "rationale": "The selected workflow runs `pytest` over the `tests` root, and the supplied inventory identifies one test file, `tests/test_socks.py`. Its network-related tests patch `socket.socket.connect`, `socket.socket.send`, and `socket.socket.recv`, so they exercise mocked client behavior rather than requiring a running SOCKS service. The remaining tests check local parsing and initialization behavior. No service addition or runtime change is justified; the existing plan preserves the selected command and CI installation order.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && cp -a /opt/env-agent-inputs/wheels/. /opt/env-agent-wheels/ # frozen-wheel-recipe:83c3aad04ab02e98e08504feeffe4db63a54c88170fbc08c9751a2f778d70ceb",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pytest pytest-mock",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt --constraint /opt/env-agent-inputs/constraints-5e9e782492abe769.txt",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '11']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "restore-frozen-index-5cfe59f371a654c8",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --no-deps iniconfig===2.3.1 packaging===26.4 pip===24.0 pluggy===1.7.0 pycryptodome===3.21.0 pygments===2.21.0 pytest===9.2.0 pytest-mock===3.17.0 scapy===2.6.0 setuptools===79.0.1 && /opt/tools/pip/bin/python -m pip --python /opt/tools/pip/bin/python install --no-input --no-deps pip===25.1.1 setuptools===79.0.1",
+        "cwd": ".",
+        "env": {
+          "PIP_CONSTRAINT": "",
+          "PIP_EDITABLE": "",
+          "PIP_REQUIREMENT": ""
+        }
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "pytest",
+      "per_test_timeout": 300,
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true"
+      },
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/test.yml: pytest"
+    ]
+  },
+  "feedback": {
+    "stage": "frozen_export_verification",
+    "export_repair_context": {
+      "baseline_id": "54d9e9836f8dd63939c75e311dcc8d314d0adc71b6903897698ccd352f1ec422",
+      "sticky": true,
+      "candidate_plan_sha256": "bae40bde7ff30e8b42c2f16a5316ba1eab985bc4125aaf6bd9bf549c0f1fa789",
+      "validated_ancestor": {
+        "validated_plan_sha256": "b4de767156e37377d9865e1da9a764ef753ddc5c4cc17cba6b369a3148f48515",
+        "protected_plan": {
+          "python_version": "3.11",
+          "manager": "pip",
+          "rationale": "The selected workflow runs `pytest` over the `tests` root, and the supplied inventory identifies one test file, `tests/test_socks.py`. Its network-related tests patch `socket.socket.connect`, `socket.socket.send`, and `socket.socket.recv`, so they exercise mocked client behavior rather than requiring a running SOCKS service. The remaining tests check local parsing and initialization behavior. No service addition or runtime change is justified; the existing plan preserves the selected command and CI installation order.",
+          "tool_versions": {
+            "pip": "25.1.1",
+            "uv": "0.6.17",
+            "poetry": "2.1.2",
+            "pdm": "2.24.0",
+            "pipenv": "2024.4.1",
+            "hatch": "1.14.0",
+            "micromamba": "2.10.0",
+            "pytest": "8.3.5",
+            "tox": "4.25.0",
+            "nox": "2025.2.9",
+            "pipx": "1.7.1"
+          },
+          "environment_mode": "phase_scoped_v1",
+          "env": {
+            "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "SHELL": "/bin/bash",
+            "VIRTUAL_ENV": "/opt/venv"
+          },
+          "steps": [
+            {
+              "id": "prepare-build-wheels",
+              "command": "mkdir -p /opt/env-agent-wheels",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "configure-debian-https",
+              "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "controller-artifact-tools",
+              "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "prepare-native-build-prerequisites",
+              "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "bootstrap-pip",
+              "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+              "cwd": ".",
+              "env": {
+                "VIRTUAL_ENV": ""
+              }
+            },
+            {
+              "id": "create-project-env",
+              "command": "/usr/local/bin/python -m venv /opt/venv",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "ci-test-prereq-01",
+              "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt",
+              "cwd": ".",
+              "env": {
+                "CI": "true",
+                "GITHUB_ACTIONS": "true"
+              },
+              "provides": [
+                "ci-step:3"
+              ]
+            },
+            {
+              "id": "ci-test-prereq-02",
+              "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pytest pytest-mock",
+              "cwd": ".",
+              "env": {
+                "CI": "true",
+                "GITHUB_ACTIONS": "true"
+              },
+              "provides": [
+                "ci-step:4"
+              ]
+            },
+            {
+              "id": "install-project",
+              "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "controller-verify-python",
+              "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '11']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "controller-ensure-pytest",
+              "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+              "cwd": ".",
+              "env": {}
+            }
+          ],
+          "test": {
+            "python": "/opt/venv/bin/python",
+            "cwd": ".",
+            "roots": [
+              "tests"
+            ],
+            "imports": [],
+            "runner": "command",
+            "command": "pytest",
+            "per_test_timeout": 300,
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "services": []
+          },
+          "warnings": [
+            "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+            "Using repository test entry .github/workflows/test.yml: pytest"
+          ]
+        },
+        "resolved_manifest": {
+          "schema_version": 2,
+          "python": {
+            "executable": "/opt/venv/bin/python",
+            "implementation": "CPython",
+            "prefix": "/opt/venv",
+            "version": "3.11.18"
+          },
+          "packages": [
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.11/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.11/site-packages/iniconfig-2.3.1.dist-info/METADATA",
+              "name": "iniconfig",
+              "project_urls": [
+                "Homepage, https://github.com/pytest-dev/iniconfig"
+              ],
+              "requires_dist": [],
+              "requires_python": ">=3.10",
+              "top_level": [
+                "iniconfig"
+              ],
+              "version": "2.3.1"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.11/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.11/site-packages/packaging-26.4.dist-info/METADATA",
+              "name": "packaging",
+              "project_urls": [
+                "Documentation, https://packaging.pypa.io/",
+                "Source, https://github.com/pypa/packaging"
+              ],
+              "requires_dist": [],
+              "requires_python": ">=3.10",
+              "top_level": [
+                "packaging"
+              ],
+              "version": "26.4"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.11/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.11/site-packages/pip-24.0.dist-info/METADATA",
+              "name": "pip",
+              "project_urls": [
+                "Homepage, https://pip.pypa.io/",
+                "Documentation, https://pip.pypa.io",
+                "Source, https://github.com/pypa/pip",
+                "Changelog, https://pip.pypa.io/en/stable/news/"
+              ],
+              "requires_dist": [],
+              "requires_python": ">=3.7",
+              "top_level": [
+                "pip"
+              ],
+              "version": "24.0"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.11/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.11/site-packages/pluggy-1.7.0.dist-info/METADATA",
+              "name": "pluggy",
+              "project_urls": [
+                "Homepage, https://github.com/pytest-dev/pluggy",
+                "Documentation, https://pluggy.readthedocs.io/",
+                "Changelog, https://pluggy.readthedocs.io/en/latest/changelog.html",
+                "Repository, https://github.com/pytest-dev/pluggy",
+                "Issues, https://github.com/pytest-dev/pluggy/issues",
+                "Funding, https://tidelift.com/subscription/pkg/pypi-pluggy"
+              ],
+              "requires_dist": [],
+              "requires_python": ">=3.10",
+              "top_level": [
+                "pluggy"
+              ],
+              "version": "1.7.0"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "https://www.pycryptodome.org",
+              "install_location": "/opt/venv/lib/python3.11/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.11/site-packages/pycryptodome-3.21.0.dist-info/METADATA",
+              "name": "pycryptodome",
+              "project_urls": [
+                "Source, https://github.com/Legrandin/pycryptodome/",
+                "Changelog, https://www.pycryptodome.org/src/changelog"
+              ],
+              "requires_dist": [],
+              "requires_python": ">=2.7, !=3.0.*, !=3.1.*, !=3.2.*, !=3.3.*, !=3.4.*, !=3.5.*",
+              "top_level": [
+                "Crypto"
+              ],
+              "version": "3.21.0"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.11/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.11/site-packages/pygments-2.21.0.dist-info/METADATA",
+              "name": "Pygments",
+              "project_urls": [
+                "Homepage, https://pygments.org",
+                "Documentation, https://pygments.org/docs",
+                "Source, https://github.com/pygments/pygments",
+                "Bug Tracker, https://github.com/pygments/pygments/issues",
+                "Changelog, https://github.com/pygments/pygments/blob/master/CHANGES"
+              ],
+              "requires_dist": [
+                "colorama>=0.4.6; extra == 'windows-terminal'"
+              ],
+              "requires_python": ">=3.9",
+              "top_level": [
+                "pygments"
+              ],
+              "version": "2.21.0"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.11/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.11/site-packages/pytest-9.2.0.dist-info/METADATA",
+              "name": "pytest",
+              "project_urls": [
+                "Changelog, https://docs.pytest.org/en/stable/changelog.html",
+                "Contact, https://docs.pytest.org/en/stable/contact.html",
+                "Funding, https://docs.pytest.org/en/stable/sponsor.html",
+                "Homepage, https://docs.pytest.org/en/latest/",
+                "Source, https://github.com/pytest-dev/pytest",
+                "Tracker, https://github.com/pytest-dev/pytest/issues"
+              ],
+              "requires_dist": [
+                "colorama>=0.4; sys_platform == \"win32\"",
+                "exceptiongroup>=1; python_version < \"3.11\"",
+                "iniconfig>=2",
+                "packaging>=24",
+                "pluggy<2,>=1.6",
+                "pygments>=2.15",
+                "tomli>=2; python_version < \"3.11\"",
+                "argcomplete; extra == \"dev\"",
+                "asynctest; python_version < \"3.11\" and extra == \"dev\"",
+                "attrs>=23.1; extra == \"dev\"",
+                "coverage>=7.5; extra == \"dev\"",
+                "hypothesis>=6.75; extra == \"dev\"",
+                "mock; extra == \"dev\"",
+                "numpy>=1.26; extra == \"dev\"",
+                "pexpect>=4.9; extra == \"dev\"",
+                "pytest-xdist>=3.5; extra == \"dev\"",
+                "pyyaml; extra == \"dev\"",
+                "requests; extra == \"dev\"",
+                "setuptools; extra == \"dev\"",
+                "xmlschema; extra == \"dev\""
+              ],
+              "requires_python": ">=3.10",
+              "top_level": [
+                "_pytest",
+                "py",
+                "pytest"
+              ],
+              "version": "9.2.0"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.11/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.11/site-packages/pytest_mock-3.17.0.dist-info/METADATA",
+              "name": "pytest-mock",
+              "project_urls": [
+                "Homepage, https://github.com/pytest-dev/pytest-mock/",
+                "Documentation, https://pytest-mock.readthedocs.io/en/latest/",
+                "Changelog, https://pytest-mock.readthedocs.io/en/latest/changelog.html",
+                "Source, https://github.com/pytest-dev/pytest-mock/",
+                "Tracker, https://github.com/pytest-dev/pytest-mock/issues"
+              ],
+              "requires_dist": [
+                "pytest>=6.2.5",
+                "pre-commit; extra == \"dev\"",
+                "pytest-asyncio; extra == \"dev\"",
+                "tox; extra == \"dev\""
+              ],
+              "requires_python": ">=3.10",
+              "top_level": [
+                "pytest_mock"
+              ],
+              "version": "3.17.0"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.11/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.11/site-packages/scapy-2.6.0.dist-info/METADATA",
+              "name": "scapy",
+              "project_urls": [
+                "Homepage, https://scapy.net",
+                "Download, https://github.com/secdev/scapy/tarball/master",
+                "Documentation, https://scapy.readthedocs.io",
+                "Source Code, https://github.com/secdev/scapy",
+                "Changelog, https://github.com/secdev/scapy/releases"
+              ],
+              "requires_dist": [
+                "ipython ; extra == 'all'",
+                "pyx ; extra == 'all'",
+                "cryptography >=2.0 ; extra == 'all'",
+                "matplotlib ; extra == 'all'",
+                "ipython ; extra == 'cli'",
+                "sphinx >=7.0.0 ; extra == 'doc'",
+                "sphinx-rtd-theme >=1.3.0 ; extra == 'doc'",
+                "tox >=3.0.0 ; extra == 'doc'"
+              ],
+              "requires_python": "<4,>=3.7",
+              "top_level": [
+                "scapy"
+              ],
+              "version": "2.6.0"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.11/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.11/site-packages/setuptools-79.0.1.dist-info/METADATA",
+              "name": "setuptools",
+              "project_urls": [
+                "Source, https://github.com/pypa/setuptools",
+                "Documentation, https://setuptools.pypa.io/",
+                "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+              ],
+              "requires_dist": [
+                "pytest!=8.1.*,>=6; extra == \"test\"",
+                "virtualenv>=13.0.0; extra == \"test\"",
+                "wheel>=0.44.0; extra == \"test\"",
+                "pip>=19.1; extra == \"test\"",
+                "packaging>=24.2; extra == \"test\"",
+                "jaraco.envs>=2.2; extra == \"test\"",
+                "pytest-xdist>=3; extra == \"test\"",
+                "jaraco.path>=3.7.2; extra == \"test\"",
+                "build[virtualenv]>=1.0.3; extra == \"test\"",
+                "filelock>=3.4.0; extra == \"test\"",
+                "ini2toml[lite]>=0.14; extra == \"test\"",
+                "tomli-w>=1.0.0; extra == \"test\"",
+                "pytest-timeout; extra == \"test\"",
+                "pytest-perf; sys_platform != \"cygwin\" and extra == \"test\"",
+                "jaraco.develop>=7.21; (python_version >= \"3.9\" and sys_platform != \"cygwin\") and extra == \"test\"",
+                "pytest-home>=0.5; extra == \"test\"",
+                "pytest-subprocess; extra == \"test\"",
+                "pyproject-hooks!=1.1; extra == \"test\"",
+                "jaraco.test>=5.5; extra == \"test\"",
+                "sphinx>=3.5; extra == \"doc\"",
+                "jaraco.packaging>=9.3; extra == \"doc\"",
+                "rst.linker>=1.9; extra == \"doc\"",
+                "furo; extra == \"doc\"",
+                "sphinx-lint; extra == \"doc\"",
+                "jaraco.tidelift>=1.4; extra == \"doc\"",
+                "pygments-github-lexers==0.0.5; extra == \"doc\"",
+                "sphinx-favicon; extra == \"doc\"",
+                "sphinx-inline-tabs; extra == \"doc\"",
+                "sphinx-reredirects; extra == \"doc\"",
+                "sphinxcontrib-towncrier; extra == \"doc\"",
+                "sphinx-notfound-page<2,>=1; extra == \"doc\"",
+                "pyproject-hooks!=1.1; extra == \"doc\"",
+                "towncrier<24.7; extra == \"doc\"",
+                "packaging>=24.2; extra == \"core\"",
+                "more_itertools>=8.8; extra == \"core\"",
+                "jaraco.text>=3.7; extra == \"core\"",
+                "importlib_metadata>=6; python_version < \"3.10\" and extra == \"core\"",
+                "tomli>=2.0.1; python_version < \"3.11\" and extra == \"core\"",
+                "wheel>=0.43.0; extra == \"core\"",
+                "platformdirs>=4.2.2; extra == \"core\"",
+                "jaraco.functools>=4; extra == \"core\"",
+                "more_itertools; extra == \"core\"",
+                "pytest-checkdocs>=2.4; extra == \"check\"",
+                "pytest-ruff>=0.2.1; sys_platform != \"cygwin\" and extra == \"check\"",
+                "ruff>=0.8.0; sys_platform != \"cygwin\" and extra == \"check\"",
+                "pytest-cov; extra == \"cover\"",
+                "pytest-enabler>=2.2; extra == \"enabler\"",
+                "pytest-mypy; extra == \"type\"",
+                "mypy==1.14.*; extra == \"type\"",
+                "importlib_metadata>=7.0.2; python_version < \"3.10\" and extra == \"type\"",
+                "jaraco.develop>=7.21; sys_platform != \"cygwin\" and extra == \"type\""
+              ],
+              "requires_python": ">=3.9",
+              "top_level": [
+                "_distutils_hack",
+                "pkg_resources",
+                "setuptools"
+              ],
+              "version": "79.0.1"
+            }
+          ],
+          "complete": true,
+          "runtime_assets": [],
+          "environment_packages": {
+            "/opt/tools/pip/lib/python3.11/site-packages": [
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/tools/pip/lib/python3.11/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/tools/pip/lib/python3.11/site-packages/pip-25.1.1.dist-info/METADATA",
+                "name": "pip",
+                "project_urls": [
+                  "Homepage, https://pip.pypa.io/",
+                  "Documentation, https://pip.pypa.io",
+                  "Source, https://github.com/pypa/pip",
+                  "Changelog, https://pip.pypa.io/en/stable/news/"
+                ],
+                "requires_dist": [],
+                "requires_python": ">=3.9",
+                "top_level": [
+                  "pip"
+                ],
+                "version": "25.1.1"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/tools/pip/lib/python3.11/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/tools/pip/lib/python3.11/site-packages/setuptools-79.0.1.dist-info/METADATA",
+                "name": "setuptools",
+                "project_urls": [
+                  "Source, https://github.com/pypa/setuptools",
+                  "Documentation, https://setuptools.pypa.io/",
+                  "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+                ],
+                "requires_dist": [
+                  "pytest!=8.1.*,>=6; extra == \"test\"",
+                  "virtualenv>=13.0.0; extra == \"test\"",
+                  "wheel>=0.44.0; extra == \"test\"",
+                  "pip>=19.1; extra == \"test\"",
+                  "packaging>=24.2; extra == \"test\"",
+                  "jaraco.envs>=2.2; extra == \"test\"",
+                  "pytest-xdist>=3; extra == \"test\"",
+                  "jaraco.path>=3.7.2; extra == \"test\"",
+                  "build[virtualenv]>=1.0.3; extra == \"test\"",
+                  "filelock>=3.4.0; extra == \"test\"",
+                  "ini2toml[lite]>=0.14; extra == \"test\"",
+                  "tomli-w>=1.0.0; extra == \"test\"",
+                  "pytest-timeout; extra == \"test\"",
+                  "pytest-perf; sys_platform != \"cygwin\" and extra == \"test\"",
+                  "jaraco.develop>=7.21; (python_version >= \"3.9\" and sys_platform != \"cygwin\") and extra == \"test\"",
+                  "pytest-home>=0.5; extra == \"test\"",
+                  "pytest-subprocess; extra == \"test\"",
+                  "pyproject-hooks!=1.1; extra == \"test\"",
+                  "jaraco.test>=5.5; extra == \"test\"",
+                  "sphinx>=3.5; extra == \"doc\"",
+                  "jaraco.packaging>=9.3; extra == \"doc\"",
+                  "rst.linker>=1.9; extra == \"doc\"",
+                  "furo; extra == \"doc\"",
+                  "sphinx-lint; extra == \"doc\"",
+                  "jaraco.tidelift>=1.4; extra == \"doc\"",
+                  "pygments-github-lexers==0.0.5; extra == \"doc\"",
+                  "sphinx-favicon; extra == \"doc\"",
+                  "sphinx-inline-tabs; extra == \"doc\"",
+                  "sphinx-reredirects; extra == \"doc\"",
+                  "sphinxcontrib-towncrier; extra == \"doc\"",
+                  "sphinx-notfound-page<2,>=1; extra == \"doc\"",
+                  "pyproject-hooks!=1.1; extra == \"doc\"",
+                  "towncrier<24.7; extra == \"doc\"",
+                  "packaging>=24.2; extra == \"core\"",
+                  "more_itertools>=8.8; extra == \"core\"",
+                  "jaraco.text>=3.7; extra == \"core\"",
+                  "importlib_metadata>=6; python_version < \"3.10\" and extra == \"core\"",
+                  "tomli>=2.0.1; python_version < \"3.11\" and extra == \"core\"",
+                  "wheel>=0.43.0; extra == \"core\"",
+                  "platformdirs>=4.2.2; extra == \"core\"",
+                  "jaraco.functools>=4; extra == \"core\"",
+                  "more_itertools; extra == \"core\"",
+                  "pytest-checkdocs>=2.4; extra == \"check\"",
+                  "pytest-ruff>=0.2.1; sys_platform != \"cygwin\" and extra == \"check\"",
+                  "ruff>=0.8.0; sys_platform != \"cygwin\" and extra == \"check\"",
+                  "pytest-cov; extra == \"cover\"",
+                  "pytest-enabler>=2.2; extra == \"enabler\"",
+                  "pytest-mypy; extra == \"type\"",
+                  "mypy==1.14.*; extra == \"type\"",
+                  "importlib_metadata>=7.0.2; python_version < \"3.10\" and extra == \"type\"",
+                  "jaraco.develop>=7.21; sys_platform != \"cygwin\" and extra == \"type\""
+                ],
+                "requires_python": ">=3.9",
+                "top_level": [
+                  "_distutils_hack",
+                  "pkg_resources",
+                  "setuptools"
+                ],
+                "version": "79.0.1"
+              }
+            ],
+            "/opt/venv/lib/python3.11/site-packages": [
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.11/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.11/site-packages/iniconfig-2.3.1.dist-info/METADATA",
+                "name": "iniconfig",
+                "project_urls": [
+                  "Homepage, https://github.com/pytest-dev/iniconfig"
+                ],
+                "requires_dist": [],
+                "requires_python": ">=3.10",
+                "top_level": [
+                  "iniconfig"
+                ],
+                "version": "2.3.1"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.11/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.11/site-packages/packaging-26.4.dist-info/METADATA",
+                "name": "packaging",
+                "project_urls": [
+                  "Documentation, https://packaging.pypa.io/",
+                  "Source, https://github.com/pypa/packaging"
+                ],
+                "requires_dist": [],
+                "requires_python": ">=3.10",
+                "top_level": [
+                  "packaging"
+                ],
+                "version": "26.4"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.11/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.11/site-packages/pip-24.0.dist-info/METADATA",
+                "name": "pip",
+                "project_urls": [
+                  "Homepage, https://pip.pypa.io/",
+                  "Documentation, https://pip.pypa.io",
+                  "Source, https://github.com/pypa/pip",
+                  "Changelog, https://pip.pypa.io/en/stable/news/"
+                ],
+                "requires_dist": [],
+                "requires_python": ">=3.7",
+                "top_level": [
+                  "pip"
+                ],
+                "version": "24.0"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.11/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.11/site-packages/pluggy-1.7.0.dist-info/METADATA",
+                "name": "pluggy",
+                "project_urls": [
+                  "Homepage, https://github.com/pytest-dev/pluggy",
+                  "Documentation, https://pluggy.readthedocs.io/",
+                  "Changelog, https://pluggy.readthedocs.io/en/latest/changelog.html",
+                  "Repository, https://github.com/pytest-dev/pluggy",
+                  "Issues, https://github.com/pytest-dev/pluggy/issues",
+                  "Funding, https://tidelift.com/subscription/pkg/pypi-pluggy"
+                ],
+                "requires_dist": [],
+                "requires_python": ">=3.10",
+                "top_level": [
+                  "pluggy"
+                ],
+                "version": "1.7.0"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "https://www.pycryptodome.org",
+                "install_location": "/opt/venv/lib/python3.11/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.11/site-packages/pycryptodome-3.21.0.dist-info/METADATA",
+                "name": "pycryptodome",
+                "project_urls": [
+                  "Source, https://github.com/Legrandin/pycryptodome/",
+                  "Changelog, https://www.pycryptodome.org/src/changelog"
+                ],
+                "requires_dist": [],
+                "requires_python": ">=2.7, !=3.0.*, !=3.1.*, !=3.2.*, !=3.3.*, !=3.4.*, !=3.5.*",
+                "top_level": [
+                  "Crypto"
+                ],
+                "version": "3.21.0"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.11/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.11/site-packages/pygments-2.21.0.dist-info/METADATA",
+                "name": "Pygments",
+                "project_urls": [
+                  "Homepage, https://pygments.org",
+                  "Documentation, https://pygments.org/docs",
+                  "Source, https://github.com/pygments/pygments",
+                  "Bug Tracker, https://github.com/pygments/pygments/issues",
+                  "Changelog, https://github.com/pygments/pygments/blob/master/CHANGES"
+                ],
+                "requires_dist": [
+                  "colorama>=0.4.6; extra == 'windows-terminal'"
+                ],
+                "requires_python": ">=3.9",
+                "top_level": [
+                  "pygments"
+                ],
+                "version": "2.21.0"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.11/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.11/site-packages/pytest-9.2.0.dist-info/METADATA",
+                "name": "pytest",
+                "project_urls": [
+                  "Changelog, https://docs.pytest.org/en/stable/changelog.html",
+                  "Contact, https://docs.pytest.org/en/stable/contact.html",
+                  "Funding, https://docs.pytest.org/en/stable/sponsor.html",
+                  "Homepage, https://docs.pytest.org/en/latest/",
+                  "Source, https://github.com/pytest-dev/pytest",
+                  "Tracker, https://github.com/pytest-dev/pytest/issues"
+                ],
+                "requires_dist": [
+                  "colorama>=0.4; sys_platform == \"win32\"",
+                  "exceptiongroup>=1; python_version < \"3.11\"",
+                  "iniconfig>=2",
+                  "packaging>=24",
+                  "pluggy<2,>=1.6",
+                  "pygments>=2.15",
+                  "tomli>=2; python_version < \"3.11\"",
+                  "argcomplete; extra == \"dev\"",
+                  "asynctest; python_version < \"3.11\" and extra == \"dev\"",
+                  "attrs>=23.1; extra == \"dev\"",
+                  "coverage>=7.5; extra == \"dev\"",
+                  "hypothesis>=6.75; extra == \"dev\"",
+                  "mock; extra == \"dev\"",
+                  "numpy>=1.26; extra == \"dev\"",
+                  "pexpect>=4.9; extra == \"dev\"",
+                  "pytest-xdist>=3.5; extra == \"dev\"",
+                  "pyyaml; extra == \"dev\"",
+                  "requests; extra == \"dev\"",
+                  "setuptools; extra == \"dev\"",
+                  "xmlschema; extra == \"dev\""
+                ],
+                "requires_python": ">=3.10",
+                "top_level": [
+                  "_pytest",
+                  "py",
+                  "pytest"
+                ],
+                "version": "9.2.0"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.11/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.11/site-packages/pytest_mock-3.17.0.dist-info/METADATA",
+                "name": "pytest-mock",
+                "project_urls": [
+                  "Homepage, https://github.com/pytest-dev/pytest-mock/",
+                  "Documentation, https://pytest-mock.readthedocs.io/en/latest/",
+                  "Changelog, https://pytest-mock.readthedocs.io/en/latest/changelog.html",
+                  "Source, https://github.com/pytest-dev/pytest-mock/",
+                  "Tracker, https://github.com/pytest-dev/pytest-mock/issues"
+                ],
+                "requires_dist": [
+                  "pytest>=6.2.5",
+                  "pre-commit; extra == \"dev\"",
+                  "pytest-asyncio; extra == \"dev\"",
+                  "tox; extra == \"dev\""
+                ],
+                "requires_python": ">=3.10",
+                "top_level": [
+                  "pytest_mock"
+                ],
+                "version": "3.17.0"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.11/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.11/site-packages/scapy-2.6.0.dist-info/METADATA",
+                "name": "scapy",
+                "project_urls": [
+                  "Homepage, https://scapy.net",
+                  "Download, https://github.com/secdev/scapy/tarball/master",
+                  "Documentation, https://scapy.readthedocs.io",
+                  "Source Code, https://github.com/secdev/scapy",
+                  "Changelog, https://github.com/secdev/scapy/releases"
+                ],
+                "requires_dist": [
+                  "ipython ; extra == 'all'",
+                  "pyx ; extra == 'all'",
+                  "cryptography >=2.0 ; extra == 'all'",
+                  "matplotlib ; extra == 'all'",
+                  "ipython ; extra == 'cli'",
+                  "sphinx >=7.0.0 ; extra == 'doc'",
+                  "sphinx-rtd-theme >=1.3.0 ; extra == 'doc'",
+                  "tox >=3.0.0 ; extra == 'doc'"
+                ],
+                "requires_python": "<4,>=3.7",
+                "top_level": [
+                  "scapy"
+                ],
+                "version": "2.6.0"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.11/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.11/site-packages/setuptools-79.0.1.dist-info/METADATA",
+                "name": "setuptools",
+                "project_urls": [
+                  "Source, https://github.com/pypa/setuptools",
+                  "Documentation, https://setuptools.pypa.io/",
+                  "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+                ],
+                "requires_dist": [
+                  "pytest!=8.1.*,>=6; extra == \"test\"",
+                  "virtualenv>=13.0.0; extra == \"test\"",
+                  "wheel>=0.44.0; extra == \"test\"",
+                  "pip>=19.1; extra == \"test\"",
+                  "packaging>=24.2; extra == \"test\"",
+                  "jaraco.envs>=2.2; extra == \"test\"",
+                  "pytest-xdist>=3; extra == \"test\"",
+                  "jaraco.path>=3.7.2; extra == \"test\"",
+                  "build[virtualenv]>=1.0.3; extra == \"test\"",
+                  "filelock>=3.4.0; extra == \"test\"",
+                  "ini2toml[lite]>=0.14; extra == \"test\"",
+                  "tomli-w>=1.0.0; extra == \"test\"",
+                  "pytest-timeout; extra == \"test\"",
+                  "pytest-perf; sys_platform != \"cygwin\" and extra == \"test\"",
+                  "jaraco.develop>=7.21; (python_version >= \"3.9\" and sys_platform != \"cygwin\") and extra == \"test\"",
+                  "pytest-home>=0.5; extra == \"test\"",
+                  "pytest-subprocess; extra == \"test\"",
+                  "pyproject-hooks!=1.1; extra == \"test\"",
+                  "jaraco.test>=5.5; extra == \"test\"",
+                  "sphinx>=3.5; extra == \"doc\"",
+                  "jaraco.packaging>=9.3; extra == \"doc\"",
+                  "rst.linker>=1.9; extra == \"doc\"",
+                  "furo; extra == \"doc\"",
+                  "sphinx-lint; extra == \"doc\"",
+                  "jaraco.tidelift>=1.4; extra == \"doc\"",
+                  "pygments-github-lexers==0.0.5; extra == \"doc\"",
+                  "sphinx-favicon; extra == \"doc\"",
+                  "sphinx-inline-tabs; extra == \"doc\"",
+                  "sphinx-reredirects; extra == \"doc\"",
+                  "sphinxcontrib-towncrier; extra == \"doc\"",
+                  "sphinx-notfound-page<2,>=1; extra == \"doc\"",
+                  "pyproject-hooks!=1.1; extra == \"doc\"",
+                  "towncrier<24.7; extra == \"doc\"",
+                  "packaging>=24.2; extra == \"core\"",
+                  "more_itertools>=8.8; extra == \"core\"",
+                  "jaraco.text>=3.7; extra == \"core\"",
+                  "importlib_metadata>=6; python_version < \"3.10\" and extra == \"core\"",
+                  "tomli>=2.0.1; python_version < \"3.11\" and extra == \"core\"",
+                  "wheel>=0.43.0; extra == \"core\"",
+                  "platformdirs>=4.2.2; extra == \"core\"",
+                  "jaraco.functools>=4; extra == \"core\"",
+                  "more_itertools; extra == \"core\"",
+                  "pytest-checkdocs>=2.4; extra == \"check\"",
+                  "pytest-ruff>=0.2.1; sys_platform != \"cygwin\" and extra == \"check\"",
+                  "ruff>=0.8.0; sys_platform != \"cygwin\" and extra == \"check\"",
+                  "pytest-cov; extra == \"cover\"",
+                  "pytest-enabler>=2.2; extra == \"enabler\"",
+                  "pytest-mypy; extra == \"type\"",
+                  "mypy==1.14.*; extra == \"type\"",
+                  "importlib_metadata>=7.0.2; python_version < \"3.10\" and extra == \"type\"",
+                  "jaraco.develop>=7.21; sys_platform != \"cygwin\" and extra == \"type\""
+                ],
+                "requires_python": ">=3.9",
+                "top_level": [
+                  "_distutils_hack",
+                  "pkg_resources",
+                  "setuptools"
+                ],
+                "version": "79.0.1"
+              }
+            ]
+          },
+          "environment_package_aliases": {
+            "/opt/tools/pip/lib64/python3.11/site-packages": "/opt/tools/pip/lib/python3.11/site-packages",
+            "/opt/venv/lib64/python3.11/site-packages": "/opt/venv/lib/python3.11/site-packages"
+          },
+          "system_packages": [
+            "adduser=3.134",
+            "apt=2.6.2",
+            "base-files=12.4+deb12u15",
+            "base-passwd=3.6.1",
+            "bash=5.2.15-2+b13",
+            "binutils-common=2.40-2",
+            "binutils-x86-64-linux-gnu=2.40-2",
+            "binutils=2.40-2",
+            "bsdutils=1:2.38.1-5+deb12u3",
+            "build-essential=12.9",
+            "bzip2=1.0.8-5+b1",
+            "ca-certificates=20250419~deb12u2",
+            "coreutils=9.1-1",
+            "cpp-12=12.2.0-14+deb12u1",
+            "cpp=4:12.2.0-3",
+            "dash=0.5.12-2",
+            "debconf=1.5.82",
+            "debian-archive-keyring=2023.3+deb12u2",
+            "debianutils=5.7-0.5~deb12u1",
+            "diffutils=1:3.8-4",
+            "dpkg-dev=1.21.23",
+            "dpkg=1.21.23",
+            "e2fsprogs=1.47.0-2+b2",
+            "findutils=4.9.0-4",
+            "g++-12=12.2.0-14+deb12u1",
+            "g++=4:12.2.0-3",
+            "gcc-12-base=12.2.0-14+deb12u1",
+            "gcc-12=12.2.0-14+deb12u1",
+            "gcc=4:12.2.0-3",
+            "git-man=1:2.39.5-0+deb12u3",
+            "git=1:2.39.5-0+deb12u3",
+            "gpgv=2.2.40-1.1+deb12u2",
+            "grep=3.8-5",
+            "gzip=1.12-1",
+            "hostname=3.23+nmu1",
+            "init-system-helpers=1.65.2+deb12u1",
+            "libacl1=2.3.1-3",
+            "libapt-pkg6.0=2.6.2",
+            "libasan8=12.2.0-14+deb12u1",
+            "libatomic1=12.2.0-14+deb12u1",
+            "libattr1=1:2.5.1-4",
+            "libaudit-common=1:3.0.9-1",
+            "libaudit1=1:3.0.9-1",
+            "libbinutils=2.40-2",
+            "libblkid1=2.38.1-5+deb12u3",
+            "libbrotli1=1.0.9-2+deb12u1",
+            "libbz2-1.0=1.0.8-5+b1",
+            "libc-bin=2.36-9+deb12u14",
+            "libc-dev-bin=2.36-9+deb12u14",
+            "libc6-dev=2.36-9+deb12u14",
+            "libc6=2.36-9+deb12u14",
+            "libcap-ng0=0.8.3-1+b3",
+            "libcap2=1:2.66-4+deb12u3+b1",
+            "libcc1-0=12.2.0-14+deb12u1",
+            "libcom-err2=1.47.0-2+b2",
+            "libcrypt-dev=1:4.4.33-2",
+            "libcrypt1=1:4.4.33-2",
+            "libctf-nobfd0=2.40-2",
+            "libctf0=2.40-2",
+            "libcurl3-gnutls=7.88.1-10+deb12u15",
+            "libdb5.3=5.3.28+dfsg2-1",
+            "libdebconfclient0=0.270",
+            "libdpkg-perl=1.21.23",
+            "liberror-perl=0.17029-2",
+            "libexpat1=2.5.0-1+deb12u5",
+            "libext2fs2=1.47.0-2+b2",
+            "libffi8=3.4.4-1",
+            "libgcc-12-dev=12.2.0-14+deb12u1",
+            "libgcc-s1=12.2.0-14+deb12u1",
+            "libgcrypt20=1.10.1-3+deb12u1",
+            "libgdbm-compat4=1.23-3",
+            "libgdbm6=1.23-3",
+            "libgmp10=2:6.2.1+dfsg1-1.1",
+            "libgnutls30=3.7.9-2+deb12u7",
+            "libgomp1=12.2.0-14+deb12u1",
+            "libgpg-error0=1.46-1",
+            "libgprofng0=2.40-2",
+            "libgssapi-krb5-2=1.20.1-2+deb12u5",
+            "libhogweed6=3.8.1-2",
+            "libidn2-0=2.3.3-1+b1",
+            "libisl23=0.25-1.1",
+            "libitm1=12.2.0-14+deb12u1",
+            "libjansson4=2.14-2",
+            "libk5crypto3=1.20.1-2+deb12u5",
+            "libkeyutils1=1.6.3-2",
+            "libkrb5-3=1.20.1-2+deb12u5",
+            "libkrb5support0=1.20.1-2+deb12u5",
+            "libldap-2.5-0=2.5.13+dfsg-5",
+            "liblsan0=12.2.0-14+deb12u1",
+            "liblz4-1=1.9.4-1",
+            "liblzma5=5.4.1-1+deb12u2",
+            "libmd0=1.0.4-2",
+            "libmount1=2.38.1-5+deb12u3",
+            "libmpc3=1.3.1-1",
+            "libmpfr6=4.2.0-1",
+            "libncursesw6=6.4-4",
+            "libnettle8=3.8.1-2",
+            "libnghttp2-14=1.52.0-1+deb12u3",
+            "libnsl-dev=1.3.0-2",
+            "libnsl2=1.3.0-2",
+            "libp11-kit0=0.24.1-2",
+            "libpam-modules-bin=1.5.2-6+deb12u2",
+            "libpam-modules=1.5.2-6+deb12u2",
+            "libpam-runtime=1.5.2-6+deb12u2",
+            "libpam0g=1.5.2-6+deb12u2",
+            "libpcre2-8-0=10.42-1+deb12u2",
+            "libperl5.36=5.36.0-7+deb12u4",
+            "libpkgconf3=1.8.1-1",
+            "libpsl5=0.21.2-1",
+            "libquadmath0=12.2.0-14+deb12u1",
+            "libreadline8=8.2-1.3",
+            "librtmp1=2.4+20151223.gitfa8646d.1-2+b2",
+            "libsasl2-2=2.1.28+dfsg-10+deb12u1",
+            "libsasl2-modules-db=2.1.28+dfsg-10+deb12u1",
+            "libseccomp2=2.5.4-1+deb12u1",
+            "libselinux1=3.4-1+b6",
+            "libsemanage-common=3.4-1",
+            "libsemanage2=3.4-1+b5",
+            "libsepol2=3.4-2.1",
+            "libsmartcols1=2.38.1-5+deb12u3",
+            "libsqlite3-0=3.40.1-2+deb12u2",
+            "libss2=1.47.0-2+b2",
+            "libssh2-1=1.10.0-3+deb12u1",
+            "libssl3=3.0.22-1~deb12u2",
+            "libstdc++-12-dev=12.2.0-14+deb12u1",
+            "libstdc++6=12.2.0-14+deb12u1",
+            "libsystemd0=252.39-1~deb12u2",
+            "libtasn1-6=4.19.0-2+deb12u1",
+            "libtinfo6=6.4-4",
+            "libtirpc-common=1.3.3+ds-1",
+            "libtirpc-dev=1.3.3+ds-1",
+            "libtirpc3=1.3.3+ds-1",
+            "libtsan2=12.2.0-14+deb12u1",
+            "libubsan1=12.2.0-14+deb12u1",
+            "libudev1=252.39-1~deb12u2",
+            "libunistring2=1.0-2",
+            "libuuid1=2.38.1-5+deb12u3",
+            "libxxhash0=0.8.1-1",
+            "libzstd1=1.5.4+dfsg2-5",
+            "linux-libc-dev=6.1.192-3",
+            "login=1:4.13+dfsg1-1+deb12u2",
+            "logsave=1.47.0-2+b2",
+            "make=4.3-4.1",
+            "mawk=1.3.4.20200120-3.1",
+            "mount=2.38.1-5+deb12u3",
+            "ncurses-base=6.4-4",
+            "ncurses-bin=6.4-4",
+            "netbase=6.4",
+            "openssl=3.0.22-1~deb12u2",
+            "passwd=1:4.13+dfsg1-1+deb12u2",
+            "patch=2.7.6-7+deb12u1",
+            "perl-base=5.36.0-7+deb12u4",
+            "perl-modules-5.36=5.36.0-7+deb12u4",
+            "perl=5.36.0-7+deb12u4",
+            "pkg-config=1.8.1-1",
+            "pkgconf-bin=1.8.1-1",
+            "pkgconf=1.8.1-1",
+            "readline-common=8.2-1.3",
+            "rpcsvc-proto=1.4.3-1",
+            "sed=4.9-1+deb12u1",
+            "sysvinit-utils=3.06-4",
+            "tar=1.34+dfsg-1.2+deb12u1",
+            "tzdata=2026f-0+deb12u1",
+            "usr-is-merged=37~deb12u1",
+            "util-linux-extra=2.38.1-5+deb12u3",
+            "util-linux=2.38.1-5+deb12u3",
+            "xz-utils=5.4.1-1+deb12u2",
+            "zlib1g=1:1.2.13.dfsg-1"
+          ],
+          "probe_observation": {
+            "kind": "inventory"
+          },
+          "metadata_observation": {
+            "complete": true,
+            "environment_limit_bytes": 8388608,
+            "environments": {
+              "/opt/tools/pip/lib/python3.11/site-packages": {
+                "complete": true,
+                "limit_bytes": 8388608,
+                "package_count": 2,
+                "remaining_bytes": 8385208,
+                "used_bytes": 3400
+              },
+              "/opt/venv/lib/python3.11/site-packages": {
+                "complete": true,
+                "limit_bytes": 8388608,
+                "package_count": 10,
+                "remaining_bytes": 8379349,
+                "used_bytes": 9259
+              },
+              "main": {
+                "complete": true,
+                "limit_bytes": 8388608,
+                "package_count": 10,
+                "remaining_bytes": 8379349,
+                "used_bytes": 9259
+              }
+            },
+            "file_limit_bytes": 2097152,
+            "issues": [],
+            "limit_bytes": 67108864,
+            "limit_scope": "serialized_package_records",
+            "remaining_bytes": 67086946,
+            "used_bytes": 21918
+          },
+          "inventory_scope_observation": {
+            "complete": true,
+            "directory_aliases": {
+              "/opt/tools/pip/lib64/python3.11/site-packages": {
+                "alias_realpath": "/opt/tools/pip/lib/python3.11/site-packages",
+                "alias_stat": {
+                  "device": 65,
+                  "inode": 348106
+                },
+                "method": "samefile",
+                "primary": "/opt/tools/pip/lib/python3.11/site-packages",
+                "primary_realpath": "/opt/tools/pip/lib/python3.11/site-packages",
+                "primary_stat": {
+                  "device": 65,
+                  "inode": 348106
+                }
+              },
+              "/opt/venv/lib64/python3.11/site-packages": {
+                "alias_realpath": "/opt/venv/lib/python3.11/site-packages",
+                "alias_stat": {
+                  "device": 65,
+                  "inode": 350087
+                },
+                "method": "samefile",
+                "primary": "/opt/venv/lib/python3.11/site-packages",
+                "primary_realpath": "/opt/venv/lib/python3.11/site-packages",
+                "primary_stat": {
+                  "device": 65,
+                  "inode": 350087
+                }
+              }
+            },
+            "environments": {
+              "/opt/tools/pip/lib/python3.11/site-packages": {
+                "kind": "physical_site"
+              },
+              "/opt/venv/lib/python3.11/site-packages": {
+                "kind": "physical_site"
+              }
+            },
+            "issues": [],
+            "main": {
+              "kind": "interpreter_search_path",
+              "paths": [
+                "/tmp/rea-check-019895a3d4c84350bc60a89a9fed96fb",
+                "/usr/local/lib/python311.zip",
+                "/usr/local/lib/python3.11",
+                "/usr/local/lib/python3.11/lib-dynload",
+                "/opt/venv/lib/python3.11/site-packages"
+              ],
+              "python": "/opt/venv/bin/python"
+            }
+          },
+          "runtime_asset_observation": {
+            "complete": true,
+            "issues": []
+          },
+          "system_package_observation": {
+            "command": [
+              "dpkg-query",
+              "-W",
+              "-f=${Package}=${Version}\\n"
+            ],
+            "complete": true,
+            "drain_truncated": false,
+            "output_truncated": false,
+            "returncode": 0,
+            "stderr": "",
+            "timed_out": false
+          }
+        },
+        "test": {
+          "python": "/opt/venv/bin/python",
+          "cwd": ".",
+          "roots": [
+            "tests"
+          ],
+          "imports": [],
+          "runner": "command",
+          "command": "pytest",
+          "per_test_timeout": 300,
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true"
+          },
+          "services": []
+        },
+        "env_status": "ready",
+        "integrity": {
+          "kind": "integrity",
+          "ok": true,
+          "checked": 55,
+          "changed": [],
+          "schema_version": 3,
+          "git_metadata_protected": true,
+          "symlink_policy": "preserve-no-follow-v1",
+          "added": [],
+          "container_state": {
+            "Status": "exited",
+            "Running": false,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 0,
+            "ExitCode": 0,
+            "Error": "",
+            "StartedAt": "2026-11-29T07:49:30.39698434Z",
+            "FinishedAt": "2026-11-29T07:49:31.023268132Z"
+          },
+          "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-SpecterOps/logs/run.log",
+          "controller_command": "builder-01-smoke-integrity"
+        },
+        "test_scope_check": {},
+        "layers": {
+          "collect": {
+            "returncode": 0,
+            "report_available": true,
+            "report_complete": true,
+            "collected": 5,
+            "passed": 0,
+            "failed": 0,
+            "errors": 0,
+            "timed_out": false,
+            "infrastructure_error": null,
+            "selection_sha256": "23f1db67a5110b74f0f6817519b70651039645136d49f292f2bb59ddd81dd9ef"
+          },
+          "run": {
+            "returncode": 0,
+            "report_available": true,
+            "report_complete": true,
+            "collected": 5,
+            "passed": 5,
+            "failed": 0,
+            "errors": 0,
+            "timed_out": false,
+            "infrastructure_error": null,
+            "selection_sha256": "23f1db67a5110b74f0f6817519b70651039645136d49f292f2bb59ddd81dd9ef"
+          }
+        },
+        "baseline_id": "54d9e9836f8dd63939c75e311dcc8d314d0adc71b6903897698ccd352f1ec422"
+      },
+      "admission_reviews": [],
+      "frozen_provenance": {
+        "repository": "https://github.com/SpecterOps/cred1py.git",
+        "requested_version": "432f91",
+        "commit": "432f9107b8ac501a743b487de182e3ba0bd3023f",
+        "commit_time_utc": "2024-10-05T17:22:38Z",
+        "warnings": [
+          "Shallow exact-ref checkout: unrecognized history-dependent version sources may need additional Git metadata."
+        ],
+        "submodules": {
+          "initialized": false,
+          "recursive": false,
+          "requested": false,
+          "source": "none"
+        },
+        "git_history": {
+          "complete": false,
+          "tags_complete": false,
+          "scm_required": false,
+          "version_source": {
+            "status": "static_or_undeclared",
+            "requires_git": false,
+            "requires_history": false,
+            "requires_tags": false,
+            "declared_scm": false,
+            "consumers": [],
+            "evidence": [],
+            "providers": [],
+            "diagnostics": []
+          },
+          "ci_requirements": {
+            "complete": false,
+            "tags": false,
+            "submodules": false,
+            "recursive_submodules": false,
+            "sources": []
+          },
+          "acquisition": {
+            "status": "not_needed",
+            "mandatory": false,
+            "commit": "432f9107b8ac501a743b487de182e3ba0bd3023f",
+            "requested_complete": false,
+            "requested_tags": false
+          }
+        },
+        "host_architecture": "arm64",
+        "target_platform_source": "github_actions",
+        "target_platform_detail": ".github/workflows/test.yml:build runs-on='ubuntu-latest'",
+        "coverage_selection": {
+          "profile": "repository",
+          "gates": [],
+          "enabled_options": [],
+          "command": "pytest",
+          "unresolved_gates": [],
+          "scope_locked_before_repair": true
+        },
+        "ci_semantic_gaps": [],
+        "required_setup_gaps": [],
+        "recipe_resolution": {
+          "status": "resolved",
+          "selected": {
+            "source": "github_actions",
+            "file": ".github/workflows/test.yml",
+            "job": "build",
+            "command": "pytest",
+            "cwd": ".",
+            "matrix_values": {},
+            "python_runtime": {
+              "version": "3.11",
+              "authored_version": "3.x",
+              "compatibility_fallback": false,
+              "selection_reason": "Resolve the generic CPython 3 selector using package metadata.",
+              "requires_python": null,
+              "runtime_validation_required": true,
+              "architecture": "",
+              "file": ".github/workflows/test.yml",
+              "ci_step_index": 2,
+              "source": "actions/setup-python"
+            },
+            "invocation_scope": {
+              "kind": "ordinary_changes",
+              "source_file": ".github/workflows/test.yml",
+              "triggers": [
+                "push"
+              ],
+              "job_condition": null,
+              "condition_resolved": true,
+              "ordinary_events": [
+                "push"
+              ],
+              "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+            },
+            "event_context": {
+              "file": ".github/workflows/test.yml",
+              "possible_events": [
+                "push"
+              ],
+              "binding": "declared_root_triggers"
+            }
+          },
+          "scope_changes_during_repair": false,
+          "test_scope_coverage": {
+            "status": "complete",
+            "basis": "static_repository_test_paths",
+            "paths": [
+              "."
+            ],
+            "missing_paths": [],
+            "path_basis": "repository_relative",
+            "discovery_complete": true,
+            "test_file_count": 1,
+            "member_count": 1
+          },
+          "test_scope_members": [],
+          "controller_resolutions": [
+            {
+              "gap": "unmodeled_action:actions/checkout@v4#step-1",
+              "kind": "controller_satisfied",
+              "resource": "source-checkout",
+              "checkout_path": ".",
+              "repository": "https://github.com/SpecterOps/cred1py.git",
+              "commit": "432f9107b8ac501a743b487de182e3ba0bd3023f",
+              "ref_binding": {
+                "mode": "default_source",
+                "inputs": {
+                  "repository": "${{ github.repository }}",
+                  "ref": "${{ github.sha }}"
+                },
+                "repository": "https://github.com/SpecterOps/cred1py.git",
+                "commit": "432f9107b8ac501a743b487de182e3ba0bd3023f",
+                "requested_version": "432f91",
+                "selectors": [],
+                "event_ref_equality_verified": false
+              },
+              "file": ".github/workflows/test.yml",
+              "source_evidence": "actions/checkout@v4",
+              "rationale": "Replay the acquired fixed revision under the recorded source binding; historical event refs are not asserted equal. Verified source assets are retained; non-root destinations are materialized in an isolated CI workspace."
+            }
+          ],
+          "gap_classifications": [],
+          "remaining_gaps": []
+        },
+        "dependency_profile": {},
+        "dns_selection": {
+          "mode": "auto",
+          "source": "host_dns_configuration",
+          "hostnames": [
+            "pypi.org"
+          ],
+          "target_source": "package_index_control",
+          "selected": [],
+          "attempts": [
+            {
+              "server": "198.18.0.2",
+              "attempt": 1,
+              "result": {
+                "scope": "test_container_dns_preflight",
+                "network_policy": "bridge",
+                "causality": "unconfirmed",
+                "target_source": "controller_preflight",
+                "hostnames": [
+                  "pypi.org"
+                ],
+                "queries": [
+                  {
+                    "hostname": "rea-68b061f97db54330.invalid",
+                    "type": "A",
+                    "server": "198.18.0.2",
+                    "negative_control": true,
+                    "status": "nxdomain",
+                    "answers": [],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "nxdomain",
+                        "answers": []
+                      }
+                    ]
+                  },
+                  {
+                    "hostname": "pypi.org",
+                    "type": "A",
+                    "server": "198.18.0.2",
+                    "negative_control": false,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "198.18.0.22",
+                        "is_global": false,
+                        "synthetic_range": true
+                      }
+                    ],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "answer",
+                        "answers": [
+                          {
+                            "address": "198.18.0.22",
+                            "is_global": false,
+                            "synthetic_range": true
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "hostname": "rea-68b061f97db54330.invalid",
+                    "type": "AAAA",
+                    "server": "198.18.0.2",
+                    "negative_control": true,
+                    "status": "not_attempted",
+                    "answers": []
+                  },
+                  {
+                    "hostname": "pypi.org",
+                    "type": "AAAA",
+                    "server": "198.18.0.2",
+                    "negative_control": false,
+                    "status": "not_attempted",
+                    "answers": []
+                  }
+                ],
+                "findings": [
+                  "synthetic_address"
+                ],
+                "status": "observed",
+                "endpoint_sources": [],
+                "nameservers": [
+                  "198.18.0.2"
+                ],
+                "duration_seconds": 0.005,
+                "container_state": {
+                  "Status": "exited",
+                  "Running": false,
+                  "Paused": false,
+                  "Restarting": false,
+                  "OOMKilled": false,
+                  "Dead": false,
+                  "Pid": 0,
+                  "ExitCode": 0,
+                  "Error": "",
+                  "StartedAt": "2026-11-29T07:46:24.031488379Z",
+                  "FinishedAt": "2026-11-29T07:46:25.270939838Z"
+                },
+                "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-SpecterOps/logs/run.log",
+                "controller_command": "dns-auto-1-1"
+              }
+            },
+            {
+              "server": "202.120.80.2",
+              "attempt": 1,
+              "result": {
+                "scope": "test_container_dns_preflight",
+                "network_policy": "bridge",
+                "causality": "unconfirmed",
+                "target_source": "controller_preflight",
+                "hostnames": [
+                  "pypi.org"
+                ],
+                "queries": [
+                  {
+                    "hostname": "rea-770a79df2bcefc6f.invalid",
+                    "type": "A",
+                    "server": "202.120.80.2",
+                    "negative_control": true,
+                    "status": "nxdomain",
+                    "answers": [],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "nxdomain",
+                        "answers": []
+                      }
+                    ]
+                  },
+                  {
+                    "hostname": "pypi.org",
+                    "type": "A",
+                    "server": "202.120.80.2",
+                    "negative_control": false,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "151.101.0.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.128.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.192.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.64.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "answer",
+                        "answers": [
+                          {
+                            "address": "151.101.0.223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "151.101.128.223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "151.101.192.223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "151.101.64.223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "hostname": "rea-770a79df2bcefc6f.invalid",
+                    "type": "AAAA",
+                    "server": "202.120.80.2",
+                    "negative_control": true,
+                    "status": "nxdomain",
+                    "answers": [],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "nxdomain",
+                        "answers": []
+                      }
+                    ]
+                  },
+                  {
+                    "hostname": "pypi.org",
+                    "type": "AAAA",
+                    "server": "202.120.80.2",
+                    "negative_control": false,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "2a04:4e42::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:600::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:400::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:200::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "answer",
+                        "answers": [
+                          {
+                            "address": "2a04:4e42::223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "2a04:4e42:600::223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "2a04:4e42:400::223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "2a04:4e42:200::223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "findings": [],
+                "status": "observed",
+                "endpoint_sources": [],
+                "nameservers": [
+                  "202.120.80.2"
+                ],
+                "duration_seconds": 0.031,
+                "container_state": {
+                  "Status": "exited",
+                  "Running": false,
+                  "Paused": false,
+                  "Restarting": false,
+                  "OOMKilled": false,
+                  "Dead": false,
+                  "Pid": 0,
+                  "ExitCode": 0,
+                  "Error": "",
+                  "StartedAt": "2026-11-29T07:46:25.657744922Z",
+                  "FinishedAt": "2026-11-29T07:46:26.46831213Z"
+                },
+                "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-SpecterOps/logs/run.log",
+                "controller_command": "dns-auto-2-1"
+              },
+              "https_control": {
+                "status": "unverified",
+                "hostname": "pypi.org",
+                "attempts": [
+                  {
+                    "error": "TimeoutError"
+                  }
+                ],
+                "container_state": {
+                  "Status": "exited",
+                  "Running": false,
+                  "Paused": false,
+                  "Restarting": false,
+                  "OOMKilled": false,
+                  "Dead": false,
+                  "Pid": 0,
+                  "ExitCode": 0,
+                  "Error": "",
+                  "StartedAt": "2026-11-29T07:46:26.704690797Z",
+                  "FinishedAt": "2026-11-29T07:46:30.524875049Z"
+                },
+                "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-SpecterOps/logs/run.log",
+                "controller_command": "dns-https-2"
+              }
+            },
+            {
+              "server": "202.120.81.2",
+              "attempt": 1,
+              "result": {
+                "scope": "test_container_dns_preflight",
+                "network_policy": "bridge",
+                "causality": "unconfirmed",
+                "target_source": "controller_preflight",
+                "hostnames": [
+                  "pypi.org"
+                ],
+                "queries": [
+                  {
+                    "hostname": "rea-5e8e7f45495de76a.invalid",
+                    "type": "A",
+                    "server": "202.120.81.2",
+                    "negative_control": true,
+                    "status": "nxdomain",
+                    "answers": [],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "nxdomain",
+                        "answers": []
+                      }
+                    ]
+                  },
+                  {
+                    "hostname": "pypi.org",
+                    "type": "A",
+                    "server": "202.120.81.2",
+                    "negative_control": false,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "151.101.192.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.0.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.128.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.64.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "answer",
+                        "answers": [
+                          {
+                            "address": "151.101.192.223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "151.101.0.223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "151.101.128.223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "151.101.64.223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "hostname": "rea-5e8e7f45495de76a.invalid",
+                    "type": "AAAA",
+                    "server": "202.120.81.2",
+                    "negative_control": true,
+                    "status": "nxdomain",
+                    "answers": [],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "nxdomain",
+                        "answers": []
+                      }
+                    ]
+                  },
+                  {
+                    "hostname": "pypi.org",
+                    "type": "AAAA",
+                    "server": "202.120.81.2",
+                    "negative_control": false,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "2a04:4e42:600::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:200::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:400::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "answer",
+                        "answers": [
+                          {
+                            "address": "2a04:4e42:600::223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "2a04:4e42::223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "2a04:4e42:200::223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "2a04:4e42:400::223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "findings": [],
+                "status": "observed",
+                "endpoint_sources": [],
+                "nameservers": [
+                  "202.120.81.2"
+                ],
+                "duration_seconds": 0.07,
+                "container_state": {
+                  "Status": "exited",
+                  "Running": false,
+                  "Paused": false,
+                  "Restarting": false,
+                  "OOMKilled": false,
+                  "Dead": false,
+                  "Pid": 0,
+                  "ExitCode": 0,
+                  "Error": "",
+                  "StartedAt": "2026-11-29T07:46:30.836417507Z",
+                  "FinishedAt": "2026-11-29T07:46:31.559462008Z"
+                },
+                "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-SpecterOps/logs/run.log",
+                "controller_command": "dns-auto-3-1"
+              },
+              "https_control": {
+                "status": "unverified",
+                "hostname": "pypi.org",
+                "attempts": [
+                  {
+                    "error": "TimeoutError"
+                  }
+                ],
+                "container_state": {
+                  "Status": "exited",
+                  "Running": false,
+                  "Paused": false,
+                  "Restarting": false,
+                  "OOMKilled": false,
+                  "Dead": false,
+                  "Pid": 0,
+                  "ExitCode": 0,
+                  "Error": "",
+                  "StartedAt": "2026-11-29T07:46:32.024419425Z",
+                  "FinishedAt": "2026-11-29T07:46:35.87077001Z"
+                },
+                "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-SpecterOps/logs/run.log",
+                "controller_command": "dns-https-3"
+              }
+            }
+          ],
+          "scope": "test_container_dns_preflight",
+          "retry_policy": {
+            "scope": "transient_queries_in_same_probe",
+            "query_attempts": 3,
+            "query_timeouts_seconds": [
+              0.75,
+              1.5,
+              3.0
+            ],
+            "total_seconds": 60
+          },
+          "causality": "DNS checks do not prove application connectivity or passing tests",
+          "candidates": [
+            "198.18.0.2",
+            "202.120.80.2",
+            "202.120.81.2"
+          ],
+          "probe_provenance": {
+            "runtime_id": "1ac6de07659640d2af78c4cb96ecf4b7",
+            "version": "0.21.310",
+            "source": "execution/runtime_probe.py",
+            "sha256": "ff36edff6a3f73f6016decad5ef29a36b2f24d3e321953fadc74ba6d6d70e5ac",
+            "bytes": 977122,
+            "origin": "package_import_snapshot"
+          },
+          "system_https_control": {
+            "status": "unverified",
+            "hostname": "pypi.org",
+            "attempts": [
+              {
+                "error": "TimeoutError"
+              }
+            ],
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-11-29T07:46:36.386607885Z",
+              "FinishedAt": "2026-11-29T07:46:40.42916397Z"
+            },
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-SpecterOps/logs/run.log",
+            "controller_command": "dns-https-system"
+          },
+          "status": "unverified",
+          "fallback": "system_dns",
+          "blocking": false,
+          "reason": "No host-configured DNS resolver passed all required container route checks; review DNS/proxy routing or supply an explicit --test-dns IP."
+        },
+        "runtime_contract": {
+          "schema_version": 7,
+          "platform": "linux/amd64",
+          "github_api_auth": {
+            "enabled": true,
+            "host": "api.github.com",
+            "mechanism": "netrc"
+          },
+          "huggingface_auth": {
+            "enabled": true,
+            "host": "huggingface.co",
+            "mechanism": "hf_token_environment_and_tmpfs_file"
+          },
+          "policy": {
+            "test_network": "bridge",
+            "memory": "12g",
+            "cpus": 12.0,
+            "pids_limit": 2048,
+            "test_timeout": 3600,
+            "collection_timeout": 1200,
+            "test_dns": [],
+            "native_setup_timeout": 1200,
+            "inventory_environment_mib": 8,
+            "inventory_total_mib": 64
+          },
+          "test_timeout_policy": {
+            "version": 6,
+            "default_seconds": 300,
+            "scope_resolution": {
+              "operation": "library_enforced_not_a_test_total",
+              "test": "explicit_controller_cap_then_repository_contract_then_fallback",
+              "suite": "original_shared_hard_deadline_including_continuations",
+              "declared_operations_without_test_total": "defer_default_test_watchdog_to_suite",
+              "unresolved_declarations": "retain_fallback_and_report_gap"
+            },
+            "extended_seconds": 1000,
+            "initial_extensions_per_test": 1,
+            "evidence": [
+              "test_process_data_file_progress",
+              "test_thread_computation_progress",
+              "test_http_response_body_progress"
+            ],
+            "http_transfer": {
+              "evidence": "test_http_response_body_progress",
+              "renewal_seconds": 120,
+              "maximum_test_seconds": 3600,
+              "minimum_bytes_per_sample": 65536,
+              "requires_matching_owner_and_response": true,
+              "bounded_by_suite": true
+            },
+            "sample_interval_seconds": 5.0,
+            "recent_window_seconds": 15.0,
+            "minimum_bytes": 65536,
+            "computation_history_seconds": 60.0,
+            "computation_min_cpu_ratio": 0.1,
+            "computation_min_locations": 3,
+            "computation_max_samples": 32,
+            "computation_progress_retention_seconds": 15.0,
+            "maximum_extended_tests": 100,
+            "outer_deadlines_retained": true
+          },
+          "service_runtime_compatibility_policy": {
+            "schema_version": 1,
+            "enabled": true,
+            "max_retries_per_service": 1,
+            "deadline": "remaining_original_service_startup_budget",
+            "policies": [
+              {
+                "id": "erlang_jit_single_mapping_v1",
+                "runtime": "erlang",
+                "env": {
+                  "ERL_AFLAGS": "+JMsingle true"
+                },
+                "reason": "Erlang native terminal driver failed under ARM64-to-AMD64 execution; try the upstream single-mapping JIT compatibility option once.",
+                "sources": [
+                  "https://www.erlang.org/doc/apps/erts/erl_cmd.html",
+                  "https://github.com/erlang/otp/issues/10355"
+                ],
+                "effect": "Use single-mapped RWX memory for service JIT code instead of dual W/X mappings. Container privileges, selected image/platform and test scope remain unchanged."
+              }
+            ]
+          },
+          "test": {
+            "python": "/opt/venv/bin/python",
+            "cwd": ".",
+            "roots": [
+              "tests"
+            ],
+            "imports": [],
+            "runner": "command",
+            "command": "pytest",
+            "per_test_timeout": 300,
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "services": []
+          }
+        },
+        "ci_recipe_evidence_sha256": "24fe0478eb9cb6f19ad2a176ae2dfdc99da19eb3451a01dedcd7b29b624e7b9d",
+        "source_symlinks": {
+          "policy": "preserve-no-follow-v1",
+          "count": 0,
+          "links": [],
+          "external_targets_read": false,
+          "blocking": false
+        },
+        "builder_runtime": {
+          "version": "0.21.310",
+          "runtime_id": "1ac6de07659640d2af78c4cb96ecf4b7",
+          "process_id": 64918,
+          "source_sha256": "9a82dcfd2b882749b6dd8050448bc718e5f956c3092be717ddb125fa9f4ff32b",
+          "source_hash_scope": "package_import_snapshot",
+          "probe_sha256": "ff36edff6a3f73f6016decad5ef29a36b2f24d3e321953fadc74ba6d6d70e5ac",
+          "probe_hash_scope": "package_import_snapshot; delivered harness hashes are recorded separately",
+          "loaded_code_sha256": "a545b5aefa9bf92fcd6a126c24aaa460001f5e130057e7c4170a83bf7377b4f9",
+          "loaded_source_state": "matches_startup_snapshot",
+          "module_execution_count": 270,
+          "disk_source_sha256": "b3fbfdffa3bf7036f59545750f53d9dbca4dddbd5ffafb6a427058916509b6ad",
+          "disk_version": "0.21.310",
+          "disk_changed_since_startup": true,
+          "disk_changed_files": [
+            "recovery/model.py",
+            "recovery/provider_gaps.py",
+            "recovery/provider_research.py",
+            "recovery/repair_admission.py",
+            "recovery/review_protocol.py",
+            "recovery/review_recovery.py"
+          ],
+          "module_loading_policy": "immutable_package_snapshot",
+          "acceptance_policy": "three-layers-passing-v2",
+          "validation_hostname": "repo-env-validation"
+        },
+        "base_image": "python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+        "platform": "linux/amd64",
+        "dockerfile_format": 6,
+        "provisioning_policy": {
+          "user": "0:0",
+          "exploration_no_new_privileges": true,
+          "scope": "bootstrap_installation_and_constructed_image",
+          "owner": "controller"
+        },
+        "plan_sha256": "bae40bde7ff30e8b42c2f16a5316ba1eab985bc4125aaf6bd9bf549c0f1fa789",
+        "dockerfile_sha256": "ea5ddf9cbe9990990c0f0d06e2ebbd6ac4edcb771060590746a289dc118e1260",
+        "source_manifest_sha256": "8c93c472398135a24d8d7e2aabf3caf426cacf58692780c58d33e687157b7865",
+        "harness_delivery": "controller_temporary_copy",
+        "runtime_contract_sha256": "2776256ea69349b02f8f5d5b857a0cd3965162832b778042a06a43fcc4c5866a",
+        "github_api_auth_configured": true,
+        "approved_wheel_recipes": {},
+        "resolved_manifest_sha256": "808fa8182dbc00bb579c77f3553ea4997094bcef811152fcf2ef1333095c4bd7",
+        "frozen_input_sha256": {
+          "ci-recipe-evidence.json": "51fc221e1c2cee2ba6e9f434e7926a9acd991e1c89d478a40a4b6bc4de8a85eb",
+          "constraints-5e9e782492abe769.txt": "d0e1cf8cd0d8ba7e21e6bd6af1898fa2599f6e837320de556f784478811298e3",
+          "project-constraints.txt": "d0e1cf8cd0d8ba7e21e6bd6af1898fa2599f6e837320de556f784478811298e3"
+        },
+        "frozen_wheel_recipes": {
+          "83c3aad04ab02e98e08504feeffe4db63a54c88170fbc08c9751a2f778d70ceb": "mkdir -p /opt/env-agent-wheels"
+        },
+        "frozen_wheel_restores": {},
+        "frozen_local_archives": [],
+        "frozen_installation_scopes": [
+          {
+            "step": "bootstrap-pip",
+            "python": null,
+            "constrained": false,
+            "reason": "unsupported_installation"
+          },
+          {
+            "step": "ci-test-prereq-01",
+            "python": "/opt/venv/bin/python",
+            "constrained": false,
+            "reason": "historical_installation_preserves_original_constraints"
+          },
+          {
+            "step": "ci-test-prereq-02",
+            "python": "/opt/venv/bin/python",
+            "constrained": false,
+            "reason": "historical_installation_preserves_original_constraints"
+          },
+          {
+            "step": "install-project",
+            "python": "/opt/venv/bin/python",
+            "constrained": true,
+            "constraints": "constraints-5e9e782492abe769.txt",
+            "inventory_complete": true
+          }
+        ],
+        "frozen_index_restorations": {
+          "restore-frozen-index-5cfe59f371a654c8": {
+            "step": {
+              "id": "restore-frozen-index-5cfe59f371a654c8",
+              "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --no-deps iniconfig===2.3.1 packaging===26.4 pip===24.0 pluggy===1.7.0 pycryptodome===3.21.0 pygments===2.21.0 pytest===9.2.0 pytest-mock===3.17.0 scapy===2.6.0 setuptools===79.0.1 && /opt/tools/pip/bin/python -m pip --python /opt/tools/pip/bin/python install --no-input --no-deps pip===25.1.1 setuptools===79.0.1",
+              "cwd": ".",
+              "env": {
+                "PIP_REQUIREMENT": "",
+                "PIP_EDITABLE": "",
+                "PIP_CONSTRAINT": ""
+              }
+            },
+            "sha256": "6d0008cc2c4b8a853eeba5947386afb3858b77772379c56d5c68682e3f6595e1"
+          }
+        },
+        "frozen_index_coverage": [
+          {
+            "python": "/opt/venv/bin/python",
+            "restored": true,
+            "excluded_non_index_packages": [],
+            "packages": 10,
+            "policy": "exact_versions_no_dependency_solve",
+            "step": "restore-frozen-index-5cfe59f371a654c8"
+          },
+          {
+            "python": "/opt/tools/pip/bin/python",
+            "restored": true,
+            "excluded_non_index_packages": [],
+            "packages": 2,
+            "policy": "exact_versions_no_dependency_solve",
+            "step": "restore-frozen-index-5cfe59f371a654c8"
+          }
+        ],
+        "dependency_guarantee": "scoped_constraints_final_index_restoration_and_hashed_build_wheels_with_full_inventory_comparison"
+      },
+      "installation_cache": {
+        "policy": "fresh",
+        "reused": false
+      },
+      "instruction": "Complete this immutable L3 baseline using the recorded failure. Preserve its versions, source identities, configuration and complete test scope. Only evidence-backed missing prerequisites or exact observed baseline version restorations may be added. Keep a fresh installation cache through provisioning, service admission, validation and frozen verification. The ancestor does not establish readiness of this descendant."
+    }
+  },
+  "validation": {},
+  "provenance": {
+    "repository": "https://github.com/SpecterOps/cred1py.git",
+    "requested_version": "432f91",
+    "commit": "432f9107b8ac501a743b487de182e3ba0bd3023f",
+    "commit_time_utc": "2024-10-05T17:22:38Z",
+    "warnings": [
+      "Shallow exact-ref checkout: unrecognized history-dependent version sources may need additional Git metadata."
+    ],
+    "submodules": {
+      "initialized": false,
+      "recursive": false,
+      "requested": false,
+      "source": "none"
+    },
+    "git_history": {
+      "complete": false,
+      "tags_complete": false,
+      "scm_required": false,
+      "version_source": {
+        "status": "static_or_undeclared",
+        "requires_git": false,
+        "requires_history": false,
+        "requires_tags": false,
+        "declared_scm": false,
+        "consumers": [],
+        "evidence": [],
+        "providers": [],
+        "diagnostics": []
+      },
+      "ci_requirements": {
+        "complete": false,
+        "tags": false,
+        "submodules": false,
+        "recursive_submodules": false,
+        "sources": []
+      },
+      "acquisition": {
+        "status": "not_needed",
+        "mandatory": false,
+        "commit": "432f9107b8ac501a743b487de182e3ba0bd3023f",
+        "requested_complete": false,
+        "requested_tags": false
+      }
+    },
+    "host_architecture": "arm64",
+    "target_platform_source": "github_actions",
+    "target_platform_detail": ".github/workflows/test.yml:build runs-on='ubuntu-latest'",
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "pytest",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    },
+    "ci_semantic_gaps": [],
+    "required_setup_gaps": [],
+    "recipe_resolution": {
+      "status": "resolved",
+      "selected": {
+        "source": "github_actions",
+        "file": ".github/workflows/test.yml",
+        "job": "build",
+        "command": "pytest",
+        "cwd": ".",
+        "matrix_values": {},
+        "python_runtime": {
+          "version": "3.11",
+          "authored_version": "3.x",
+          "compatibility_fallback": false,
+          "selection_reason": "Resolve the generic CPython 3 selector using package metadata.",
+          "requires_python": null,
+          "runtime_validation_required": true,
+          "architecture": "",
+          "file": ".github/workflows/test.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "invocation_scope": {
+          "kind": "ordinary_changes",
+          "source_file": ".github/workflows/test.yml",
+          "triggers": [
+            "push"
+          ],
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [
+            "push"
+          ],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "event_context": {
+          "file": ".github/workflows/test.yml",
+          "possible_events": [
+            "push"
+          ],
+          "binding": "declared_root_triggers"
+        }
+      },
+      "scope_changes_during_repair": false,
+      "test_scope_coverage": {
+        "status": "complete",
+        "basis": "static_repository_test_paths",
+        "paths": [
+          "."
+        ],
+        "missing_paths": [],
+        "path_basis": "repository_relative",
+        "discovery_complete": true,
+        "test_file_count": 1,
+        "member_count": 1
+      },
+      "test_scope_members": [],
+      "controller_resolutions": [
+        {
+          "gap": "unmodeled_action:actions/checkout@v4#step-1",
+          "kind": "controller_satisfied",
+          "resource": "source-checkout",
+          "checkout_path": ".",
+          "repository": "https://github.com/SpecterOps/cred1py.git",
+          "commit": "432f9107b8ac501a743b487de182e3ba0bd3023f",
+          "ref_binding": {
+            "mode": "default_source",
+            "inputs": {
+              "repository": "${{ github.repository }}",
+              "ref": "${{ github.sha }}"
+            },
+            "repository": "https://github.com/SpecterOps/cred1py.git",
+            "commit": "432f9107b8ac501a743b487de182e3ba0bd3023f",
+            "requested_version": "432f91",
+            "selectors": [],
+            "event_ref_equality_verified": false
+          },
+          "file": ".github/workflows/test.yml",
+          "source_evidence": "actions/checkout@v4",
+          "rationale": "Replay the acquired fixed revision under the recorded source binding; historical event refs are not asserted equal. Verified source assets are retained; non-root destinations are materialized in an isolated CI workspace."
+        }
+      ],
+      "gap_classifications": [],
+      "remaining_gaps": []
+    },
+    "dependency_profile": {},
+    "dns_selection": {
+      "mode": "auto",
+      "source": "host_dns_configuration",
+      "hostnames": [
+        "pypi.org"
+      ],
+      "target_source": "package_index_control",
+      "selected": [],
+      "attempts": [
+        {
+          "server": "198.18.0.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-68b061f97db54330.invalid",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "198.18.0.22",
+                    "is_global": false,
+                    "synthetic_range": true
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "198.18.0.22",
+                        "is_global": false,
+                        "synthetic_range": true
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-68b061f97db54330.invalid",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "not_attempted",
+                "answers": []
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "not_attempted",
+                "answers": []
+              }
+            ],
+            "findings": [
+              "synthetic_address"
+            ],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "198.18.0.2"
+            ],
+            "duration_seconds": 0.005,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-11-29T07:46:24.031488379Z",
+              "FinishedAt": "2026-11-29T07:46:25.270939838Z"
+            },
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-SpecterOps/logs/run.log",
+            "controller_command": "dns-auto-1-1"
+          }
+        },
+        {
+          "server": "202.120.80.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-770a79df2bcefc6f.invalid",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "151.101.0.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.128.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.192.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.64.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "151.101.0.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.128.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.192.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.64.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-770a79df2bcefc6f.invalid",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "2a04:4e42::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:600::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:400::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:200::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "2a04:4e42::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:600::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:400::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:200::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "findings": [],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "202.120.80.2"
+            ],
+            "duration_seconds": 0.031,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-11-29T07:46:25.657744922Z",
+              "FinishedAt": "2026-11-29T07:46:26.46831213Z"
+            },
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-SpecterOps/logs/run.log",
+            "controller_command": "dns-auto-2-1"
+          },
+          "https_control": {
+            "status": "unverified",
+            "hostname": "pypi.org",
+            "attempts": [
+              {
+                "error": "TimeoutError"
+              }
+            ],
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-11-29T07:46:26.704690797Z",
+              "FinishedAt": "2026-11-29T07:46:30.524875049Z"
+            },
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-SpecterOps/logs/run.log",
+            "controller_command": "dns-https-2"
+          }
+        },
+        {
+          "server": "202.120.81.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-5e8e7f45495de76a.invalid",
+                "type": "A",
+                "server": "202.120.81.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "202.120.81.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "151.101.192.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.0.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.128.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.64.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "151.101.192.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.0.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.128.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.64.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-5e8e7f45495de76a.invalid",
+                "type": "AAAA",
+                "server": "202.120.81.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "202.120.81.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "2a04:4e42:600::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:200::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:400::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "2a04:4e42:600::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:200::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:400::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "findings": [],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "202.120.81.2"
+            ],
+            "duration_seconds": 0.07,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-11-29T07:46:30.836417507Z",
+              "FinishedAt": "2026-11-29T07:46:31.559462008Z"
+            },
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-SpecterOps/logs/run.log",
+            "controller_command": "dns-auto-3-1"
+          },
+          "https_control": {
+            "status": "unverified",
+            "hostname": "pypi.org",
+            "attempts": [
+              {
+                "error": "TimeoutError"
+              }
+            ],
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-11-29T07:46:32.024419425Z",
+              "FinishedAt": "2026-11-29T07:46:35.87077001Z"
+            },
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-SpecterOps/logs/run.log",
+            "controller_command": "dns-https-3"
+          }
+        }
+      ],
+      "scope": "test_container_dns_preflight",
+      "retry_policy": {
+        "scope": "transient_queries_in_same_probe",
+        "query_attempts": 3,
+        "query_timeouts_seconds": [
+          0.75,
+          1.5,
+          3.0
+        ],
+        "total_seconds": 60
+      },
+      "causality": "DNS checks do not prove application connectivity or passing tests",
+      "candidates": [
+        "198.18.0.2",
+        "202.120.80.2",
+        "202.120.81.2"
+      ],
+      "probe_provenance": {
+        "runtime_id": "1ac6de07659640d2af78c4cb96ecf4b7",
+        "version": "0.21.310",
+        "source": "execution/runtime_probe.py",
+        "sha256": "ff36edff6a3f73f6016decad5ef29a36b2f24d3e321953fadc74ba6d6d70e5ac",
+        "bytes": 977122,
+        "origin": "package_import_snapshot"
+      },
+      "system_https_control": {
+        "status": "unverified",
+        "hostname": "pypi.org",
+        "attempts": [
+          {
+            "error": "TimeoutError"
+          }
+        ],
+        "container_state": {
+          "Status": "exited",
+          "Running": false,
+          "Paused": false,
+          "Restarting": false,
+          "OOMKilled": false,
+          "Dead": false,
+          "Pid": 0,
+          "ExitCode": 0,
+          "Error": "",
+          "StartedAt": "2026-11-29T07:46:36.386607885Z",
+          "FinishedAt": "2026-11-29T07:46:40.42916397Z"
+        },
+        "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-SpecterOps/logs/run.log",
+        "controller_command": "dns-https-system"
+      },
+      "status": "unverified",
+      "fallback": "system_dns",
+      "blocking": false,
+      "reason": "No host-configured DNS resolver passed all required container route checks; review DNS/proxy routing or supply an explicit --test-dns IP."
+    },
+    "runtime_contract": {
+      "schema_version": 7,
+      "platform": "linux/amd64",
+      "github_api_auth": {
+        "enabled": true,
+        "host": "api.github.com",
+        "mechanism": "netrc"
+      },
+      "huggingface_auth": {
+        "enabled": true,
+        "host": "huggingface.co",
+        "mechanism": "hf_token_environment_and_tmpfs_file"
+      },
+      "policy": {
+        "test_network": "bridge",
+        "memory": "12g",
+        "cpus": 12.0,
+        "pids_limit": 2048,
+        "test_timeout": 3600,
+        "collection_timeout": 1200,
+        "test_dns": [],
+        "native_setup_timeout": 1200,
+        "inventory_environment_mib": 8,
+        "inventory_total_mib": 64
+      },
+      "test_timeout_policy": {
+        "version": 6,
+        "default_seconds": 300,
+        "scope_resolution": {
+          "operation": "library_enforced_not_a_test_total",
+          "test": "explicit_controller_cap_then_repository_contract_then_fallback",
+          "suite": "original_shared_hard_deadline_including_continuations",
+          "declared_operations_without_test_total": "defer_default_test_watchdog_to_suite",
+          "unresolved_declarations": "retain_fallback_and_report_gap"
+        },
+        "extended_seconds": 1000,
+        "initial_extensions_per_test": 1,
+        "evidence": [
+          "test_process_data_file_progress",
+          "test_thread_computation_progress",
+          "test_http_response_body_progress"
+        ],
+        "http_transfer": {
+          "evidence": "test_http_response_body_progress",
+          "renewal_seconds": 120,
+          "maximum_test_seconds": 3600,
+          "minimum_bytes_per_sample": 65536,
+          "requires_matching_owner_and_response": true,
+          "bounded_by_suite": true
+        },
+        "sample_interval_seconds": 5.0,
+        "recent_window_seconds": 15.0,
+        "minimum_bytes": 65536,
+        "computation_history_seconds": 60.0,
+        "computation_min_cpu_ratio": 0.1,
+        "computation_min_locations": 3,
+        "computation_max_samples": 32,
+        "computation_progress_retention_seconds": 15.0,
+        "maximum_extended_tests": 100,
+        "outer_deadlines_retained": true
+      },
+      "service_runtime_compatibility_policy": {
+        "schema_version": 1,
+        "enabled": true,
+        "max_retries_per_service": 1,
+        "deadline": "remaining_original_service_startup_budget",
+        "policies": [
+          {
+            "id": "erlang_jit_single_mapping_v1",
+            "runtime": "erlang",
+            "env": {
+              "ERL_AFLAGS": "+JMsingle true"
+            },
+            "reason": "Erlang native terminal driver failed under ARM64-to-AMD64 execution; try the upstream single-mapping JIT compatibility option once.",
+            "sources": [
+              "https://www.erlang.org/doc/apps/erts/erl_cmd.html",
+              "https://github.com/erlang/otp/issues/10355"
+            ],
+            "effect": "Use single-mapped RWX memory for service JIT code instead of dual W/X mappings. Container privileges, selected image/platform and test scope remain unchanged."
+          }
+        ]
+      },
+      "test": {
+        "python": "/opt/venv/bin/python",
+        "cwd": ".",
+        "roots": [
+          "tests"
+        ],
+        "imports": [],
+        "runner": "command",
+        "command": "pytest",
+        "per_test_timeout": 300,
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "services": []
+      }
+    },
+    "ci_recipe_evidence_sha256": "24fe0478eb9cb6f19ad2a176ae2dfdc99da19eb3451a01dedcd7b29b624e7b9d",
+    "source_symlinks": {
+      "policy": "preserve-no-follow-v1",
+      "count": 0,
+      "links": [],
+      "external_targets_read": false,
+      "blocking": false
+    },
+    "builder_runtime": {
+      "version": "0.21.310",
+      "runtime_id": "1ac6de07659640d2af78c4cb96ecf4b7",
+      "process_id": 64918,
+      "source_sha256": "9a82dcfd2b882749b6dd8050448bc718e5f956c3092be717ddb125fa9f4ff32b",
+      "source_hash_scope": "package_import_snapshot",
+      "probe_sha256": "ff36edff6a3f73f6016decad5ef29a36b2f24d3e321953fadc74ba6d6d70e5ac",
+      "probe_hash_scope": "package_import_snapshot; delivered harness hashes are recorded separately",
+      "loaded_code_sha256": "a545b5aefa9bf92fcd6a126c24aaa460001f5e130057e7c4170a83bf7377b4f9",
+      "loaded_source_state": "matches_startup_snapshot",
+      "module_execution_count": 270,
+      "disk_source_sha256": "b3fbfdffa3bf7036f59545750f53d9dbca4dddbd5ffafb6a427058916509b6ad",
+      "disk_version": "0.21.310",
+      "disk_changed_since_startup": true,
+      "disk_changed_files": [
+        "recovery/model.py",
+        "recovery/provider_gaps.py",
+        "recovery/provider_research.py",
+        "recovery/repair_admission.py",
+        "recovery/review_protocol.py",
+        "recovery/review_recovery.py"
+      ],
+      "module_loading_policy": "immutable_package_snapshot",
+      "acceptance_policy": "three-layers-passing-v2",
+      "validation_hostname": "repo-env-validation"
+    },
+    "base_image": "python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+    "platform": "linux/amd64",
+    "dockerfile_format": 6,
+    "provisioning_policy": {
+      "user": "0:0",
+      "exploration_no_new_privileges": true,
+      "scope": "bootstrap_installation_and_constructed_image",
+      "owner": "controller"
+    },
+    "plan_sha256": "bae40bde7ff30e8b42c2f16a5316ba1eab985bc4125aaf6bd9bf549c0f1fa789",
+    "dockerfile_sha256": "ea5ddf9cbe9990990c0f0d06e2ebbd6ac4edcb771060590746a289dc118e1260",
+    "source_manifest_sha256": "8c93c472398135a24d8d7e2aabf3caf426cacf58692780c58d33e687157b7865",
+    "harness_delivery": "controller_temporary_copy",
+    "runtime_contract_sha256": "2776256ea69349b02f8f5d5b857a0cd3965162832b778042a06a43fcc4c5866a",
+    "github_api_auth_configured": true,
+    "approved_wheel_recipes": {},
+    "resolved_manifest_sha256": "808fa8182dbc00bb579c77f3553ea4997094bcef811152fcf2ef1333095c4bd7",
+    "frozen_input_sha256": {
+      "ci-recipe-evidence.json": "51fc221e1c2cee2ba6e9f434e7926a9acd991e1c89d478a40a4b6bc4de8a85eb",
+      "constraints-5e9e782492abe769.txt": "d0e1cf8cd0d8ba7e21e6bd6af1898fa2599f6e837320de556f784478811298e3",
+      "project-constraints.txt": "d0e1cf8cd0d8ba7e21e6bd6af1898fa2599f6e837320de556f784478811298e3"
+    },
+    "frozen_wheel_recipes": {
+      "83c3aad04ab02e98e08504feeffe4db63a54c88170fbc08c9751a2f778d70ceb": "mkdir -p /opt/env-agent-wheels"
+    },
+    "frozen_wheel_restores": {},
+    "frozen_local_archives": [],
+    "frozen_installation_scopes": [
+      {
+        "step": "bootstrap-pip",
+        "python": null,
+        "constrained": false,
+        "reason": "unsupported_installation"
+      },
+      {
+        "step": "ci-test-prereq-01",
+        "python": "/opt/venv/bin/python",
+        "constrained": false,
+        "reason": "historical_installation_preserves_original_constraints"
+      },
+      {
+        "step": "ci-test-prereq-02",
+        "python": "/opt/venv/bin/python",
+        "constrained": false,
+        "reason": "historical_installation_preserves_original_constraints"
+      },
+      {
+        "step": "install-project",
+        "python": "/opt/venv/bin/python",
+        "constrained": true,
+        "constraints": "constraints-5e9e782492abe769.txt",
+        "inventory_complete": true
+      }
+    ],
+    "frozen_index_restorations": {
+      "restore-frozen-index-5cfe59f371a654c8": {
+        "step": {
+          "id": "restore-frozen-index-5cfe59f371a654c8",
+          "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --no-deps iniconfig===2.3.1 packaging===26.4 pip===24.0 pluggy===1.7.0 pycryptodome===3.21.0 pygments===2.21.0 pytest===9.2.0 pytest-mock===3.17.0 scapy===2.6.0 setuptools===79.0.1 && /opt/tools/pip/bin/python -m pip --python /opt/tools/pip/bin/python install --no-input --no-deps pip===25.1.1 setuptools===79.0.1",
+          "cwd": ".",
+          "env": {
+            "PIP_REQUIREMENT": "",
+            "PIP_EDITABLE": "",
+            "PIP_CONSTRAINT": ""
+          }
+        },
+        "sha256": "6d0008cc2c4b8a853eeba5947386afb3858b77772379c56d5c68682e3f6595e1"
+      }
+    },
+    "frozen_index_coverage": [
+      {
+        "python": "/opt/venv/bin/python",
+        "restored": true,
+        "excluded_non_index_packages": [],
+        "packages": 10,
+        "policy": "exact_versions_no_dependency_solve",
+        "step": "restore-frozen-index-5cfe59f371a654c8"
+      },
+      {
+        "python": "/opt/tools/pip/bin/python",
+        "restored": true,
+        "excluded_non_index_packages": [],
+        "packages": 2,
+        "policy": "exact_versions_no_dependency_solve",
+        "step": "restore-frozen-index-5cfe59f371a654c8"
+      }
+    ],
+    "dependency_guarantee": "scoped_constraints_final_index_restoration_and_hashed_build_wheels_with_full_inventory_comparison"
+  },
+  "base": "python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+  "platform": "linux/amd64",
+  "score": null,
+  "input_sha256": {
+    "ci-recipe-evidence.json": "51fc221e1c2cee2ba6e9f434e7926a9acd991e1c89d478a40a4b6bc4de8a85eb",
+    "constraints-5e9e782492abe769.txt": "d0e1cf8cd0d8ba7e21e6bd6af1898fa2599f6e837320de556f784478811298e3",
+    "project-constraints.txt": "d0e1cf8cd0d8ba7e21e6bd6af1898fa2599f6e837320de556f784478811298e3"
+  },
+  "resolved_manifest": {
+    "schema_version": 2,
+    "python": {
+      "executable": "/opt/venv/bin/python",
+      "implementation": "CPython",
+      "prefix": "/opt/venv",
+      "version": "3.11.18"
+    },
+    "packages": [
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.11/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.11/site-packages/iniconfig-2.3.1.dist-info/METADATA",
+        "name": "iniconfig",
+        "project_urls": [
+          "Homepage, https://github.com/pytest-dev/iniconfig"
+        ],
+        "requires_dist": [],
+        "requires_python": ">=3.10",
+        "top_level": [
+          "iniconfig"
+        ],
+        "version": "2.3.1"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.11/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.11/site-packages/packaging-26.4.dist-info/METADATA",
+        "name": "packaging",
+        "project_urls": [
+          "Documentation, https://packaging.pypa.io/",
+          "Source, https://github.com/pypa/packaging"
+        ],
+        "requires_dist": [],
+        "requires_python": ">=3.10",
+        "top_level": [
+          "packaging"
+        ],
+        "version": "26.4"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.11/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.11/site-packages/pip-24.0.dist-info/METADATA",
+        "name": "pip",
+        "project_urls": [
+          "Homepage, https://pip.pypa.io/",
+          "Documentation, https://pip.pypa.io",
+          "Source, https://github.com/pypa/pip",
+          "Changelog, https://pip.pypa.io/en/stable/news/"
+        ],
+        "requires_dist": [],
+        "requires_python": ">=3.7",
+        "top_level": [
+          "pip"
+        ],
+        "version": "24.0"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.11/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.11/site-packages/pluggy-1.7.0.dist-info/METADATA",
+        "name": "pluggy",
+        "project_urls": [
+          "Homepage, https://github.com/pytest-dev/pluggy",
+          "Documentation, https://pluggy.readthedocs.io/",
+          "Changelog, https://pluggy.readthedocs.io/en/latest/changelog.html",
+          "Repository, https://github.com/pytest-dev/pluggy",
+          "Issues, https://github.com/pytest-dev/pluggy/issues",
+          "Funding, https://tidelift.com/subscription/pkg/pypi-pluggy"
+        ],
+        "requires_dist": [],
+        "requires_python": ">=3.10",
+        "top_level": [
+          "pluggy"
+        ],
+        "version": "1.7.0"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "https://www.pycryptodome.org",
+        "install_location": "/opt/venv/lib/python3.11/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.11/site-packages/pycryptodome-3.21.0.dist-info/METADATA",
+        "name": "pycryptodome",
+        "project_urls": [
+          "Source, https://github.com/Legrandin/pycryptodome/",
+          "Changelog, https://www.pycryptodome.org/src/changelog"
+        ],
+        "requires_dist": [],
+        "requires_python": ">=2.7, !=3.0.*, !=3.1.*, !=3.2.*, !=3.3.*, !=3.4.*, !=3.5.*",
+        "top_level": [
+          "Crypto"
+        ],
+        "version": "3.21.0"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.11/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.11/site-packages/pygments-2.21.0.dist-info/METADATA",
+        "name": "Pygments",
+        "project_urls": [
+          "Homepage, https://pygments.org",
+          "Documentation, https://pygments.org/docs",
+          "Source, https://github.com/pygments/pygments",
+          "Bug Tracker, https://github.com/pygments/pygments/issues",
+          "Changelog, https://github.com/pygments/pygments/blob/master/CHANGES"
+        ],
+        "requires_dist": [
+          "colorama>=0.4.6; extra == 'windows-terminal'"
+        ],
+        "requires_python": ">=3.9",
+        "top_level": [
+          "pygments"
+        ],
+        "version": "2.21.0"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.11/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.11/site-packages/pytest-9.2.0.dist-info/METADATA",
+        "name": "pytest",
+        "project_urls": [
+          "Changelog, https://docs.pytest.org/en/stable/changelog.html",
+          "Contact, https://docs.pytest.org/en/stable/contact.html",
+          "Funding, https://docs.pytest.org/en/stable/sponsor.html",
+          "Homepage, https://docs.pytest.org/en/latest/",
+          "Source, https://github.com/pytest-dev/pytest",
+          "Tracker, https://github.com/pytest-dev/pytest/issues"
+        ],
+        "requires_dist": [
+          "colorama>=0.4; sys_platform == \"win32\"",
+          "exceptiongroup>=1; python_version < \"3.11\"",
+          "iniconfig>=2",
+          "packaging>=24",
+          "pluggy<2,>=1.6",
+          "pygments>=2.15",
+          "tomli>=2; python_version < \"3.11\"",
+          "argcomplete; extra == \"dev\"",
+          "asynctest; python_version < \"3.11\" and extra == \"dev\"",
+          "attrs>=23.1; extra == \"dev\"",
+          "coverage>=7.5; extra == \"dev\"",
+          "hypothesis>=6.75; extra == \"dev\"",
+          "mock; extra == \"dev\"",
+          "numpy>=1.26; extra == \"dev\"",
+          "pexpect>=4.9; extra == \"dev\"",
+          "pytest-xdist>=3.5; extra == \"dev\"",
+          "pyyaml; extra == \"dev\"",
+          "requests; extra == \"dev\"",
+          "setuptools; extra == \"dev\"",
+          "xmlschema; extra == \"dev\""
+        ],
+        "requires_python": ">=3.10",
+        "top_level": [
+          "_pytest",
+          "py",
+          "pytest"
+        ],
+        "version": "9.2.0"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.11/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.11/site-packages/pytest_mock-3.17.0.dist-info/METADATA",
+        "name": "pytest-mock",
+        "project_urls": [
+          "Homepage, https://github.com/pytest-dev/pytest-mock/",
+          "Documentation, https://pytest-mock.readthedocs.io/en/latest/",
+          "Changelog, https://pytest-mock.readthedocs.io/en/latest/changelog.html",
+          "Source, https://github.com/pytest-dev/pytest-mock/",
+          "Tracker, https://github.com/pytest-dev/pytest-mock/issues"
+        ],
+        "requires_dist": [
+          "pytest>=6.2.5",
+          "pre-commit; extra == \"dev\"",
+          "pytest-asyncio; extra == \"dev\"",
+          "tox; extra == \"dev\""
+        ],
+        "requires_python": ">=3.10",
+        "top_level": [
+          "pytest_mock"
+        ],
+        "version": "3.17.0"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.11/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.11/site-packages/scapy-2.6.0.dist-info/METADATA",
+        "name": "scapy",
+        "project_urls": [
+          "Homepage, https://scapy.net",
+          "Download, https://github.com/secdev/scapy/tarball/master",
+          "Documentation, https://scapy.readthedocs.io",
+          "Source Code, https://github.com/secdev/scapy",
+          "Changelog, https://github.com/secdev/scapy/releases"
+        ],
+        "requires_dist": [
+          "ipython ; extra == 'all'",
+          "pyx ; extra == 'all'",
+          "cryptography >=2.0 ; extra == 'all'",
+          "matplotlib ; extra == 'all'",
+          "ipython ; extra == 'cli'",
+          "sphinx >=7.0.0 ; extra == 'doc'",
+          "sphinx-rtd-theme >=1.3.0 ; extra == 'doc'",
+          "tox >=3.0.0 ; extra == 'doc'"
+        ],
+        "requires_python": "<4,>=3.7",
+        "top_level": [
+          "scapy"
+        ],
+        "version": "2.6.0"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.11/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.11/site-packages/setuptools-79.0.1.dist-info/METADATA",
+        "name": "setuptools",
+        "project_urls": [
+          "Source, https://github.com/pypa/setuptools",
+          "Documentation, https://setuptools.pypa.io/",
+          "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+        ],
+        "requires_dist": [
+          "pytest!=8.1.*,>=6; extra == \"test\"",
+          "virtualenv>=13.0.0; extra == \"test\"",
+          "wheel>=0.44.0; extra == \"test\"",
+          "pip>=19.1; extra == \"test\"",
+          "packaging>=24.2; extra == \"test\"",
+          "jaraco.envs>=2.2; extra == \"test\"",
+          "pytest-xdist>=3; extra == \"test\"",
+          "jaraco.path>=3.7.2; extra == \"test\"",
+          "build[virtualenv]>=1.0.3; extra == \"test\"",
+          "filelock>=3.4.0; extra == \"test\"",
+          "ini2toml[lite]>=0.14; extra == \"test\"",
+          "tomli-w>=1.0.0; extra == \"test\"",
+          "pytest-timeout; extra == \"test\"",
+          "pytest-perf; sys_platform != \"cygwin\" and extra == \"test\"",
+          "jaraco.develop>=7.21; (python_version >= \"3.9\" and sys_platform != \"cygwin\") and extra == \"test\"",
+          "pytest-home>=0.5; extra == \"test\"",
+          "pytest-subprocess; extra == \"test\"",
+          "pyproject-hooks!=1.1; extra == \"test\"",
+          "jaraco.test>=5.5; extra == \"test\"",
+          "sphinx>=3.5; extra == \"doc\"",
+          "jaraco.packaging>=9.3; extra == \"doc\"",
+          "rst.linker>=1.9; extra == \"doc\"",
+          "furo; extra == \"doc\"",
+          "sphinx-lint; extra == \"doc\"",
+          "jaraco.tidelift>=1.4; extra == \"doc\"",
+          "pygments-github-lexers==0.0.5; extra == \"doc\"",
+          "sphinx-favicon; extra == \"doc\"",
+          "sphinx-inline-tabs; extra == \"doc\"",
+          "sphinx-reredirects; extra == \"doc\"",
+          "sphinxcontrib-towncrier; extra == \"doc\"",
+          "sphinx-notfound-page<2,>=1; extra == \"doc\"",
+          "pyproject-hooks!=1.1; extra == \"doc\"",
+          "towncrier<24.7; extra == \"doc\"",
+          "packaging>=24.2; extra == \"core\"",
+          "more_itertools>=8.8; extra == \"core\"",
+          "jaraco.text>=3.7; extra == \"core\"",
+          "importlib_metadata>=6; python_version < \"3.10\" and extra == \"core\"",
+          "tomli>=2.0.1; python_version < \"3.11\" and extra == \"core\"",
+          "wheel>=0.43.0; extra == \"core\"",
+          "platformdirs>=4.2.2; extra == \"core\"",
+          "jaraco.functools>=4; extra == \"core\"",
+          "more_itertools; extra == \"core\"",
+          "pytest-checkdocs>=2.4; extra == \"check\"",
+          "pytest-ruff>=0.2.1; sys_platform != \"cygwin\" and extra == \"check\"",
+          "ruff>=0.8.0; sys_platform != \"cygwin\" and extra == \"check\"",
+          "pytest-cov; extra == \"cover\"",
+          "pytest-enabler>=2.2; extra == \"enabler\"",
+          "pytest-mypy; extra == \"type\"",
+          "mypy==1.14.*; extra == \"type\"",
+          "importlib_metadata>=7.0.2; python_version < \"3.10\" and extra == \"type\"",
+          "jaraco.develop>=7.21; sys_platform != \"cygwin\" and extra == \"type\""
+        ],
+        "requires_python": ">=3.9",
+        "top_level": [
+          "_distutils_hack",
+          "pkg_resources",
+          "setuptools"
+        ],
+        "version": "79.0.1"
+      }
+    ],
+    "complete": true,
+    "runtime_assets": [],
+    "environment_packages": {
+      "/opt/tools/pip/lib/python3.11/site-packages": [
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/tools/pip/lib/python3.11/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/tools/pip/lib/python3.11/site-packages/pip-25.1.1.dist-info/METADATA",
+          "name": "pip",
+          "project_urls": [
+            "Homepage, https://pip.pypa.io/",
+            "Documentation, https://pip.pypa.io",
+            "Source, https://github.com/pypa/pip",
+            "Changelog, https://pip.pypa.io/en/stable/news/"
+          ],
+          "requires_dist": [],
+          "requires_python": ">=3.9",
+          "top_level": [
+            "pip"
+          ],
+          "version": "25.1.1"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/tools/pip/lib/python3.11/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/tools/pip/lib/python3.11/site-packages/setuptools-79.0.1.dist-info/METADATA",
+          "name": "setuptools",
+          "project_urls": [
+            "Source, https://github.com/pypa/setuptools",
+            "Documentation, https://setuptools.pypa.io/",
+            "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+          ],
+          "requires_dist": [
+            "pytest!=8.1.*,>=6; extra == \"test\"",
+            "virtualenv>=13.0.0; extra == \"test\"",
+            "wheel>=0.44.0; extra == \"test\"",
+            "pip>=19.1; extra == \"test\"",
+            "packaging>=24.2; extra == \"test\"",
+            "jaraco.envs>=2.2; extra == \"test\"",
+            "pytest-xdist>=3; extra == \"test\"",
+            "jaraco.path>=3.7.2; extra == \"test\"",
+            "build[virtualenv]>=1.0.3; extra == \"test\"",
+            "filelock>=3.4.0; extra == \"test\"",
+            "ini2toml[lite]>=0.14; extra == \"test\"",
+            "tomli-w>=1.0.0; extra == \"test\"",
+            "pytest-timeout; extra == \"test\"",
+            "pytest-perf; sys_platform != \"cygwin\" and extra == \"test\"",
+            "jaraco.develop>=7.21; (python_version >= \"3.9\" and sys_platform != \"cygwin\") and extra == \"test\"",
+            "pytest-home>=0.5; extra == \"test\"",
+            "pytest-subprocess; extra == \"test\"",
+            "pyproject-hooks!=1.1; extra == \"test\"",
+            "jaraco.test>=5.5; extra == \"test\"",
+            "sphinx>=3.5; extra == \"doc\"",
+            "jaraco.packaging>=9.3; extra == \"doc\"",
+            "rst.linker>=1.9; extra == \"doc\"",
+            "furo; extra == \"doc\"",
+            "sphinx-lint; extra == \"doc\"",
+            "jaraco.tidelift>=1.4; extra == \"doc\"",
+            "pygments-github-lexers==0.0.5; extra == \"doc\"",
+            "sphinx-favicon; extra == \"doc\"",
+            "sphinx-inline-tabs; extra == \"doc\"",
+            "sphinx-reredirects; extra == \"doc\"",
+            "sphinxcontrib-towncrier; extra == \"doc\"",
+            "sphinx-notfound-page<2,>=1; extra == \"doc\"",
+            "pyproject-hooks!=1.1; extra == \"doc\"",
+            "towncrier<24.7; extra == \"doc\"",
+            "packaging>=24.2; extra == \"core\"",
+            "more_itertools>=8.8; extra == \"core\"",
+            "jaraco.text>=3.7; extra == \"core\"",
+            "importlib_metadata>=6; python_version < \"3.10\" and extra == \"core\"",
+            "tomli>=2.0.1; python_version < \"3.11\" and extra == \"core\"",
+            "wheel>=0.43.0; extra == \"core\"",
+            "platformdirs>=4.2.2; extra == \"core\"",
+            "jaraco.functools>=4; extra == \"core\"",
+            "more_itertools; extra == \"core\"",
+            "pytest-checkdocs>=2.4; extra == \"check\"",
+            "pytest-ruff>=0.2.1; sys_platform != \"cygwin\" and extra == \"check\"",
+            "ruff>=0.8.0; sys_platform != \"cygwin\" and extra == \"check\"",
+            "pytest-cov; extra == \"cover\"",
+            "pytest-enabler>=2.2; extra == \"enabler\"",
+            "pytest-mypy; extra == \"type\"",
+            "mypy==1.14.*; extra == \"type\"",
+            "importlib_metadata>=7.0.2; python_version < \"3.10\" and extra == \"type\"",
+            "jaraco.develop>=7.21; sys_platform != \"cygwin\" and extra == \"type\""
+          ],
+          "requires_python": ">=3.9",
+          "top_level": [
+            "_distutils_hack",
+            "pkg_resources",
+            "setuptools"
+          ],
+          "version": "79.0.1"
+        }
+      ],
+      "/opt/venv/lib/python3.11/site-packages": [
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.11/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.11/site-packages/iniconfig-2.3.1.dist-info/METADATA",
+          "name": "iniconfig",
+          "project_urls": [
+            "Homepage, https://github.com/pytest-dev/iniconfig"
+          ],
+          "requires_dist": [],
+          "requires_python": ">=3.10",
+          "top_level": [
+            "iniconfig"
+          ],
+          "version": "2.3.1"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.11/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.11/site-packages/packaging-26.4.dist-info/METADATA",
+          "name": "packaging",
+          "project_urls": [
+            "Documentation, https://packaging.pypa.io/",
+            "Source, https://github.com/pypa/packaging"
+          ],
+          "requires_dist": [],
+          "requires_python": ">=3.10",
+          "top_level": [
+            "packaging"
+          ],
+          "version": "26.4"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.11/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.11/site-packages/pip-24.0.dist-info/METADATA",
+          "name": "pip",
+          "project_urls": [
+            "Homepage, https://pip.pypa.io/",
+            "Documentation, https://pip.pypa.io",
+            "Source, https://github.com/pypa/pip",
+            "Changelog, https://pip.pypa.io/en/stable/news/"
+          ],
+          "requires_dist": [],
+          "requires_python": ">=3.7",
+          "top_level": [
+            "pip"
+          ],
+          "version": "24.0"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.11/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.11/site-packages/pluggy-1.7.0.dist-info/METADATA",
+          "name": "pluggy",
+          "project_urls": [
+            "Homepage, https://github.com/pytest-dev/pluggy",
+            "Documentation, https://pluggy.readthedocs.io/",
+            "Changelog, https://pluggy.readthedocs.io/en/latest/changelog.html",
+            "Repository, https://github.com/pytest-dev/pluggy",
+            "Issues, https://github.com/pytest-dev/pluggy/issues",
+            "Funding, https://tidelift.com/subscription/pkg/pypi-pluggy"
+          ],
+          "requires_dist": [],
+          "requires_python": ">=3.10",
+          "top_level": [
+            "pluggy"
+          ],
+          "version": "1.7.0"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "https://www.pycryptodome.org",
+          "install_location": "/opt/venv/lib/python3.11/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.11/site-packages/pycryptodome-3.21.0.dist-info/METADATA",
+          "name": "pycryptodome",
+          "project_urls": [
+            "Source, https://github.com/Legrandin/pycryptodome/",
+            "Changelog, https://www.pycryptodome.org/src/changelog"
+          ],
+          "requires_dist": [],
+          "requires_python": ">=2.7, !=3.0.*, !=3.1.*, !=3.2.*, !=3.3.*, !=3.4.*, !=3.5.*",
+          "top_level": [
+            "Crypto"
+          ],
+          "version": "3.21.0"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.11/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.11/site-packages/pygments-2.21.0.dist-info/METADATA",
+          "name": "Pygments",
+          "project_urls": [
+            "Homepage, https://pygments.org",
+            "Documentation, https://pygments.org/docs",
+            "Source, https://github.com/pygments/pygments",
+            "Bug Tracker, https://github.com/pygments/pygments/issues",
+            "Changelog, https://github.com/pygments/pygments/blob/master/CHANGES"
+          ],
+          "requires_dist": [
+            "colorama>=0.4.6; extra == 'windows-terminal'"
+          ],
+          "requires_python": ">=3.9",
+          "top_level": [
+            "pygments"
+          ],
+          "version": "2.21.0"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.11/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.11/site-packages/pytest-9.2.0.dist-info/METADATA",
+          "name": "pytest",
+          "project_urls": [
+            "Changelog, https://docs.pytest.org/en/stable/changelog.html",
+            "Contact, https://docs.pytest.org/en/stable/contact.html",
+            "Funding, https://docs.pytest.org/en/stable/sponsor.html",
+            "Homepage, https://docs.pytest.org/en/latest/",
+            "Source, https://github.com/pytest-dev/pytest",
+            "Tracker, https://github.com/pytest-dev/pytest/issues"
+          ],
+          "requires_dist": [
+            "colorama>=0.4; sys_platform == \"win32\"",
+            "exceptiongroup>=1; python_version < \"3.11\"",
+            "iniconfig>=2",
+            "packaging>=24",
+            "pluggy<2,>=1.6",
+            "pygments>=2.15",
+            "tomli>=2; python_version < \"3.11\"",
+            "argcomplete; extra == \"dev\"",
+            "asynctest; python_version < \"3.11\" and extra == \"dev\"",
+            "attrs>=23.1; extra == \"dev\"",
+            "coverage>=7.5; extra == \"dev\"",
+            "hypothesis>=6.75; extra == \"dev\"",
+            "mock; extra == \"dev\"",
+            "numpy>=1.26; extra == \"dev\"",
+            "pexpect>=4.9; extra == \"dev\"",
+            "pytest-xdist>=3.5; extra == \"dev\"",
+            "pyyaml; extra == \"dev\"",
+            "requests; extra == \"dev\"",
+            "setuptools; extra == \"dev\"",
+            "xmlschema; extra == \"dev\""
+          ],
+          "requires_python": ">=3.10",
+          "top_level": [
+            "_pytest",
+            "py",
+            "pytest"
+          ],
+          "version": "9.2.0"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.11/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.11/site-packages/pytest_mock-3.17.0.dist-info/METADATA",
+          "name": "pytest-mock",
+          "project_urls": [
+            "Homepage, https://github.com/pytest-dev/pytest-mock/",
+            "Documentation, https://pytest-mock.readthedocs.io/en/latest/",
+            "Changelog, https://pytest-mock.readthedocs.io/en/latest/changelog.html",
+            "Source, https://github.com/pytest-dev/pytest-mock/",
+            "Tracker, https://github.com/pytest-dev/pytest-mock/issues"
+          ],
+          "requires_dist": [
+            "pytest>=6.2.5",
+            "pre-commit; extra == \"dev\"",
+            "pytest-asyncio; extra == \"dev\"",
+            "tox; extra == \"dev\""
+          ],
+          "requires_python": ">=3.10",
+          "top_level": [
+            "pytest_mock"
+          ],
+          "version": "3.17.0"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.11/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.11/site-packages/scapy-2.6.0.dist-info/METADATA",
+          "name": "scapy",
+          "project_urls": [
+            "Homepage, https://scapy.net",
+            "Download, https://github.com/secdev/scapy/tarball/master",
+            "Documentation, https://scapy.readthedocs.io",
+            "Source Code, https://github.com/secdev/scapy",
+            "Changelog, https://github.com/secdev/scapy/releases"
+          ],
+          "requires_dist": [
+            "ipython ; extra == 'all'",
+            "pyx ; extra == 'all'",
+            "cryptography >=2.0 ; extra == 'all'",
+            "matplotlib ; extra == 'all'",
+            "ipython ; extra == 'cli'",
+            "sphinx >=7.0.0 ; extra == 'doc'",
+            "sphinx-rtd-theme >=1.3.0 ; extra == 'doc'",
+            "tox >=3.0.0 ; extra == 'doc'"
+          ],
+          "requires_python": "<4,>=3.7",
+          "top_level": [
+            "scapy"
+          ],
+          "version": "2.6.0"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.11/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.11/site-packages/setuptools-79.0.1.dist-info/METADATA",
+          "name": "setuptools",
+          "project_urls": [
+            "Source, https://github.com/pypa/setuptools",
+            "Documentation, https://setuptools.pypa.io/",
+            "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+          ],
+          "requires_dist": [
+            "pytest!=8.1.*,>=6; extra == \"test\"",
+            "virtualenv>=13.0.0; extra == \"test\"",
+            "wheel>=0.44.0; extra == \"test\"",
+            "pip>=19.1; extra == \"test\"",
+            "packaging>=24.2; extra == \"test\"",
+            "jaraco.envs>=2.2; extra == \"test\"",
+            "pytest-xdist>=3; extra == \"test\"",
+            "jaraco.path>=3.7.2; extra == \"test\"",
+            "build[virtualenv]>=1.0.3; extra == \"test\"",
+            "filelock>=3.4.0; extra == \"test\"",
+            "ini2toml[lite]>=0.14; extra == \"test\"",
+            "tomli-w>=1.0.0; extra == \"test\"",
+            "pytest-timeout; extra == \"test\"",
+            "pytest-perf; sys_platform != \"cygwin\" and extra == \"test\"",
+            "jaraco.develop>=7.21; (python_version >= \"3.9\" and sys_platform != \"cygwin\") and extra == \"test\"",
+            "pytest-home>=0.5; extra == \"test\"",
+            "pytest-subprocess; extra == \"test\"",
+            "pyproject-hooks!=1.1; extra == \"test\"",
+            "jaraco.test>=5.5; extra == \"test\"",
+            "sphinx>=3.5; extra == \"doc\"",
+            "jaraco.packaging>=9.3; extra == \"doc\"",
+            "rst.linker>=1.9; extra == \"doc\"",
+            "furo; extra == \"doc\"",
+            "sphinx-lint; extra == \"doc\"",
+            "jaraco.tidelift>=1.4; extra == \"doc\"",
+            "pygments-github-lexers==0.0.5; extra == \"doc\"",
+            "sphinx-favicon; extra == \"doc\"",
+            "sphinx-inline-tabs; extra == \"doc\"",
+            "sphinx-reredirects; extra == \"doc\"",
+            "sphinxcontrib-towncrier; extra == \"doc\"",
+            "sphinx-notfound-page<2,>=1; extra == \"doc\"",
+            "pyproject-hooks!=1.1; extra == \"doc\"",
+            "towncrier<24.7; extra == \"doc\"",
+            "packaging>=24.2; extra == \"core\"",
+            "more_itertools>=8.8; extra == \"core\"",
+            "jaraco.text>=3.7; extra == \"core\"",
+            "importlib_metadata>=6; python_version < \"3.10\" and extra == \"core\"",
+            "tomli>=2.0.1; python_version < \"3.11\" and extra == \"core\"",
+            "wheel>=0.43.0; extra == \"core\"",
+            "platformdirs>=4.2.2; extra == \"core\"",
+            "jaraco.functools>=4; extra == \"core\"",
+            "more_itertools; extra == \"core\"",
+            "pytest-checkdocs>=2.4; extra == \"check\"",
+            "pytest-ruff>=0.2.1; sys_platform != \"cygwin\" and extra == \"check\"",
+            "ruff>=0.8.0; sys_platform != \"cygwin\" and extra == \"check\"",
+            "pytest-cov; extra == \"cover\"",
+            "pytest-enabler>=2.2; extra == \"enabler\"",
+            "pytest-mypy; extra == \"type\"",
+            "mypy==1.14.*; extra == \"type\"",
+            "importlib_metadata>=7.0.2; python_version < \"3.10\" and extra == \"type\"",
+            "jaraco.develop>=7.21; sys_platform != \"cygwin\" and extra == \"type\""
+          ],
+          "requires_python": ">=3.9",
+          "top_level": [
+            "_distutils_hack",
+            "pkg_resources",
+            "setuptools"
+          ],
+          "version": "79.0.1"
+        }
+      ]
+    },
+    "environment_package_aliases": {
+      "/opt/tools/pip/lib64/python3.11/site-packages": "/opt/tools/pip/lib/python3.11/site-packages",
+      "/opt/venv/lib64/python3.11/site-packages": "/opt/venv/lib/python3.11/site-packages"
+    },
+    "system_packages": [
+      "adduser=3.134",
+      "apt=2.6.2",
+      "base-files=12.4+deb12u15",
+      "base-passwd=3.6.1",
+      "bash=5.2.15-2+b13",
+      "binutils-common=2.40-2",
+      "binutils-x86-64-linux-gnu=2.40-2",
+      "binutils=2.40-2",
+      "bsdutils=1:2.38.1-5+deb12u3",
+      "build-essential=12.9",
+      "bzip2=1.0.8-5+b1",
+      "ca-certificates=20250419~deb12u2",
+      "coreutils=9.1-1",
+      "cpp-12=12.2.0-14+deb12u1",
+      "cpp=4:12.2.0-3",
+      "dash=0.5.12-2",
+      "debconf=1.5.82",
+      "debian-archive-keyring=2023.3+deb12u2",
+      "debianutils=5.7-0.5~deb12u1",
+      "diffutils=1:3.8-4",
+      "dpkg-dev=1.21.23",
+      "dpkg=1.21.23",
+      "e2fsprogs=1.47.0-2+b2",
+      "findutils=4.9.0-4",
+      "g++-12=12.2.0-14+deb12u1",
+      "g++=4:12.2.0-3",
+      "gcc-12-base=12.2.0-14+deb12u1",
+      "gcc-12=12.2.0-14+deb12u1",
+      "gcc=4:12.2.0-3",
+      "git-man=1:2.39.5-0+deb12u3",
+      "git=1:2.39.5-0+deb12u3",
+      "gpgv=2.2.40-1.1+deb12u2",
+      "grep=3.8-5",
+      "gzip=1.12-1",
+      "hostname=3.23+nmu1",
+      "init-system-helpers=1.65.2+deb12u1",
+      "libacl1=2.3.1-3",
+      "libapt-pkg6.0=2.6.2",
+      "libasan8=12.2.0-14+deb12u1",
+      "libatomic1=12.2.0-14+deb12u1",
+      "libattr1=1:2.5.1-4",
+      "libaudit-common=1:3.0.9-1",
+      "libaudit1=1:3.0.9-1",
+      "libbinutils=2.40-2",
+      "libblkid1=2.38.1-5+deb12u3",
+      "libbrotli1=1.0.9-2+deb12u1",
+      "libbz2-1.0=1.0.8-5+b1",
+      "libc-bin=2.36-9+deb12u14",
+      "libc-dev-bin=2.36-9+deb12u14",
+      "libc6-dev=2.36-9+deb12u14",
+      "libc6=2.36-9+deb12u14",
+      "libcap-ng0=0.8.3-1+b3",
+      "libcap2=1:2.66-4+deb12u3+b1",
+      "libcc1-0=12.2.0-14+deb12u1",
+      "libcom-err2=1.47.0-2+b2",
+      "libcrypt-dev=1:4.4.33-2",
+      "libcrypt1=1:4.4.33-2",
+      "libctf-nobfd0=2.40-2",
+      "libctf0=2.40-2",
+      "libcurl3-gnutls=7.88.1-10+deb12u15",
+      "libdb5.3=5.3.28+dfsg2-1",
+      "libdebconfclient0=0.270",
+      "libdpkg-perl=1.21.23",
+      "liberror-perl=0.17029-2",
+      "libexpat1=2.5.0-1+deb12u5",
+      "libext2fs2=1.47.0-2+b2",
+      "libffi8=3.4.4-1",
+      "libgcc-12-dev=12.2.0-14+deb12u1",
+      "libgcc-s1=12.2.0-14+deb12u1",
+      "libgcrypt20=1.10.1-3+deb12u1",
+      "libgdbm-compat4=1.23-3",
+      "libgdbm6=1.23-3",
+      "libgmp10=2:6.2.1+dfsg1-1.1",
+      "libgnutls30=3.7.9-2+deb12u7",
+      "libgomp1=12.2.0-14+deb12u1",
+      "libgpg-error0=1.46-1",
+      "libgprofng0=2.40-2",
+      "libgssapi-krb5-2=1.20.1-2+deb12u5",
+      "libhogweed6=3.8.1-2",
+      "libidn2-0=2.3.3-1+b1",
+      "libisl23=0.25-1.1",
+      "libitm1=12.2.0-14+deb12u1",
+      "libjansson4=2.14-2",
+      "libk5crypto3=1.20.1-2+deb12u5",
+      "libkeyutils1=1.6.3-2",
+      "libkrb5-3=1.20.1-2+deb12u5",
+      "libkrb5support0=1.20.1-2+deb12u5",
+      "libldap-2.5-0=2.5.13+dfsg-5",
+      "liblsan0=12.2.0-14+deb12u1",
+      "liblz4-1=1.9.4-1",
+      "liblzma5=5.4.1-1+deb12u2",
+      "libmd0=1.0.4-2",
+      "libmount1=2.38.1-5+deb12u3",
+      "libmpc3=1.3.1-1",
+      "libmpfr6=4.2.0-1",
+      "libncursesw6=6.4-4",
+      "libnettle8=3.8.1-2",
+      "libnghttp2-14=1.52.0-1+deb12u3",
+      "libnsl-dev=1.3.0-2",
+      "libnsl2=1.3.0-2",
+      "libp11-kit0=0.24.1-2",
+      "libpam-modules-bin=1.5.2-6+deb12u2",
+      "libpam-modules=1.5.2-6+deb12u2",
+      "libpam-runtime=1.5.2-6+deb12u2",
+      "libpam0g=1.5.2-6+deb12u2",
+      "libpcre2-8-0=10.42-1+deb12u2",
+      "libperl5.36=5.36.0-7+deb12u4",
+      "libpkgconf3=1.8.1-1",
+      "libpsl5=0.21.2-1",
+      "libquadmath0=12.2.0-14+deb12u1",
+      "libreadline8=8.2-1.3",
+      "librtmp1=2.4+20151223.gitfa8646d.1-2+b2",
+      "libsasl2-2=2.1.28+dfsg-10+deb12u1",
+      "libsasl2-modules-db=2.1.28+dfsg-10+deb12u1",
+      "libseccomp2=2.5.4-1+deb12u1",
+      "libselinux1=3.4-1+b6",
+      "libsemanage-common=3.4-1",
+      "libsemanage2=3.4-1+b5",
+      "libsepol2=3.4-2.1",
+      "libsmartcols1=2.38.1-5+deb12u3",
+      "libsqlite3-0=3.40.1-2+deb12u2",
+      "libss2=1.47.0-2+b2",
+      "libssh2-1=1.10.0-3+deb12u1",
+      "libssl3=3.0.22-1~deb12u2",
+      "libstdc++-12-dev=12.2.0-14+deb12u1",
+      "libstdc++6=12.2.0-14+deb12u1",
+      "libsystemd0=252.39-1~deb12u2",
+      "libtasn1-6=4.19.0-2+deb12u1",
+      "libtinfo6=6.4-4",
+      "libtirpc-common=1.3.3+ds-1",
+      "libtirpc-dev=1.3.3+ds-1",
+      "libtirpc3=1.3.3+ds-1",
+      "libtsan2=12.2.0-14+deb12u1",
+      "libubsan1=12.2.0-14+deb12u1",
+      "libudev1=252.39-1~deb12u2",
+      "libunistring2=1.0-2",
+      "libuuid1=2.38.1-5+deb12u3",
+      "libxxhash0=0.8.1-1",
+      "libzstd1=1.5.4+dfsg2-5",
+      "linux-libc-dev=6.1.192-3",
+      "login=1:4.13+dfsg1-1+deb12u2",
+      "logsave=1.47.0-2+b2",
+      "make=4.3-4.1",
+      "mawk=1.3.4.20200120-3.1",
+      "mount=2.38.1-5+deb12u3",
+      "ncurses-base=6.4-4",
+      "ncurses-bin=6.4-4",
+      "netbase=6.4",
+      "openssl=3.0.22-1~deb12u2",
+      "passwd=1:4.13+dfsg1-1+deb12u2",
+      "patch=2.7.6-7+deb12u1",
+      "perl-base=5.36.0-7+deb12u4",
+      "perl-modules-5.36=5.36.0-7+deb12u4",
+      "perl=5.36.0-7+deb12u4",
+      "pkg-config=1.8.1-1",
+      "pkgconf-bin=1.8.1-1",
+      "pkgconf=1.8.1-1",
+      "readline-common=8.2-1.3",
+      "rpcsvc-proto=1.4.3-1",
+      "sed=4.9-1+deb12u1",
+      "sysvinit-utils=3.06-4",
+      "tar=1.34+dfsg-1.2+deb12u1",
+      "tzdata=2026f-0+deb12u1",
+      "usr-is-merged=37~deb12u1",
+      "util-linux-extra=2.38.1-5+deb12u3",
+      "util-linux=2.38.1-5+deb12u3",
+      "xz-utils=5.4.1-1+deb12u2",
+      "zlib1g=1:1.2.13.dfsg-1"
+    ],
+    "probe_observation": {
+      "kind": "inventory"
+    },
+    "metadata_observation": {
+      "complete": true,
+      "environment_limit_bytes": 8388608,
+      "environments": {
+        "/opt/tools/pip/lib/python3.11/site-packages": {
+          "complete": true,
+          "limit_bytes": 8388608,
+          "package_count": 2,
+          "remaining_bytes": 8385208,
+          "used_bytes": 3400
+        },
+        "/opt/venv/lib/python3.11/site-packages": {
+          "complete": true,
+          "limit_bytes": 8388608,
+          "package_count": 10,
+          "remaining_bytes": 8379349,
+          "used_bytes": 9259
+        },
+        "main": {
+          "complete": true,
+          "limit_bytes": 8388608,
+          "package_count": 10,
+          "remaining_bytes": 8379349,
+          "used_bytes": 9259
+        }
+      },
+      "file_limit_bytes": 2097152,
+      "issues": [],
+      "limit_bytes": 67108864,
+      "limit_scope": "serialized_package_records",
+      "remaining_bytes": 67086946,
+      "used_bytes": 21918
+    },
+    "inventory_scope_observation": {
+      "complete": true,
+      "directory_aliases": {
+        "/opt/tools/pip/lib64/python3.11/site-packages": {
+          "alias_realpath": "/opt/tools/pip/lib/python3.11/site-packages",
+          "alias_stat": {
+            "device": 65,
+            "inode": 348106
+          },
+          "method": "samefile",
+          "primary": "/opt/tools/pip/lib/python3.11/site-packages",
+          "primary_realpath": "/opt/tools/pip/lib/python3.11/site-packages",
+          "primary_stat": {
+            "device": 65,
+            "inode": 348106
+          }
+        },
+        "/opt/venv/lib64/python3.11/site-packages": {
+          "alias_realpath": "/opt/venv/lib/python3.11/site-packages",
+          "alias_stat": {
+            "device": 65,
+            "inode": 350087
+          },
+          "method": "samefile",
+          "primary": "/opt/venv/lib/python3.11/site-packages",
+          "primary_realpath": "/opt/venv/lib/python3.11/site-packages",
+          "primary_stat": {
+            "device": 65,
+            "inode": 350087
+          }
+        }
+      },
+      "environments": {
+        "/opt/tools/pip/lib/python3.11/site-packages": {
+          "kind": "physical_site"
+        },
+        "/opt/venv/lib/python3.11/site-packages": {
+          "kind": "physical_site"
+        }
+      },
+      "issues": [],
+      "main": {
+        "kind": "interpreter_search_path",
+        "paths": [
+          "/tmp/rea-check-019895a3d4c84350bc60a89a9fed96fb",
+          "/usr/local/lib/python311.zip",
+          "/usr/local/lib/python3.11",
+          "/usr/local/lib/python3.11/lib-dynload",
+          "/opt/venv/lib/python3.11/site-packages"
+        ],
+        "python": "/opt/venv/bin/python"
+      }
+    },
+    "runtime_asset_observation": {
+      "complete": true,
+      "issues": []
+    },
+    "system_package_observation": {
+      "command": [
+        "dpkg-query",
+        "-W",
+        "-f=${Package}=${Version}\\n"
+      ],
+      "complete": true,
+      "drain_truncated": false,
+      "output_truncated": false,
+      "returncode": 0,
+      "stderr": "",
+      "timed_out": false
+    }
+  }
+}
