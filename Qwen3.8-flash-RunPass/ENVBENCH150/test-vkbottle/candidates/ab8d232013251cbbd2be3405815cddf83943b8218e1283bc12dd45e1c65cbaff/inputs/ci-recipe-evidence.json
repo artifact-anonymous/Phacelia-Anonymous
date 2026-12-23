@@ -1,0 +1,125 @@
+{
+  "controller": {
+    "host_architecture": "arm64",
+    "requested_platform": null,
+    "requested_python": null,
+    "target_platform": "linux/amd64"
+  },
+  "remote_actions": {
+    "andymckay/cancel-action@0.3": {
+      "files": {
+        "action.yml": {
+          "content": "name: 'Cancel this build'\ndescription: 'Uses the GitHub Actions API to cancel the build'\ninputs:\n  token:\n    description: 'Token'\n    required: false\n    default: ${{ github.token }}\nruns:\n  using: 'node16'\n  main: 'cancel.js'\nbranding:\n  icon: 'cloud-snow'\n  color: 'orange'\n",
+          "sha256": "e1c1a84b929c10b83ced3c043b8db55581da8bc4932255b211c85927e5b634c5",
+          "url": "https://raw.githubusercontent.com/andymckay/cancel-action/0.3/action.yml"
+        },
+        "cancel.js": {
+          "content": "const https = require('https');\nconst options = {\n  hostname: 'api.github.com',\n  path: `/repos/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/cancel`,\n  headers: {\n    'Authorization': `token ${process.env.INPUT_TOKEN}`,\n    'Content-Type': 'application/json',\n    'User-Agent': 'actions/cancel-action'\n  },\n  method: 'POST'\n}\n\nconst req = https.request(options, (res) => {\n  res.on('data', (data) => {\n    if (res.statusCode != 202) {\n      let parsed = JSON.parse(data)\n      console.log(`Error: ${parsed.message}`)\n      process.exit(1)\n    } else {\n      console.log('Cancelled successfully.')\n      process.exit(0)\n    }\n  })\n})\n\nreq.on('error', (error) => {\n  console.log(`HTTP Error: ${error}`)\n  process.exit(1)\n})\n\nreq.end();\n",
+          "sha256": "242d45c5c433732bebbd6ff726171b0fec56c5edd99200d9b7035b22b4c17f56",
+          "url": "https://raw.githubusercontent.com/andymckay/cancel-action/0.3/cancel.js"
+        }
+      },
+      "identity": "sha256_of_downloaded_contents",
+      "implementation_collected": true,
+      "implementation_resources": [
+        "cancel.js"
+      ],
+      "status": "collected",
+      "uses": "andymckay/cancel-action@0.3"
+    },
+    "asottile/workflows/.github/actions/fast-checkout@v1.4.1": {
+      "files": {
+        ".github/actions/fast-checkout/action.yml": {
+          "content": "name: checkout\ninputs:\n  repository:\n    default: ${{ github.repository }}\n  ref:\n    default: ${{ github.sha }}\n  path:\n    default: '.'\n  token:\n    default: ${{ github.token }}\n  persist-credentials:\n    default: false\n  fetch-depth:\n    default: 1\n  submodules:\n    default: false\nruns:\n  using: composite\n  steps:\n  - name: checkout ${{ inputs.repository }}\n    shell: bash\n    run: |\n      set -euo pipefail\n      python3 -uS '${{ github.action_path }}/bin/main' \\\n        --repo \"$C_REPO\" \\\n        --ref \"$C_REF\" \\\n        --path \"$C_PATH\" \\\n        --persist-credentials \"$C_PERSIST_CREDENTIALS\" \\\n        --fetch-depth \"$C_FETCH_DEPTH\" \\\n        --submodules \"$C_SUBMODULES\"\n    env:\n      GH_TOKEN: ${{ inputs.token }}\n      C_REPO: ${{ inputs.repository }}\n      C_REF: ${{ inputs.ref }}\n      C_PATH: ${{ inputs.path }}\n      C_PERSIST_CREDENTIALS: ${{ inputs.persist-credentials }}\n      C_FETCH_DEPTH: ${{ inputs.fetch-depth }}\n      C_SUBMODULES: ${{ inputs.submodules }}\n",
+          "sha256": "ef20d4f85e2d11303b6ba5a4c207d5d9a8d3f4ec2a51a0f5ba63ed17530477a0",
+          "url": "https://raw.githubusercontent.com/asottile/workflows/v1.4.1/.github/actions/fast-checkout/action.yml"
+        },
+        ".github/actions/fast-checkout/bin/main": {
+          "content": "#!/usr/bin/env python3\nfrom __future__ import annotations\n\nimport argparse\nimport os.path\nimport subprocess\n\n\ndef _write_git_config(repo: str, remote: str) -> None:\n    git_config = f'''\\\n[core]\n    repositoryformatversion = 0\n    filemode = true\n    bare = false\n    logallrefupdates = true\n[remote \"origin\"]\n    url = {remote}\n    fetch = +refs/heads/*:refs/remotes/origin/*\n'''\n    with open(os.path.join(repo, '.git', 'config'), 'w') as f:\n        f.write(git_config)\n\n\ndef main() -> int:\n    parser = argparse.ArgumentParser()\n    parser.add_argument('--repo', required=True)\n    parser.add_argument('--ref', required=True)\n    parser.add_argument('--path', required=True)\n    parser.add_argument('--persist-credentials', choices=('true', 'false'))\n    parser.add_argument('--fetch-depth', type=int, default=1)\n    parser.add_argument('--submodules', choices=('true', 'false', 'recursive'))\n    args = parser.parse_args()\n\n    token = os.environ.get('GH_TOKEN') or ''\n    remote_no_creds = f'https://github.com/{args.repo}'\n    if token:\n        remote = f'https://x-token:{token}@github.com/{args.repo}'\n    else:\n        remote = remote_no_creds\n\n    if args.fetch_depth == 0:\n        depth: tuple[str, ...] = ()\n    else:\n        depth = (f'--depth={args.fetch_depth}',)\n\n    subprocess.check_call(('git', 'init', '--quiet', args.path))\n    _write_git_config(args.path, remote)\n\n    git = (\n        'git',\n        '-c', 'protocol.version=2',\n        '-c', 'core.askPask=/bin/true',\n        '-C', args.path,\n    )\n    subprocess.check_call((*git, 'fetch', '-q', 'origin', args.ref, *depth))\n    if args.persist_credentials == 'false':\n        _write_git_config(args.path, remote_no_creds)\n    subprocess.check_call((*git, 'checkout', '-q', 'FETCH_HEAD'))\n\n    if args.submodules != 'false':\n        if args.submodules == 'recursive':\n            recurse: tuple[str, ...] = ('--recursive',)\n        else:\n            recurse = ()\n\n        subs = (*git, 'submodule', 'update', '-q', '--init', *depth, *recurse)\n        subprocess.check_call(subs)\n\n    return 0\n\n\nif __name__ == '__main__':\n    raise SystemExit(main())\n",
+          "sha256": "f0368bb88de76001da660ec9fa9fb72f5148cd7a40eceed8aa40f3660a708073",
+          "url": "https://raw.githubusercontent.com/asottile/workflows/v1.4.1/.github/actions/fast-checkout/bin/main"
+        }
+      },
+      "identity": "sha256_of_downloaded_contents",
+      "implementation_collected": true,
+      "implementation_resources": [
+        ".github/actions/fast-checkout/bin/main"
+      ],
+      "path_basis": "repository",
+      "status": "collected",
+      "uses": "asottile/workflows/.github/actions/fast-checkout@v1.4.1"
+    },
+    "pre-commit-ci/lite-action@v1.0.1": {
+      "files": {
+        "action.yml": {
+          "content": "name: pre-commit.ci lite\ndescription: pre-commit.ci lite\ninputs:\n  msg:\n    description: commit message to use for autofixing\n    required: false\n    default: '[pre-commit.ci lite] apply automatic fixes'\nruns:\n  using: node16\n  main: main.mjs\n  post: post.mjs\n  post-if: always() && env.PRE_COMMIT_CI_LITE_ARTIFACT == 'true'\n",
+          "sha256": "8388eee100db3a61facf6b9851e34d7b2e35ee35808a3d3e0f8d50f175ebdf40",
+          "url": "https://raw.githubusercontent.com/pre-commit-ci/lite-action/v1.0.1/action.yml"
+        },
+        "main.mjs": {
+          "content": "import child_process from 'child_process';\nimport fs from 'fs';\nimport path from 'path';\nimport url from 'url';\n\nconst event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH));\n\nif (process.env.GITHUB_EVENT_NAME !== 'pull_request') {\n    console.log('skip: not a pull request');\n    process.exit(0);\n} else if (event.sender.type !== 'User') {\n    console.log('skip: triggered by a bot');\n    process.exit(0);\n}\n\nconst __dirname = path.dirname(url.fileURLToPath(import.meta.url));\nconst args = [\n    '-uS', path.resolve(__dirname, 'bin/main'),\n    '--msg', process.env.INPUT_MSG,\n    '--pr', event.number.toString(10),\n    '--run-id', process.env.GITHUB_RUN_ID,\n    '--runtime-token', process.env.ACTIONS_RUNTIME_TOKEN,\n    '--runtime-url', process.env.ACTIONS_RUNTIME_URL,\n];\ntry {\n    child_process.execFileSync('python3', args, {stdio: 'inherit'});\n} catch (e) {\n    process.exit(e.status);\n}\n",
+          "sha256": "0b73521f5f37539c362fa574fcccd26b5a8c21760d17957e17c0c138ca313f28",
+          "url": "https://raw.githubusercontent.com/pre-commit-ci/lite-action/v1.0.1/main.mjs"
+        },
+        "post.mjs": {
+          "content": "",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "url": "https://raw.githubusercontent.com/pre-commit-ci/lite-action/v1.0.1/post.mjs"
+        }
+      },
+      "identity": "sha256_of_downloaded_contents",
+      "implementation_collected": true,
+      "implementation_resources": [
+        "main.mjs",
+        "post.mjs"
+      ],
+      "status": "collected",
+      "uses": "pre-commit-ci/lite-action@v1.0.1"
+    }
+  },
+  "remote_workflows": {},
+  "schema_version": 1,
+  "source": {
+    "commit": "150c039c231785322a0e01cac40cc860b9ab74e5",
+    "git_history": {
+      "acquisition": {
+        "commit": "150c039c231785322a0e01cac40cc860b9ab74e5",
+        "mandatory": false,
+        "requested_complete": false,
+        "requested_tags": false,
+        "status": "not_needed"
+      },
+      "ci_requirements": {
+        "complete": false,
+        "recursive_submodules": false,
+        "sources": [],
+        "submodules": false,
+        "tags": false
+      },
+      "complete": false,
+      "scm_required": false,
+      "tags_complete": false,
+      "version_source": {
+        "consumers": [],
+        "declared_scm": false,
+        "diagnostics": [],
+        "evidence": [],
+        "providers": [],
+        "requires_git": false,
+        "requires_history": false,
+        "requires_tags": false,
+        "status": "static_or_undeclared"
+      }
+    },
+    "repository": "https://github.com/vkbottle/vkbottle.git",
+    "requested_version": "150c039c231785322a0e01cac40cc860b9ab74e5",
+    "submodules": {
+      "initialized": false,
+      "recursive": false,
+      "requested": false,
+      "source": "none"
+    }
+  },
+  "source_manifest_sha256": "8af6a2368845060d13598823ee86827fc455645b2073df141140131674e96f98",
+  "tool_versions": {}
+}
