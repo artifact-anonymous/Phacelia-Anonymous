@@ -1,0 +1,82 @@
+{
+  "controller": {
+    "host_architecture": "arm64",
+    "requested_platform": null,
+    "requested_python": null,
+    "target_platform": "linux/amd64"
+  },
+  "remote_actions": {
+    "nschloe/action-cached-lfs-checkout@v1": {
+      "files": {
+        "action.yml": {
+          "content": "name: \"Cached LFS checkout\"\n\ndescription: \"Git checkout with LFS files from cache\"\n\nbranding:\n  icon: \"download\"\n  color: \"green\"\n\ninputs:\n  include:\n    description: \"Explicitly include files for LFS\"\n    required: false\n    default: \"*\"\n  exclude:\n    description: \"Explicitly exclude files for LFS\"\n    required: false\n    default: \"\"\n  fetch-depth:\n    description: \"Number of commits to fetch. 0 indicates all history for all tags and branches\"\n    required: false\n    default: 1\n  clean:\n    description: \"Whether to execute `git clean -ffdx && git reset --hard HEAD` before fetching\"\n    required: false\n    default: true\n  filter:\n    description: >\n      Partially clone against a given filter.\n      Overrides sparse-checkout if set.\n    default: \"\"\n  ref:\n    description: >\n      The branch, tag or SHA to checkout. When checking out the repository that\n      triggered a workflow, this defaults to the reference or SHA for that\n      event.  Otherwise, uses the default branch.\n    required: false\n    default: \"\"\n  repository:\n    description: \"Repository name with owner. For example, actions/checkout\"\n    default: ${{ github.repository }}\n  token:\n    description: >\n      Personal access token (PAT) used to fetch the repository. The PAT is configured\n      with the local git config, which enables your scripts to run authenticated git\n      commands. The post-job step removes the PAT.\n      We recommend using a service account with the least permissions necessary.\n      Also when generating a new PAT, select the least scopes necessary.\n      [Learn more about creating and using encrypted secrets](https://help.github.com/en/actions/automating-your-workflow-with-github-actions/creating-and-using-encrypted-secrets)\n    required: false\n    default: ${{ github.token }}\n  submodules:\n    description: >\n      Whether to checkout submodules: `true` to checkout submodules or `recursive` to\n      recursively checkout submodules.\n    required: false\n    default: false\n  persist-credentials:\n    description: >\n      'Whether to configure the token or SSH key with the local git config'\n    required: false\n    default: true\n  enableCrossOsArchive:\n    description: >\n      Whether the cache is cross-os compatible. This is useful to cache dependencies which\n      are independent of the runner platform. This will help reduce the consumption of the\n      cache quota and help build for multiple platforms from the same cache.\n      [Learn more about cross-os caching](https://github.com/actions/cache/blob/main/tips-and-workarounds.md#cross-os-cache).\n    required: false\n    default: false\n\nruns:\n  using: \"composite\"\n  steps:\n    - name: Checkout code\n      uses: actions/checkout@v6\n      with:\n        fetch-depth: ${{ inputs.fetch-depth }}\n        filter: ${{ inputs.filter }}\n        ref: ${{ inputs.ref }}\n        repository: ${{ inputs.repository }}\n        token: ${{ inputs.token }}\n        submodules: ${{ inputs.submodules }}\n        persist-credentials: ${{ inputs.persist-credentials }}\n        clean: ${{ inputs.clean }}\n\n    - name: Create LFS file list\n      run: |\n        {\n          git lfs ls-files --long --include \"${{ inputs.include }}\" --exclude \"${{ inputs.exclude }}\"\n          git submodule foreach --quiet git lfs ls-files --long --include \"${{ inputs.include }}\" --exclude \"${{ inputs.exclude }}\"\n        } | cut -d ' ' -f1 | sort -u > .lfs-assets-id\n      shell: bash\n\n    - name: Create Submodule LFS Cache Paths\n      run: |\n        CACHE_PATHS=\"\"\n\n        # loop over the git submodule paths to generate a list of module directories to cache\n        # `git config` is used to extract the `path` value for each git submodule\n        # for more information about the .gitmodules file, see: https://git-scm.com/docs/gitmodules\n        if [ -f .gitmodules ]; then\n          while read -r line; do\n            CACHE_PATHS+=\".git/modules/$line/lfs \"\n          done < <(git config --file .gitmodules --get-regexp path | awk '{ print $2 }')\n        fi\n\n        echo \"CACHE_PATHS=$CACHE_PATHS\" >> \"$GITHUB_OUTPUT\"\n      id: cache-paths\n      shell: bash\n\n    - name: Restore LFS cache\n      uses: actions/cache@v5\n      id: lfs-cache\n      with:\n        path: |\n          .git/lfs\n          ${{ steps.cache-paths.outputs.CACHE_PATHS }}\n        key: lfs-v3-${{ inputs.repository }}-${{ hashFiles('.lfs-assets-id') }}\n        restore-keys: lfs-v3-${{ inputs.repository }}-\n        enableCrossOsArchive: ${{ inputs.enableCrossOsArchive }}\n\n    - name: Git LFS Pull\n      run: |\n        git lfs pull --include \"${{ inputs.include }}\" --exclude \"${{ inputs.exclude }}\"\n        git submodule foreach --quiet git lfs pull --include \"${{ inputs.include }}\" --exclude \"${{ inputs.exclude }}\"\n        git lfs prune\n        git submodule foreach git lfs prune\n      shell: bash\n\n    # Don't leave behind temp files in case build system checks for dirty workspace\n    - name: Clean up temp files\n      if: always()\n      run: rm .lfs-assets-id\n      shell: bash\n",
+          "sha256": "ce232338c6258ee6d5d87ff80cee1746a6872c80e993e717e6a0435d74098aac",
+          "url": "https://raw.githubusercontent.com/nschloe/action-cached-lfs-checkout/v1/action.yml"
+        }
+      },
+      "identity": "sha256_of_downloaded_contents",
+      "implementation_collected": true,
+      "implementation_resources": [],
+      "status": "collected",
+      "uses": "nschloe/action-cached-lfs-checkout@v1"
+    },
+    "pre-commit/action@v3.0.0": {
+      "files": {
+        "action.yml": {
+          "content": "name: pre-commit\ndescription: run pre-commit\ninputs:\n  extra_args:\n    description: options to pass to pre-commit run\n    required: false\n    default: '--all-files'\nruns:\n  using: composite\n  steps:\n  - run: python -m pip install pre-commit\n    shell: bash\n  - run: python -m pip freeze --local\n    shell: bash\n  - uses: actions/cache@v3\n    with:\n      path: ~/.cache/pre-commit\n      key: pre-commit-3|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml') }}\n  - run: pre-commit run --show-diff-on-failure --color=always ${{ inputs.extra_args }}\n    shell: bash\n",
+          "sha256": "450c9d900c3e9f0ed803ef6cee8027008a5989e135aec5e7f533d07cc2c11eaa",
+          "url": "https://raw.githubusercontent.com/pre-commit/action/v3.0.0/action.yml"
+        }
+      },
+      "identity": "sha256_of_downloaded_contents",
+      "implementation_collected": false,
+      "status": "collected",
+      "uses": "pre-commit/action@v3.0.0"
+    }
+  },
+  "remote_workflows": {},
+  "schema_version": 1,
+  "source": {
+    "commit": "b2ee99842e119901349fdeee06b5bf61e01f450a",
+    "git_history": {
+      "acquisition": {
+        "commit": "b2ee99842e119901349fdeee06b5bf61e01f450a",
+        "mandatory": false,
+        "requested_complete": false,
+        "requested_tags": false,
+        "status": "not_needed"
+      },
+      "ci_requirements": {
+        "complete": false,
+        "recursive_submodules": false,
+        "sources": [],
+        "submodules": false,
+        "tags": false
+      },
+      "complete": false,
+      "scm_required": false,
+      "tags_complete": false,
+      "version_source": {
+        "consumers": [],
+        "declared_scm": false,
+        "diagnostics": [],
+        "evidence": [],
+        "providers": [],
+        "requires_git": false,
+        "requires_history": false,
+        "requires_tags": false,
+        "status": "static_or_undeclared"
+      }
+    },
+    "repository": "https://github.com/nschloe/meshio.git",
+    "requested_version": "b2ee99842e119901349fdeee06b5bf61e01f450a",
+    "submodules": {
+      "initialized": false,
+      "recursive": false,
+      "requested": false,
+      "source": "none"
+    }
+  },
+  "source_manifest_sha256": "33b086321dc6228232e7c56d3eb7488902d543974432c28a76bcbadb6ab5e09b",
+  "tool_versions": {}
+}
