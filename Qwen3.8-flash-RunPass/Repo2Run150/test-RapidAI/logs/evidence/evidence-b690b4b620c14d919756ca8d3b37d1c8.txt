@@ -1,0 +1,618 @@
+{
+  "proposal": {
+    "rationale": "opencv-python 4.11.0.86's native bootstrap loads libGL.so.1 at import time. The python:3.10-slim-bookworm base image omits this OpenGL shared library. Installing libgl1 via apt-get provides the required native dependency so cv2 imports successfully during collection.",
+    "addresses": [
+      "library:libGL.so.1"
+    ],
+    "append_steps": [
+      {
+        "id": "install-libgl",
+        "command": "apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends libgl1",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "behavior_reviews": [
+      {
+        "status": "planned",
+        "failure_refs": [
+          "collect:0"
+        ],
+        "hypothesis": "opencv-python's cv2/__init__.py bootstrap calls a native import that dlopen's libGL.so.1; the slim-bookworm base image lacks the mesa/libgl1 package, causing ImportError during collection of tests/test_layout.py.",
+        "prediction": "After apt-get installs libgl1, /usr/lib/x86_64-linux-gnu/libGL.so.1 will exist, cv2 will import without error, and collection will produce test items instead of an ImportError.",
+        "target_python": "/opt/venv/bin/python"
+      }
+    ],
+    "env_updates": {},
+    "replace_steps": [],
+    "dependency_updates": [],
+    "resolver_updates": [],
+    "service_updates": [],
+    "test_updates": {},
+    "service_hypotheses": [],
+    "dependency_replacements": [],
+    "artifact_updates": [],
+    "tool_dependency_updates": []
+  },
+  "candidate": {
+    "python_version": "3.10",
+    "manager": "pip",
+    "rationale": "opencv-python 4.11.0.86's native bootstrap loads libGL.so.1 at import time. The python:3.10-slim-bookworm base image omits this OpenGL shared library. Installing libgl1 via apt-get provides the required native dependency so cv2 imports successfully during collection.",
+    "tool_versions": {
+      "pip": "26.0.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v2",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==26.0.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "python -c \"import sys; print(sys.version)\"",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "RESOURCES_URL": "https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "prepare-command-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends ca-certificates unzip wget && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates unzip wget) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates unzip wget))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "clean-stale-resource-artifacts",
+        "command": "rm -f rapid_layout_models.zip rapid_layout_models.zip.1 rapid_layout_models.zip.2 && rm -rf rapid_layout_models/",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "wget $RESOURCES_URL\nZIP_NAME=${RESOURCES_URL##*/}\nDIR_NAME=${ZIP_NAME%.*}\nunzip $DIR_NAME\ncp $DIR_NAME/*.onnx rapid_layout/models/\npip install -r requirements.txt\npip install pytest wheel",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "RESOURCES_URL": "https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip"
+        },
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt",
+        "cwd": ".",
+        "env": {
+          "PIP_PREFER_BINARY": "1",
+          "PIP_UPLOADED_PRIOR_TO": "2024-10-18T14:01:00Z"
+        }
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['<3.13,>=3.6']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-libgl",
+        "command": "apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends libgl1",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "bash -eo pipefail -c '# repo-env-ci-sequence-v1: [\"step-4-test-1\"]\nexport GITHUB_WORKSPACE=\"$(cd -- . && pwd)\"\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport RESOURCES_URL=https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip\nexport CI=true\nexport GITHUB_ACTIONS=true\nZIP_NAME=${RESOURCES_URL##*/}\nDIR_NAME=${ZIP_NAME%.*}\nREPO_ENV_CI_STAGE=step-4-test-1 pytest tests/test*.py\n)'",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/publish_whl.yml: bash -eo pipefail -c '# repo-env-ci-sequence-v1: [\"step-4-test-1\"]\nexport GITHUB_WORKSPACE=\"$(cd -- . && pwd)\"\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport RESOURCES_URL=https://github.com/RapidAI/RapidLayout/releases/download/v0.0.0/rapid_layout_models.zip\nexport CI=true\nexport GITHUB_ACTIONS=true\nZIP_NAME=${RESOURCES_URL##*/}\nDIR_NAME=${ZIP_NAME%.*}\nREPO_ENV_CI_STAGE=step-4-test-1 pytest tests/test*.py\n)'"
+    ]
+  },
+  "review": {
+    "review_id": "a01b317e1b79f4d6ee32d7670f58439dd370d090631f4970a24f78c88546d1b8",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction"
+    ],
+    "reviewed_actions": [
+      "step:prepare-native-build-prerequisites",
+      "step:prepare-command-tools",
+      "step:install-libgl",
+      "step_order"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.behavior_reviews[0].prediction",
+        "quote": "/usr/lib/x86_64-linux-gnu/libGL.so.1 will exist",
+        "action": "step:install-libgl",
+        "reason": "The prediction asserts a specific filesystem path. The Debian libgl1 package typically installs libGL.so.1 in /usr/lib/x86_64-linux-gnu/ on amd64, but the exact path and soname link are not independently verified from the installed-state evidence before execution. Other native libraries cv2 may need (libglib, libSM, libgthread) are not addressed and could still cause import failure after libGL resolves."
+      },
+      {
+        "claim": "proposal.behavior_reviews[0].prediction",
+        "quote": "collection will produce test items instead of an ImportError",
+        "action": "step:install-libgl",
+        "reason": "The collection phase may also depend on other native libraries linked by the opencv-python .so or onnxruntime that are not addressed by installing only libgl1. The prediction assumes libGL is the sole missing SONAME, but the traceback captures only the first failure."
+      }
+    ],
+    "experiment": {
+      "prediction": "After apt-get installs libgl1, /usr/lib/x86_64-linux-gnu/libGL.so.1 will be present and cv2's bootstrap native_module=importlib.import_module('cv2') will no longer raise ImportError for libGL.so.1. Collection of tests/test_layout.py will advance past the cv2 import. Remaining uncertainty: other native SONAMEs required by the compiled cv2 extension or onnxruntime may still be absent, producing a different ImportError, and the full suite outcome is untested.",
+      "validation": "original_full_suite"
+    },
+    "causal_assessment": {
+      "providers": [],
+      "branches": [
+        {
+          "record_id": "f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330",
+          "action": "step:prepare-command-tools",
+          "disposition": "not_reintroduced",
+          "reason": "The historical ci-test-prereq-02 failure was caused by an unzip overwrite prompt on rapid_layout_models.zip when a stale file existed. The current candidate includes clean-stale-resource-artifacts before ci-test-prereq-02, removing old files, and ci-test-prereq-02 completed successfully in this candidate. The proposed prepare-command-tools change only adds apt retry/timeout options; it does not reintroduce the unzip failure condition.",
+          "evidence": [
+            {
+              "evidence_id": "execution:f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330:0",
+              "quote": "replace rapid_layout_models/layout_cdla.onnx? [y]es, [n]o, [A]ll, [N]one, [r]ename:  NULL"
+            }
+          ]
+        },
+        {
+          "record_id": "7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a",
+          "action": "step:prepare-command-tools",
+          "disposition": "not_reintroduced",
+          "reason": "The historical install-project failure was ModuleNotFoundError for get_pypi_latest_version during pip build isolation of -e .. The current candidate's install-project runs 'pip install -r requirements.txt' without -e ., avoiding setup.py execution entirely. install-project completed in the current candidate. The prepare-command-tools apt option additions do not affect this resolution.",
+          "evidence": [
+            {
+              "evidence_id": "execution:7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a:0",
+              "quote": "ModuleNotFoundError: No module named 'get_pypi_latest_version'"
+            }
+          ]
+        },
+        {
+          "record_id": "b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb",
+          "action": "step:prepare-command-tools",
+          "disposition": "not_reintroduced",
+          "reason": "The historical install-project failure was ValueError from get_pypi_latest_version('rapid_layout') because rapid_layout is not a registered PyPI name. The current candidate removes -e . from install-project, so setup.py is never executed. install-project completed. The proposed apt option changes to prepare-command-tools do not reintroduce the build-time path.",
+          "evidence": [
+            {
+              "evidence_id": "execution:b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb:0",
+              "quote": "ValueError: No version information of rapid_layout. Please check if the package name correct."
+            }
+          ]
+        },
+        {
+          "record_id": "1ffea2d299d25e411cebdcbaa1fc927ab02a3dedc9817560920",
+          "action": "step:install-libgl",
+          "disposition": "addressed",
+          "reason": "The collect:0 failure is ImportError: libGL.so.1 cannot open shared object file. opencv-python 4.11.0.86's cv2/__init__.py bootstrap calls importlib.import_module('cv2') which loads the native C extension that dlopens libGL.so.1. The python:3.10-slim-bookworm base image omits OpenGL libraries. The new step:install-libgl runs apt-get install -y --no-install-recommends libgl1, which is the Debian package shipping /usr/lib/x86_64-linux-gnu/libGL.so.1. This directly supplies the missing SONAME. Remaining uncertainty: other native dependencies of the compiled cv2 .so (libgthread, libSM, libglib) may also be absent.",
+          "evidence": [
+            {
+              "evidence_id": "b6df39e2bff0f46587812e1ca00c5f19e48ea1240a8e1e9b338505e28e446c8f",
+              "quote": "install_requires=read_txt(\"requirements.txt\")"
+            }
+          ]
+        }
+      ]
+    },
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "step:install-libgl",
+      "failure_ref": "collect:0",
+      "evidence_quote": "libGL.so.1: cannot open shared object file: No such file or directory",
+      "mechanism": "The Debian package libgl1 installs /usr/lib/x86_64-linux-gnu/libGL.so.1, the OpenGL shared library that opencv-python's compiled native C extension dlopens during the cv2/__init__.py bootstrap call to importlib.import_module('cv2'). The slim-bookworm base image omits this library, so the dynamic linker fails to resolve the SONAME and raises ImportError before any test item can be collected.",
+      "prediction": "After apt-get install -y --no-install-recommends libgl1, the dynamic linker will find libGL.so.1, cv2's native module import will succeed, and pytest collection of tests/test_layout.py will produce test items instead of terminating with an ImportError."
+    }
+  },
+  "review_id": "a01b317e1b79f4d6ee32d7670f58439dd370d090631f4970a24f78c88546d1b8",
+  "correction": {
+    "path": "/causal_assessment/branches/3/record_id",
+    "failure": "unknown_or_repeated_obligation",
+    "message": "unknown or repeated obligation",
+    "received": "1ffea2d299d25e411cebdcbaa1fc927ab02a3dedc9817560920",
+    "required_ids": [
+      "f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330",
+      "7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a",
+      "b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb",
+      "1ffea2d299d25e4e1e3360cbb9e411cebdcbaa1fc927ab02a3dedc9817560920"
+    ],
+    "errors": [
+      {
+        "path": "/causal_assessment/branches/3/record_id",
+        "failure": "unknown_or_repeated_obligation",
+        "message": "unknown or repeated obligation",
+        "received": "1ffea2d299d25e411cebdcbaa1fc927ab02a3dedc9817560920",
+        "required_ids": [
+          "f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330",
+          "7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a",
+          "b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb",
+          "1ffea2d299d25e4e1e3360cbb9e411cebdcbaa1fc927ab02a3dedc9817560920"
+        ]
+      },
+      {
+        "path": "/causal_assessment/branches",
+        "failure": "missing_obligations",
+        "message": "must cover every branches entry exactly once",
+        "missing_ids": [
+          "1ffea2d299d25e4e1e3360cbb9e411cebdcbaa1fc927ab02a3dedc9817560920"
+        ],
+        "required_ids": [
+          "f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330",
+          "7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a",
+          "b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb",
+          "1ffea2d299d25e4e1e3360cbb9e411cebdcbaa1fc927ab02a3dedc9817560920"
+        ]
+      }
+    ],
+    "review_id": "a01b317e1b79f4d6ee32d7670f58439dd370d090631f4970a24f78c88546d1b8",
+    "required_provider_obligation_ids": [],
+    "required_branch_record_ids": [
+      "f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330",
+      "7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a",
+      "b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb",
+      "1ffea2d299d25e4e1e3360cbb9e411cebdcbaa1fc927ab02a3dedc9817560920"
+    ],
+    "allowed_changed_actions": [
+      "step:install-libgl",
+      "step:prepare-command-tools",
+      "step:prepare-native-build-prerequisites",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:configure-debian-https",
+      "retained:controller-artifact-tools",
+      "retained:prepare-build-wheel-directory"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [
+      {
+        "record_id": "f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330",
+        "step_id": "ci-test-prereq-02",
+        "completed_evidence_id": "observed-completed:61c28a6355623a44ebc9e9f1b3aeef85df41a1f4408893e97a380dd3e16ee36d",
+        "retained_action": null,
+        "retained_evidence_id": null,
+        "replay_required": true,
+        "changed_actions": [
+          "step:install-libgl",
+          "step:prepare-command-tools",
+          "step:prepare-native-build-prerequisites",
+          "step_order"
+        ],
+        "instruction": "The named step completed in the observed candidate. This is not proof of its proposed execution or of resolution of every earlier cause. If replay_required, cite the completed receipt and assess the listed compiled delta; do not invent a retained action or reinstall merely to create an action. The branch remains mandatory until its causal assessment is validated."
+      },
+      {
+        "record_id": "7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a",
+        "step_id": "install-project",
+        "completed_evidence_id": "observed-completed:b5e34051e81f31505254d8152b02b62b60d710adc792f68c24d3429419940e1e",
+        "retained_action": null,
+        "retained_evidence_id": null,
+        "replay_required": true,
+        "changed_actions": [
+          "step:install-libgl",
+          "step:prepare-command-tools",
+          "step:prepare-native-build-prerequisites",
+          "step_order"
+        ],
+        "instruction": "The named step completed in the observed candidate. This is not proof of its proposed execution or of resolution of every earlier cause. If replay_required, cite the completed receipt and assess the listed compiled delta; do not invent a retained action or reinstall merely to create an action. The branch remains mandatory until its causal assessment is validated."
+      },
+      {
+        "record_id": "b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb",
+        "step_id": "install-project",
+        "completed_evidence_id": "observed-completed:b5e34051e81f31505254d8152b02b62b60d710adc792f68c24d3429419940e1e",
+        "retained_action": null,
+        "retained_evidence_id": null,
+        "replay_required": true,
+        "changed_actions": [
+          "step:install-libgl",
+          "step:prepare-command-tools",
+          "step:prepare-native-build-prerequisites",
+          "step_order"
+        ],
+        "instruction": "The named step completed in the observed candidate. This is not proof of its proposed execution or of resolution of every earlier cause. If replay_required, cite the completed receipt and assess the listed compiled delta; do not invent a retained action or reinstall merely to create an action. The branch remains mandatory until its causal assessment is validated."
+      }
+    ],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "c8c965c76bd3b2edc7da28f8794278a4277107c5293f22f0b0ba673e6949f6c0",
+      "candidate_plan_sha256": "5bc797ae266cc82fadf1e7c2735473eda6f4faba070d92ae7fb6ffc53d1cd761",
+      "proposal_sha256": "4cb101aeac6d88639cd809e095f21395cfe7b7feafc7a4b46fca90d60e5e7c03"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "a01b317e1b79f4d6ee32d7670f58439dd370d090631f4970a24f78c88546d1b8",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction"
+      ],
+      "reviewed_actions": [
+        "step:prepare-native-build-prerequisites",
+        "step:prepare-command-tools",
+        "step:install-libgl",
+        "step_order"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.behavior_reviews[0].prediction",
+          "quote": "/usr/lib/x86_64-linux-gnu/libGL.so.1 will exist",
+          "action": "step:install-libgl",
+          "reason": "The prediction asserts a specific filesystem path. The Debian libgl1 package typically installs libGL.so.1 in /usr/lib/x86_64-linux-gnu/ on amd64, but the exact path and soname link are not independently verified from the installed-state evidence before execution. Other native libraries cv2 may need (libglib, libSM, libgthread) are not addressed and could still cause import failure after libGL resolves."
+        },
+        {
+          "claim": "proposal.behavior_reviews[0].prediction",
+          "quote": "collection will produce test items instead of an ImportError",
+          "action": "step:install-libgl",
+          "reason": "The collection phase may also depend on other native libraries linked by the opencv-python .so or onnxruntime that are not addressed by installing only libgl1. The prediction assumes libGL is the sole missing SONAME, but the traceback captures only the first failure."
+        }
+      ],
+      "experiment": {
+        "prediction": "After apt-get installs libgl1, /usr/lib/x86_64-linux-gnu/libGL.so.1 will be present and cv2's bootstrap native_module=importlib.import_module('cv2') will no longer raise ImportError for libGL.so.1. Collection of tests/test_layout.py will advance past the cv2 import. Remaining uncertainty: other native SONAMEs required by the compiled cv2 extension or onnxruntime may still be absent, producing a different ImportError, and the full suite outcome is untested.",
+        "validation": "original_full_suite"
+      },
+      "causal_assessment": {
+        "providers": [],
+        "branches": [
+          {
+            "record_id": "f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330",
+            "action": "step:prepare-command-tools",
+            "disposition": "not_reintroduced",
+            "reason": "The historical ci-test-prereq-02 failure was caused by an unzip overwrite prompt on rapid_layout_models.zip when a stale file existed. The current candidate includes clean-stale-resource-artifacts before ci-test-prereq-02, removing old files, and ci-test-prereq-02 completed successfully in this candidate. The proposed prepare-command-tools change only adds apt retry/timeout options; it does not reintroduce the unzip failure condition.",
+            "evidence": [
+              {
+                "evidence_id": "execution:f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330:0",
+                "quote": "replace rapid_layout_models/layout_cdla.onnx? [y]es, [n]o, [A]ll, [N]one, [r]ename:  NULL"
+              }
+            ]
+          },
+          {
+            "record_id": "7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a",
+            "action": "step:prepare-command-tools",
+            "disposition": "not_reintroduced",
+            "reason": "The historical install-project failure was ModuleNotFoundError for get_pypi_latest_version during pip build isolation of -e .. The current candidate's install-project runs 'pip install -r requirements.txt' without -e ., avoiding setup.py execution entirely. install-project completed in the current candidate. The prepare-command-tools apt option additions do not affect this resolution.",
+            "evidence": [
+              {
+                "evidence_id": "execution:7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a:0",
+                "quote": "ModuleNotFoundError: No module named 'get_pypi_latest_version'"
+              }
+            ]
+          },
+          {
+            "record_id": "b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb",
+            "action": "step:prepare-command-tools",
+            "disposition": "not_reintroduced",
+            "reason": "The historical install-project failure was ValueError from get_pypi_latest_version('rapid_layout') because rapid_layout is not a registered PyPI name. The current candidate removes -e . from install-project, so setup.py is never executed. install-project completed. The proposed apt option changes to prepare-command-tools do not reintroduce the build-time path.",
+            "evidence": [
+              {
+                "evidence_id": "execution:b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb:0",
+                "quote": "ValueError: No version information of rapid_layout. Please check if the package name correct."
+              }
+            ]
+          },
+          {
+            "record_id": "1ffea2d299d25e411cebdcbaa1fc927ab02a3dedc9817560920",
+            "action": "step:install-libgl",
+            "disposition": "addressed",
+            "reason": "The collect:0 failure is ImportError: libGL.so.1 cannot open shared object file. opencv-python 4.11.0.86's cv2/__init__.py bootstrap calls importlib.import_module('cv2') which loads the native C extension that dlopens libGL.so.1. The python:3.10-slim-bookworm base image omits OpenGL libraries. The new step:install-libgl runs apt-get install -y --no-install-recommends libgl1, which is the Debian package shipping /usr/lib/x86_64-linux-gnu/libGL.so.1. This directly supplies the missing SONAME. Remaining uncertainty: other native dependencies of the compiled cv2 .so (libgthread, libSM, libglib) may also be absent.",
+            "evidence": [
+              {
+                "evidence_id": "b6df39e2bff0f46587812e1ca00c5f19e48ea1240a8e1e9b338505e28e446c8f",
+                "quote": "install_requires=read_txt(\"requirements.txt\")"
+              }
+            ]
+          }
+        ]
+      },
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "step:install-libgl",
+        "failure_ref": "collect:0",
+        "evidence_quote": "libGL.so.1: cannot open shared object file: No such file or directory",
+        "mechanism": "The Debian package libgl1 installs /usr/lib/x86_64-linux-gnu/libGL.so.1, the OpenGL shared library that opencv-python's compiled native C extension dlopens during the cv2/__init__.py bootstrap call to importlib.import_module('cv2'). The slim-bookworm base image omits this library, so the dynamic linker fails to resolve the SONAME and raises ImportError before any test item can be collected.",
+        "prediction": "After apt-get install -y --no-install-recommends libgl1, the dynamic linker will find libGL.so.1, cv2's native module import will succeed, and pytest collection of tests/test_layout.py will produce test items instead of terminating with an ImportError."
+      }
+    },
+    "correction": {
+      "path": "/causal_assessment/branches/3/record_id",
+      "failure": "unknown_or_repeated_obligation",
+      "message": "unknown or repeated obligation",
+      "received": "1ffea2d299d25e411cebdcbaa1fc927ab02a3dedc9817560920",
+      "required_ids": [
+        "f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330",
+        "7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a",
+        "b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb",
+        "1ffea2d299d25e4e1e3360cbb9e411cebdcbaa1fc927ab02a3dedc9817560920"
+      ],
+      "errors": [
+        {
+          "path": "/causal_assessment/branches/3/record_id",
+          "failure": "unknown_or_repeated_obligation",
+          "message": "unknown or repeated obligation",
+          "received": "1ffea2d299d25e411cebdcbaa1fc927ab02a3dedc9817560920",
+          "required_ids": [
+            "f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330",
+            "7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a",
+            "b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb",
+            "1ffea2d299d25e4e1e3360cbb9e411cebdcbaa1fc927ab02a3dedc9817560920"
+          ]
+        },
+        {
+          "path": "/causal_assessment/branches",
+          "failure": "missing_obligations",
+          "message": "must cover every branches entry exactly once",
+          "missing_ids": [
+            "1ffea2d299d25e4e1e3360cbb9e411cebdcbaa1fc927ab02a3dedc9817560920"
+          ],
+          "required_ids": [
+            "f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330",
+            "7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a",
+            "b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb",
+            "1ffea2d299d25e4e1e3360cbb9e411cebdcbaa1fc927ab02a3dedc9817560920"
+          ]
+        }
+      ],
+      "review_id": "a01b317e1b79f4d6ee32d7670f58439dd370d090631f4970a24f78c88546d1b8",
+      "required_provider_obligation_ids": [],
+      "required_branch_record_ids": [
+        "f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330",
+        "7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a",
+        "b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb",
+        "1ffea2d299d25e4e1e3360cbb9e411cebdcbaa1fc927ab02a3dedc9817560920"
+      ],
+      "allowed_changed_actions": [
+        "step:install-libgl",
+        "step:prepare-command-tools",
+        "step:prepare-native-build-prerequisites",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:configure-debian-https",
+        "retained:controller-artifact-tools",
+        "retained:prepare-build-wheel-directory"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [
+        {
+          "record_id": "f7a468088330ee47446914a3f8b61795a393ba50387f61e521cc296fd5646330",
+          "step_id": "ci-test-prereq-02",
+          "completed_evidence_id": "observed-completed:61c28a6355623a44ebc9e9f1b3aeef85df41a1f4408893e97a380dd3e16ee36d",
+          "retained_action": null,
+          "retained_evidence_id": null,
+          "replay_required": true,
+          "changed_actions": [
+            "step:install-libgl",
+            "step:prepare-command-tools",
+            "step:prepare-native-build-prerequisites",
+            "step_order"
+          ],
+          "instruction": "The named step completed in the observed candidate. This is not proof of its proposed execution or of resolution of every earlier cause. If replay_required, cite the completed receipt and assess the listed compiled delta; do not invent a retained action or reinstall merely to create an action. The branch remains mandatory until its causal assessment is validated."
+        },
+        {
+          "record_id": "7a3c0a8026e743268ce9986a3b739feb4d0c936da6d593e8ae3eb1b890a3398a",
+          "step_id": "install-project",
+          "completed_evidence_id": "observed-completed:b5e34051e81f31505254d8152b02b62b60d710adc792f68c24d3429419940e1e",
+          "retained_action": null,
+          "retained_evidence_id": null,
+          "replay_required": true,
+          "changed_actions": [
+            "step:install-libgl",
+            "step:prepare-command-tools",
+            "step:prepare-native-build-prerequisites",
+            "step_order"
+          ],
+          "instruction": "The named step completed in the observed candidate. This is not proof of its proposed execution or of resolution of every earlier cause. If replay_required, cite the completed receipt and assess the listed compiled delta; do not invent a retained action or reinstall merely to create an action. The branch remains mandatory until its causal assessment is validated."
+        },
+        {
+          "record_id": "b8cfa3e128067ce0b75f5372ab4f6c882f77093568b5649777da1227f2d5b1eb",
+          "step_id": "install-project",
+          "completed_evidence_id": "observed-completed:b5e34051e81f31505254d8152b02b62b60d710adc792f68c24d3429419940e1e",
+          "retained_action": null,
+          "retained_evidence_id": null,
+          "replay_required": true,
+          "changed_actions": [
+            "step:install-libgl",
+            "step:prepare-command-tools",
+            "step:prepare-native-build-prerequisites",
+            "step_order"
+          ],
+          "instruction": "The named step completed in the observed candidate. This is not proof of its proposed execution or of resolution of every earlier cause. If replay_required, cite the completed receipt and assess the listed compiled delta; do not invent a retained action or reinstall merely to create an action. The branch remains mandatory until its causal assessment is validated."
+        }
+      ],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "causal_assessment: unknown or repeated obligation (2 errors; correct all listed paths)",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "a01b317e1b79f4d6ee32d7670f58439dd370d090631f4970a24f78c88546d1b8",
+        "error": "causal_assessment: unknown or repeated obligation (2 errors; correct all listed paths)",
+        "paths": [
+          "/causal_assessment/branches/3/record_id",
+          "/causal_assessment/branches"
+        ]
+      }
+    ],
+    "review_id": "a01b317e1b79f4d6ee32d7670f58439dd370d090631f4970a24f78c88546d1b8",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}
