@@ -1,0 +1,561 @@
+{
+  "proposal": {
+    "python_version": "3.9",
+    "manager": "pip",
+    "rationale": "The editable install fails because PIP_CONSTRAINT does not reach the isolated build environment (pip 25.1.1 < 25.3 needed for dedicated build constraints). setuptools 79.0.0+ removed legacy editable support and validates ext_modules differently. Fix: install setuptools<79.0.0 and wheel into /opt/venv, then use --no-build-isolation so the build uses the pre-installed compatible setuptools.",
+    "warnings": [],
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-llvm-cmake-dev",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake llvm-14-dev libzstd-dev libedit-dev libxml2-dev zlib1g-dev && ln -sf /usr/lib/llvm-14/bin/llvm-config /usr/local/bin/llvm-config && ln -sf /usr/lib/llvm-14/bin/llc /usr/local/bin/llc",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "create-build-setuptools-constraint",
+        "command": "printf 'setuptools>=40.8.0,<79.0.0\\n' > /opt/env-agent-constraints.txt",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-compatible-build-deps",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install 'setuptools>=40.8.0,<79.0.0' wheel",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-build-isolation -e .",
+        "cwd": ".",
+        "env": {
+          "PIP_CONSTRAINT": "/opt/env-agent-constraints.txt",
+          "LLVM_CONFIG": "/usr/local/bin/llvm-config"
+        }
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '9']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0,<79.0.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [],
+      "imports": [],
+      "runner": "unittest",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "tool_versions": {
+      "pip": "25.1.1"
+    }
+  },
+  "candidate": {
+    "python_version": "3.9",
+    "manager": "pip",
+    "rationale": "The editable install fails because PIP_CONSTRAINT does not reach the isolated build environment (pip 25.1.1 < 25.3 needed for dedicated build constraints). setuptools 79.0.0+ removed legacy editable support and validates ext_modules differently. Fix: install setuptools<79.0.0 and wheel into /opt/venv, then use --no-build-isolation so the build uses the pre-installed compatible setuptools.",
+    "tool_versions": {
+      "pip": "25.1.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-llvm-cmake-dev",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake llvm-14-dev libzstd-dev libedit-dev libxml2-dev zlib1g-dev && ln -sf /usr/lib/llvm-14/bin/llvm-config /usr/local/bin/llvm-config && ln -sf /usr/lib/llvm-14/bin/llc /usr/local/bin/llc",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "create-build-setuptools-constraint",
+        "command": "printf 'setuptools>=40.8.0,<79.0.0\\n' > /opt/env-agent-constraints.txt",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-compatible-build-deps",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install 'setuptools>=40.8.0,<79.0.0' wheel",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-build-isolation -e .",
+        "cwd": ".",
+        "env": {
+          "LLVM_CONFIG": "/usr/local/bin/llvm-config",
+          "PIP_CONSTRAINT": "/opt/env-agent-constraints.txt"
+        }
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '9']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0,<79.0.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [],
+      "imports": [],
+      "runner": "unittest",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": []
+  },
+  "review": {
+    "review_id": "5b9ed36f216e8f4214e6ed9cf7e13e694216a8c344a98d6f01337d051106f4cb",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale"
+    ],
+    "reviewed_actions": [
+      "step:install-compatible-build-deps",
+      "step:install-project",
+      "step:prepare-build-wheels",
+      "step_order",
+      "configuration:tool_versions"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.rationale",
+        "quote": "setuptools 79.0.0+ removed legacy editable support and validates ext_modules differently",
+        "action": "step:install-project",
+        "reason": "The hypothesis that setuptools 78.x avoids the _collect_build_outputs→check_extensions_list code path is supported by changelog evidence showing v79.0.0 removed legacy-editable support and v78.0.0 reverted distutils changes, but this is not directly proven by source inspection of editable_wheel.py across versions. The experiment will verify whether 78.x's editable_wheel skips the problematic output collection on llvmlite's custom build_ext."
+      }
+    ],
+    "experiment": {
+      "prediction": "After installing setuptools>=40.8.0,<79.0.0 into /opt/venv/bin/python and using --no-build-isolation, the editable_wheel build path will use setuptools 78.x which predates the _collect_build_outputs validation of ext_modules (introduced or tightened in v79.0.0 per 'Removed support for legacy-editable installs'). The editable install should complete without the DistutilsSetupError. Remaining uncertainty: whether setuptools 78.x's editable_wheel has other incompatibilities with llvmlite's custom LlvmliteBuildExt class that override run() without declaring ext_modules in setup().",
+      "validation": "original_full_suite"
+    },
+    "causal_assessment": {
+      "providers": [],
+      "branches": [
+        {
+          "record_id": "b0c356b9ecaa28e4ebba0b467a7012229cf7ece046e6b98e9275a285612a9e43",
+          "action": "step:install-compatible-build-deps",
+          "disposition": "addressed",
+          "reason": "The dry_run TypeError was caused by setuptools v81.0.0+ removing dry_run support from spawn(). The new constraint >=40.8.0,<79.0.0 excludes all versions >=79.0.0 including v81.0.0+. With --no-build-isolation, the venv's setuptools 78.x is used directly, which still supports dry_run in its build_ext workflow.",
+          "evidence": [
+            {
+              "evidence_id": "615c13183cd490542e3d504e7f336cd954c9f3348f3c975716b3ff2b5ac59965",
+              "quote": "e dropped. This is the final warning before the command is dropped completely in a few months. Use-cases relying on ‘setup.py develop’ should pin to older Setuptools version or migrate to modern build tooling. (#4955)\nv79.0.1¶\n23 Apr 2025\nBugfixes¶\nMerge with pypa/distutils@24bd3179b including fix for pypa/distutils#355.\nv79.0.0¶\n20 Apr 2025\nDeprecations and Removals¶\nRemoved support for ‘legacy-editable’ installs. (#917)\nv78.1.1¶\n19 Apr 2025\nBugfixes¶\nMore fully sanitized the filename in PackageIndex._download. (#4946)\nv78.1.0¶\n25 Mar 2025\nFeatures¶\nRestore access to _get_vc_env with a warning. (#4874)\nv78.0.2¶\n24 Mar 2025\nBugfixes¶\nPostponed removals of deprecated dash-separated and uppercase fields in setup.cfg.\nAll packages with deprecated configurations are advised to move before 2026. (#4911)\nv78.0.1¶\n24 Mar 2025\nMisc¶\n#4909\nv78.0.0¶\n23 Mar 2025\nBugfixes¶\nReverted distutils changes that broke the monkey patching of command classes. (#4902)\nDeprecations and Removals¶\nSetuptools no longer accepts options containing uppercase or dash characters in setup.cfg.\nPlease ensure to write the options in setup.cfg using the lower_snake_case convention\n(e.g. Name => name, install-requires => install_requires).\nThis is a follow-up on deprecations introduced in\nv54.1.0 (see #1608) and\nv54.1.1 (see #2592).\nNote\nThis change does not affect configurations in pyproject.toml\n(which uses the lower-kebab-case convention following the precedent set in PEP 517/PEP 518). (#4870)\nMisc¶\n#4904\nv77.0.3¶\n20 Mar 2025"
+            },
+            {
+              "evidence_id": "execution:b0c356b9ecaa28e4ebba0b467a7012229cf7ece046e6b98e9275a285612a9e43:0",
+              "quote": "TypeError: spawn() got an unexpected keyword argument 'dry_run'"
+            }
+          ]
+        },
+        {
+          "record_id": "ffc6c6dcd2fff74f44de2651f8a3df3445af0f0e7332860e2c9424975b629db9",
+          "action": "step:install-project",
+          "disposition": "addressed",
+          "reason": "That candidate used PIP_CONSTRAINT<81.0.0 with build isolation; the overlay resolved setuptools 79.0.1 or 80.x which triggered the ext_modules validation in editable_wheel._collect_build_outputs. The new proposal eliminates the overlay entirely via --no-build-isolation and installs setuptools <79.0.0 directly into the venv, so the build uses a version predating the removed legacy-editable support that introduced this code path.",
+          "evidence": [
+            {
+              "evidence_id": "execution:ffc6c6dcd2fff74f44de2651f8a3df3445af0f0e7332860e2c9424975b629db9:0",
+              "quote": "{\"candidate_plan_sha256\": \"9f7b4d3cc708b3dbd166b52d6daf3668dc611f7808f8e59c154af26bd15a3ef5\", \"error\": \"error: 'ext_modules' option must be a list of Extension instances\\nERROR: Failed building editable for llvmlite\", \"instruction\": \"Observed command failure only; not installed-provider or test-success evidence.\", \"record_id\": \"ffc6c6dcd2fff74f44de2651f8a3df3445af0f0e7332860e2c9424975b629db9\", \"returncode\": 1, \"step\": {\"command\": \"/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .\", \"cwd\": \".\", \"env\": {\"PIP_CONSTRAINT\": \"/opt/env-agent-constraints.txt\"}, \"id\": \"install-project\"}}"
+            },
+            {
+              "evidence_id": "615c13183cd490542e3d504e7f336cd954c9f3348f3c975716b3ff2b5ac59965",
+              "quote": "e dropped. This is the final warning before the command is dropped completely in a few months. Use-cases relying on ‘setup.py develop’ should pin to older Setuptools version or migrate to modern build tooling. (#4955)\nv79.0.1¶\n23 Apr 2025\nBugfixes¶\nMerge with pypa/distutils@24bd3179b including fix for pypa/distutils#355.\nv79.0.0¶\n20 Apr 2025\nDeprecations and Removals¶\nRemoved support for ‘legacy-editable’ installs. (#917)\nv78.1.1¶\n19 Apr 2025\nBugfixes¶\nMore fully sanitized the filename in PackageIndex._download. (#4946)\nv78.1.0¶\n25 Mar 2025\nFeatures¶\nRestore access to _get_vc_env with a warning. (#4874)\nv78.0.2¶\n24 Mar 2025\nBugfixes¶\nPostponed removals of deprecated dash-separated and uppercase fields in setup.cfg.\nAll packages with deprecated configurations are advised to move before 2026. (#4911)\nv78.0.1¶\n24 Mar 2025\nMisc¶\n#4909\nv78.0.0¶\n23 Mar 2025\nBugfixes¶\nReverted distutils changes that broke the monkey patching of command classes. (#4902)\nDeprecations and Removals¶\nSetuptools no longer accepts options containing uppercase or dash characters in setup.cfg.\nPlease ensure to write the options in setup.cfg using the lower_snake_case convention\n(e.g. Name => name, install-requires => install_requires).\nThis is a follow-up on deprecations introduced in\nv54.1.0 (see #1608) and\nv54.1.1 (see #2592).\nNote\nThis change does not affect configurations in pyproject.toml\n(which uses the lower-kebab-case convention following the precedent set in PEP 517/PEP 518). (#4870)\nMisc¶\n#4904\nv77.0.3¶\n20 Mar 2025"
+            }
+          ]
+        },
+        {
+          "record_id": "c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee",
+          "action": "step:install-compatible-build-deps",
+          "disposition": "addressed",
+          "reason": "That candidate used --no-build-isolation but the venv contained setuptools 79.0.1 (observed in its inventory). 79.0.1 includes the editable_wheel code path that calls _collect_build_outputs→check_extensions_list. The new proposal explicitly installs setuptools>=40.8.0,<79.0.0 (strictly excluding 79.0.1) into the venv before the build, targeting 78.x which predates the legacy-editable removal.",
+          "evidence": [
+            {
+              "evidence_id": "execution:c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee:0",
+              "quote": "{\"candidate_plan_sha256\": \"ada76d3f07010fcf7af6842c8f12363f488cd804c33a617dee6cd3d22cb0b6b0\", \"error\": \"distutils.errors.DistutilsSetupError: 'ext_modules' option must be a list of Extension instances\", \"instruction\": \"Observed command failure only; not installed-provider or test-success evidence.\", \"record_id\": \"c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee\", \"returncode\": 1, \"step\": {\"command\": \"/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e . --no-build-isolation\", \"cwd\": \".\", \"env\": {\"PIP_CONSTRAINT\": \"/opt/env-agent-constraints.txt\"}, \"id\": \"install-project\"}}"
+            },
+            {
+              "evidence_id": "615c13183cd490542e3d504e7f336cd954c9f3348f3c975716b3ff2b5ac59965",
+              "quote": "e dropped. This is the final warning before the command is dropped completely in a few months. Use-cases relying on ‘setup.py develop’ should pin to older Setuptools version or migrate to modern build tooling. (#4955)\nv79.0.1¶\n23 Apr 2025\nBugfixes¶\nMerge with pypa/distutils@24bd3179b including fix for pypa/distutils#355.\nv79.0.0¶\n20 Apr 2025\nDeprecations and Removals¶\nRemoved support for ‘legacy-editable’ installs. (#917)\nv78.1.1¶\n19 Apr 2025\nBugfixes¶\nMore fully sanitized the filename in PackageIndex._download. (#4946)\nv78.1.0¶\n25 Mar 2025\nFeatures¶\nRestore access to _get_vc_env with a warning. (#4874)\nv78.0.2¶\n24 Mar 2025\nBugfixes¶\nPostponed removals of deprecated dash-separated and uppercase fields in setup.cfg.\nAll packages with deprecated configurations are advised to move before 2026. (#4911)\nv78.0.1¶\n24 Mar 2025\nMisc¶\n#4909\nv78.0.0¶\n23 Mar 2025\nBugfixes¶\nReverted distutils changes that broke the monkey patching of command classes. (#4902)\nDeprecations and Removals¶\nSetuptools no longer accepts options containing uppercase or dash characters in setup.cfg.\nPlease ensure to write the options in setup.cfg using the lower_snake_case convention\n(e.g. Name => name, install-requires => install_requires).\nThis is a follow-up on deprecations introduced in\nv54.1.0 (see #1608) and\nv54.1.1 (see #2592).\nNote\nThis change does not affect configurations in pyproject.toml\n(which uses the lower-kebab-case convention following the precedent set in PEP 517/PEP 518). (#4870)\nMisc¶\n#4904\nv77.0.3¶\n20 Mar 2025"
+            }
+          ]
+        },
+        {
+          "record_id": "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39",
+          "action": "step:install-project",
+          "disposition": "addressed",
+          "reason": "The current candidate has PIP_CONSTRAINT=setuptools>=40.8.0,<79.0.0 with build isolation. The build log shows the overlay at /tmp/pip-build-env-uf_qdny8/ still used setuptools with the _collect_build_outputs code path (line 249), confirming pip 25.1.1 does not propagate PIP_CONSTRAINT to build dependencies. The new proposal adds --no-build-isolation to bypass the overlay entirely, and installs the constrained setuptools directly into the venv so the build uses it.",
+          "evidence": [
+            {
+              "evidence_id": "execution:b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39:0",
+              "quote": "{\"candidate_plan_sha256\": \"b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151\", \"error\": \"distutils.errors.DistutilsSetupError: 'ext_modules' option must be a list of Extension instances\", \"instruction\": \"Observed command failure only; not installed-provider or test-success evidence.\", \"record_id\": \"b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39\", \"returncode\": 1, \"step\": {\"command\": \"/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .\", \"cwd\": \".\", \"env\": {\"PIP_CONSTRAINT\": \"/opt/env-agent-constraints.txt\"}, \"id\": \"install-project\"}}"
+            },
+            {
+              "evidence_id": "retained:create-build-setuptools-constraint",
+              "quote": "{\"candidate_plan_sha256\": \"b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151\", \"instruction\": \"This preparation completed in the current candidate and is retained. It is not proof of a passing import or test; review its relevance to the historical failure.\", \"preparation_completed\": true, \"retained_unchanged\": true, \"step\": {\"command\": \"printf 'setuptools>=40.8.0,<79.0.0\\\\n' > /opt/env-agent-constraints.txt\", \"cwd\": \".\", \"env\": {}, \"id\": \"create-build-setuptools-constraint\"}}"
+            }
+          ]
+        },
+        {
+          "record_id": "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39",
+          "action": "step:install-compatible-build-deps",
+          "disposition": "addressed",
+          "reason": "This new step ensures setuptools <79.0.0 is actually present in /opt/venv/bin/python before --no-build-isolation activates. The existing venv inventory shows setuptools 79.0.1; without this explicit downgrade step, --no-build-isolation would still use 79.0.1 (as demonstrated by the failed historical c1c9dfa54034 candidate).",
+          "evidence": [
+            {
+              "evidence_id": "installation-inventory:60bd8de64d21b3e8618cef3b508264773f2c37fd039fda7bfd707fbe03f25819",
+              "quote": "{\"candidate_plan_sha256\": \"b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151\", \"complete\": true, \"instruction\": \"Observed metadata in this candidate and interpreter after installation failed. Incomplete metadata cannot establish package absence. This does not identify the failed build subprocess, prove imports/API compatibility, or validate the proposed repair.\", \"inventory\": {\"errors\": [], \"metadata_provider\": \"importlib.metadata\", \"observation_scope\": \"post_failure_inventory_not_failed_process_environment\", \"packages\": [{\"homepage\": \"http://llvmlite.readthedocs.io\", \"name\": \"llvmlite\", \"project_urls\": [\"Source, https://github.com/numba/llvmlite\"], \"requires_dist\": [], \"version\": \"0+untagged.g5c181ff\"}, {\"homepage\": \"https://pip.pypa.io/\", \"name\": \"pip\", \"project_urls\": [\"Documentation, https://pip.pypa.io\", \"Source, https://github.com/pypa/pip\", \"Changelog, https://pip.pypa.io/en/stable/news/\"], \"requires_dist\": [], \"version\": \"23.0.1\"}, {\"homepage\": \"\", \"name\": \"setuptools\", \"project_urls\": [\"Source, https://github.com/pypa/setuptools\", \"Documentation, https://setuptools.pypa.io/\", \"Changelog, https://setuptools.pypa.io/en/stable/history.html\"], \"requires_dist\": [\"pytest!=8.1.*,>=6; extra == \\\"test\\\"\", \"virtualenv>=13.0.0; extra == \\\"test\\\"\", \"wheel>=0.44.0; extra == \\\"test\\\"\", \"pip>=19.1; extra == \\\"test\\\"\", \"packaging>=24.2; extra == \\\"test\\\"\", \"jaraco.envs>=2.2; extra == \\\"test\\\"\", \"pytest-xdist>=3; extra == \\\"test\\\"\", \"jaraco.path>=3.7.2; extra == \\\"test\\\"\", \"build[virtualenv]>=1.0.3; extra == \\\"test\\\"\", \"filelock>=3.4.0; extra == \\\"test\\\"\", \"ini2toml[lite]>=0.14; extra == \\\"test\\\"\", \"tomli-w>=1.0.0; extra == \\\"test\\\"\", \"pytest-timeout; extra == \\\"test\\\"\", \"pytest-perf; sys_platform != \\\"cygwin\\\" and extra == \\\"test\\\"\", \"jaraco.develop>=7.21; (python_version >= \\\"3.9\\\" and sys_platform != \\\"cygwin\\\") and extra == \\\"test\\\"\", \"pytest-home>=0.5; extra == \\\"test\\\"\", \"pytest-subprocess; extra == \\\"test\\\"\", \"pyproject-hooks!=1.1; extra == \\\"test\\\"\", \"jaraco.test>=5.5; extra == \\\"test\\\"\", \"sphinx>=3.5; extra == \\\"doc\\\"\", \"jaraco.packaging>=9.3; extra == \\\"doc\\\"\", \"rst.linker>=1.9; extra == \\\"doc\\\"\", \"furo; extra == \\\"doc\\\"\", \"sphinx-lint; extra == \\\"doc\\\"\", \"jaraco.tidelift>=1.4; extra == \\\"doc\\\"\", \"pygments-github-lexers==0.0.5; extra == \\\"doc\\\"\", \"sphinx-favicon; extra == \\\"doc\\\"\", \"sphinx-inline-tabs; extra == \\\"doc\\\"\", \"sphinx-reredirects; extra == \\\"doc\\\"\", \"sphinxcontrib-towncrier; extra == \\\"doc\\\"\", \"sphinx-notfound-page<2,>=1; extra == \\\"doc\\\"\", \"pyproject-hooks!=1.1; extra == \\\"doc\\\"\", \"towncrier<24.7; extra == \\\"doc\\\"\", \"packaging>=24.2; extra == \\\"core\\\"\", \"more_itertools>=8.8; extra == \\\"core\\\"\", \"jaraco.text>=3.7; extra == \\\"core\\\"\", \"importlib_metadata>=6; python_version < \\\"3.10\\\" and extra == \\\"core\\\"\", \"tomli>=2.0.1; python_version < \\\"3.11\\\" and extra == \\\"core\\\"\", \"wheel>=0.43.0; extra == \\\"core\\\"\", \"platformdirs>=4.2.2; extra == \\\"core\\\"\", \"jaraco.functools>=4; extra == \\\"core\\\"\", \"more_itertools; extra == \\\"cor"
+            },
+            {
+              "evidence_id": "execution:c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee:0",
+              "quote": "{\"candidate_plan_sha256\": \"ada76d3f07010fcf7af6842c8f12363f488cd804c33a617dee6cd3d22cb0b6b0\", \"error\": \"distutils.errors.DistutilsSetupError: 'ext_modules' option must be a list of Extension instances\", \"instruction\": \"Observed command failure only; not installed-provider or test-success evidence.\", \"record_id\": \"c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee\", \"returncode\": 1, \"step\": {\"command\": \"/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e . --no-build-isolation\", \"cwd\": \".\", \"env\": {\"PIP_CONSTRAINT\": \"/opt/env-agent-constraints.txt\"}, \"id\": \"install-project\"}}"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "review_id": "5b9ed36f216e8f4214e6ed9cf7e13e694216a8c344a98d6f01337d051106f4cb",
+  "correction": {
+    "path": "/causal_assessment/branches/4/record_id",
+    "failure": "unknown_or_repeated_obligation",
+    "message": "unknown or repeated obligation",
+    "received": "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39",
+    "required_ids": [
+      "b0c356b9ecaa28e4ebba0b467a7012229cf7ece046e6b98e9275a285612a9e43",
+      "ffc6c6dcd2fff74f44de2651f8a3df3445af0f0e7332860e2c9424975b629db9",
+      "c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee",
+      "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39"
+    ],
+    "errors": [
+      {
+        "path": "/causal_assessment/branches/4/record_id",
+        "failure": "unknown_or_repeated_obligation",
+        "message": "unknown or repeated obligation",
+        "received": "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39",
+        "required_ids": [
+          "b0c356b9ecaa28e4ebba0b467a7012229cf7ece046e6b98e9275a285612a9e43",
+          "ffc6c6dcd2fff74f44de2651f8a3df3445af0f0e7332860e2c9424975b629db9",
+          "c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee",
+          "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39"
+        ]
+      }
+    ],
+    "review_id": "5b9ed36f216e8f4214e6ed9cf7e13e694216a8c344a98d6f01337d051106f4cb",
+    "required_provider_obligation_ids": [],
+    "required_branch_record_ids": [
+      "b0c356b9ecaa28e4ebba0b467a7012229cf7ece046e6b98e9275a285612a9e43",
+      "ffc6c6dcd2fff74f44de2651f8a3df3445af0f0e7332860e2c9424975b629db9",
+      "c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee",
+      "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39"
+    ],
+    "allowed_changed_actions": [
+      "step:install-compatible-build-deps",
+      "step:install-project",
+      "step:prepare-build-wheels",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:bootstrap-pip",
+      "retained:configure-debian-https",
+      "retained:controller-artifact-tools",
+      "retained:create-build-setuptools-constraint",
+      "retained:create-project-env",
+      "retained:install-llvm-cmake-dev",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-native-build-prerequisites"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151",
+      "candidate_plan_sha256": "0b6836e83fc28a675bf621aad8dc663b94735ad49478b919622edbc9494f2992",
+      "proposal_sha256": "f721244b07dce6211fbcbd934bf536151c0b64e8da8b37ff7397e5c6ef7006b7"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "5b9ed36f216e8f4214e6ed9cf7e13e694216a8c344a98d6f01337d051106f4cb",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale"
+      ],
+      "reviewed_actions": [
+        "step:install-compatible-build-deps",
+        "step:install-project",
+        "step:prepare-build-wheels",
+        "step_order",
+        "configuration:tool_versions"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.rationale",
+          "quote": "setuptools 79.0.0+ removed legacy editable support and validates ext_modules differently",
+          "action": "step:install-project",
+          "reason": "The hypothesis that setuptools 78.x avoids the _collect_build_outputs→check_extensions_list code path is supported by changelog evidence showing v79.0.0 removed legacy-editable support and v78.0.0 reverted distutils changes, but this is not directly proven by source inspection of editable_wheel.py across versions. The experiment will verify whether 78.x's editable_wheel skips the problematic output collection on llvmlite's custom build_ext."
+        }
+      ],
+      "experiment": {
+        "prediction": "After installing setuptools>=40.8.0,<79.0.0 into /opt/venv/bin/python and using --no-build-isolation, the editable_wheel build path will use setuptools 78.x which predates the _collect_build_outputs validation of ext_modules (introduced or tightened in v79.0.0 per 'Removed support for legacy-editable installs'). The editable install should complete without the DistutilsSetupError. Remaining uncertainty: whether setuptools 78.x's editable_wheel has other incompatibilities with llvmlite's custom LlvmliteBuildExt class that override run() without declaring ext_modules in setup().",
+        "validation": "original_full_suite"
+      },
+      "causal_assessment": {
+        "providers": [],
+        "branches": [
+          {
+            "record_id": "b0c356b9ecaa28e4ebba0b467a7012229cf7ece046e6b98e9275a285612a9e43",
+            "action": "step:install-compatible-build-deps",
+            "disposition": "addressed",
+            "reason": "The dry_run TypeError was caused by setuptools v81.0.0+ removing dry_run support from spawn(). The new constraint >=40.8.0,<79.0.0 excludes all versions >=79.0.0 including v81.0.0+. With --no-build-isolation, the venv's setuptools 78.x is used directly, which still supports dry_run in its build_ext workflow.",
+            "evidence": [
+              {
+                "evidence_id": "615c13183cd490542e3d504e7f336cd954c9f3348f3c975716b3ff2b5ac59965",
+                "quote": "e dropped. This is the final warning before the command is dropped completely in a few months. Use-cases relying on ‘setup.py develop’ should pin to older Setuptools version or migrate to modern build tooling. (#4955)\nv79.0.1¶\n23 Apr 2025\nBugfixes¶\nMerge with pypa/distutils@24bd3179b including fix for pypa/distutils#355.\nv79.0.0¶\n20 Apr 2025\nDeprecations and Removals¶\nRemoved support for ‘legacy-editable’ installs. (#917)\nv78.1.1¶\n19 Apr 2025\nBugfixes¶\nMore fully sanitized the filename in PackageIndex._download. (#4946)\nv78.1.0¶\n25 Mar 2025\nFeatures¶\nRestore access to _get_vc_env with a warning. (#4874)\nv78.0.2¶\n24 Mar 2025\nBugfixes¶\nPostponed removals of deprecated dash-separated and uppercase fields in setup.cfg.\nAll packages with deprecated configurations are advised to move before 2026. (#4911)\nv78.0.1¶\n24 Mar 2025\nMisc¶\n#4909\nv78.0.0¶\n23 Mar 2025\nBugfixes¶\nReverted distutils changes that broke the monkey patching of command classes. (#4902)\nDeprecations and Removals¶\nSetuptools no longer accepts options containing uppercase or dash characters in setup.cfg.\nPlease ensure to write the options in setup.cfg using the lower_snake_case convention\n(e.g. Name => name, install-requires => install_requires).\nThis is a follow-up on deprecations introduced in\nv54.1.0 (see #1608) and\nv54.1.1 (see #2592).\nNote\nThis change does not affect configurations in pyproject.toml\n(which uses the lower-kebab-case convention following the precedent set in PEP 517/PEP 518). (#4870)\nMisc¶\n#4904\nv77.0.3¶\n20 Mar 2025"
+              },
+              {
+                "evidence_id": "execution:b0c356b9ecaa28e4ebba0b467a7012229cf7ece046e6b98e9275a285612a9e43:0",
+                "quote": "TypeError: spawn() got an unexpected keyword argument 'dry_run'"
+              }
+            ]
+          },
+          {
+            "record_id": "ffc6c6dcd2fff74f44de2651f8a3df3445af0f0e7332860e2c9424975b629db9",
+            "action": "step:install-project",
+            "disposition": "addressed",
+            "reason": "That candidate used PIP_CONSTRAINT<81.0.0 with build isolation; the overlay resolved setuptools 79.0.1 or 80.x which triggered the ext_modules validation in editable_wheel._collect_build_outputs. The new proposal eliminates the overlay entirely via --no-build-isolation and installs setuptools <79.0.0 directly into the venv, so the build uses a version predating the removed legacy-editable support that introduced this code path.",
+            "evidence": [
+              {
+                "evidence_id": "execution:ffc6c6dcd2fff74f44de2651f8a3df3445af0f0e7332860e2c9424975b629db9:0",
+                "quote": "{\"candidate_plan_sha256\": \"9f7b4d3cc708b3dbd166b52d6daf3668dc611f7808f8e59c154af26bd15a3ef5\", \"error\": \"error: 'ext_modules' option must be a list of Extension instances\\nERROR: Failed building editable for llvmlite\", \"instruction\": \"Observed command failure only; not installed-provider or test-success evidence.\", \"record_id\": \"ffc6c6dcd2fff74f44de2651f8a3df3445af0f0e7332860e2c9424975b629db9\", \"returncode\": 1, \"step\": {\"command\": \"/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .\", \"cwd\": \".\", \"env\": {\"PIP_CONSTRAINT\": \"/opt/env-agent-constraints.txt\"}, \"id\": \"install-project\"}}"
+              },
+              {
+                "evidence_id": "615c13183cd490542e3d504e7f336cd954c9f3348f3c975716b3ff2b5ac59965",
+                "quote": "e dropped. This is the final warning before the command is dropped completely in a few months. Use-cases relying on ‘setup.py develop’ should pin to older Setuptools version or migrate to modern build tooling. (#4955)\nv79.0.1¶\n23 Apr 2025\nBugfixes¶\nMerge with pypa/distutils@24bd3179b including fix for pypa/distutils#355.\nv79.0.0¶\n20 Apr 2025\nDeprecations and Removals¶\nRemoved support for ‘legacy-editable’ installs. (#917)\nv78.1.1¶\n19 Apr 2025\nBugfixes¶\nMore fully sanitized the filename in PackageIndex._download. (#4946)\nv78.1.0¶\n25 Mar 2025\nFeatures¶\nRestore access to _get_vc_env with a warning. (#4874)\nv78.0.2¶\n24 Mar 2025\nBugfixes¶\nPostponed removals of deprecated dash-separated and uppercase fields in setup.cfg.\nAll packages with deprecated configurations are advised to move before 2026. (#4911)\nv78.0.1¶\n24 Mar 2025\nMisc¶\n#4909\nv78.0.0¶\n23 Mar 2025\nBugfixes¶\nReverted distutils changes that broke the monkey patching of command classes. (#4902)\nDeprecations and Removals¶\nSetuptools no longer accepts options containing uppercase or dash characters in setup.cfg.\nPlease ensure to write the options in setup.cfg using the lower_snake_case convention\n(e.g. Name => name, install-requires => install_requires).\nThis is a follow-up on deprecations introduced in\nv54.1.0 (see #1608) and\nv54.1.1 (see #2592).\nNote\nThis change does not affect configurations in pyproject.toml\n(which uses the lower-kebab-case convention following the precedent set in PEP 517/PEP 518). (#4870)\nMisc¶\n#4904\nv77.0.3¶\n20 Mar 2025"
+              }
+            ]
+          },
+          {
+            "record_id": "c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee",
+            "action": "step:install-compatible-build-deps",
+            "disposition": "addressed",
+            "reason": "That candidate used --no-build-isolation but the venv contained setuptools 79.0.1 (observed in its inventory). 79.0.1 includes the editable_wheel code path that calls _collect_build_outputs→check_extensions_list. The new proposal explicitly installs setuptools>=40.8.0,<79.0.0 (strictly excluding 79.0.1) into the venv before the build, targeting 78.x which predates the legacy-editable removal.",
+            "evidence": [
+              {
+                "evidence_id": "execution:c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee:0",
+                "quote": "{\"candidate_plan_sha256\": \"ada76d3f07010fcf7af6842c8f12363f488cd804c33a617dee6cd3d22cb0b6b0\", \"error\": \"distutils.errors.DistutilsSetupError: 'ext_modules' option must be a list of Extension instances\", \"instruction\": \"Observed command failure only; not installed-provider or test-success evidence.\", \"record_id\": \"c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee\", \"returncode\": 1, \"step\": {\"command\": \"/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e . --no-build-isolation\", \"cwd\": \".\", \"env\": {\"PIP_CONSTRAINT\": \"/opt/env-agent-constraints.txt\"}, \"id\": \"install-project\"}}"
+              },
+              {
+                "evidence_id": "615c13183cd490542e3d504e7f336cd954c9f3348f3c975716b3ff2b5ac59965",
+                "quote": "e dropped. This is the final warning before the command is dropped completely in a few months. Use-cases relying on ‘setup.py develop’ should pin to older Setuptools version or migrate to modern build tooling. (#4955)\nv79.0.1¶\n23 Apr 2025\nBugfixes¶\nMerge with pypa/distutils@24bd3179b including fix for pypa/distutils#355.\nv79.0.0¶\n20 Apr 2025\nDeprecations and Removals¶\nRemoved support for ‘legacy-editable’ installs. (#917)\nv78.1.1¶\n19 Apr 2025\nBugfixes¶\nMore fully sanitized the filename in PackageIndex._download. (#4946)\nv78.1.0¶\n25 Mar 2025\nFeatures¶\nRestore access to _get_vc_env with a warning. (#4874)\nv78.0.2¶\n24 Mar 2025\nBugfixes¶\nPostponed removals of deprecated dash-separated and uppercase fields in setup.cfg.\nAll packages with deprecated configurations are advised to move before 2026. (#4911)\nv78.0.1¶\n24 Mar 2025\nMisc¶\n#4909\nv78.0.0¶\n23 Mar 2025\nBugfixes¶\nReverted distutils changes that broke the monkey patching of command classes. (#4902)\nDeprecations and Removals¶\nSetuptools no longer accepts options containing uppercase or dash characters in setup.cfg.\nPlease ensure to write the options in setup.cfg using the lower_snake_case convention\n(e.g. Name => name, install-requires => install_requires).\nThis is a follow-up on deprecations introduced in\nv54.1.0 (see #1608) and\nv54.1.1 (see #2592).\nNote\nThis change does not affect configurations in pyproject.toml\n(which uses the lower-kebab-case convention following the precedent set in PEP 517/PEP 518). (#4870)\nMisc¶\n#4904\nv77.0.3¶\n20 Mar 2025"
+              }
+            ]
+          },
+          {
+            "record_id": "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39",
+            "action": "step:install-project",
+            "disposition": "addressed",
+            "reason": "The current candidate has PIP_CONSTRAINT=setuptools>=40.8.0,<79.0.0 with build isolation. The build log shows the overlay at /tmp/pip-build-env-uf_qdny8/ still used setuptools with the _collect_build_outputs code path (line 249), confirming pip 25.1.1 does not propagate PIP_CONSTRAINT to build dependencies. The new proposal adds --no-build-isolation to bypass the overlay entirely, and installs the constrained setuptools directly into the venv so the build uses it.",
+            "evidence": [
+              {
+                "evidence_id": "execution:b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39:0",
+                "quote": "{\"candidate_plan_sha256\": \"b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151\", \"error\": \"distutils.errors.DistutilsSetupError: 'ext_modules' option must be a list of Extension instances\", \"instruction\": \"Observed command failure only; not installed-provider or test-success evidence.\", \"record_id\": \"b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39\", \"returncode\": 1, \"step\": {\"command\": \"/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .\", \"cwd\": \".\", \"env\": {\"PIP_CONSTRAINT\": \"/opt/env-agent-constraints.txt\"}, \"id\": \"install-project\"}}"
+              },
+              {
+                "evidence_id": "retained:create-build-setuptools-constraint",
+                "quote": "{\"candidate_plan_sha256\": \"b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151\", \"instruction\": \"This preparation completed in the current candidate and is retained. It is not proof of a passing import or test; review its relevance to the historical failure.\", \"preparation_completed\": true, \"retained_unchanged\": true, \"step\": {\"command\": \"printf 'setuptools>=40.8.0,<79.0.0\\\\n' > /opt/env-agent-constraints.txt\", \"cwd\": \".\", \"env\": {}, \"id\": \"create-build-setuptools-constraint\"}}"
+              }
+            ]
+          },
+          {
+            "record_id": "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39",
+            "action": "step:install-compatible-build-deps",
+            "disposition": "addressed",
+            "reason": "This new step ensures setuptools <79.0.0 is actually present in /opt/venv/bin/python before --no-build-isolation activates. The existing venv inventory shows setuptools 79.0.1; without this explicit downgrade step, --no-build-isolation would still use 79.0.1 (as demonstrated by the failed historical c1c9dfa54034 candidate).",
+            "evidence": [
+              {
+                "evidence_id": "installation-inventory:60bd8de64d21b3e8618cef3b508264773f2c37fd039fda7bfd707fbe03f25819",
+                "quote": "{\"candidate_plan_sha256\": \"b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151\", \"complete\": true, \"instruction\": \"Observed metadata in this candidate and interpreter after installation failed. Incomplete metadata cannot establish package absence. This does not identify the failed build subprocess, prove imports/API compatibility, or validate the proposed repair.\", \"inventory\": {\"errors\": [], \"metadata_provider\": \"importlib.metadata\", \"observation_scope\": \"post_failure_inventory_not_failed_process_environment\", \"packages\": [{\"homepage\": \"http://llvmlite.readthedocs.io\", \"name\": \"llvmlite\", \"project_urls\": [\"Source, https://github.com/numba/llvmlite\"], \"requires_dist\": [], \"version\": \"0+untagged.g5c181ff\"}, {\"homepage\": \"https://pip.pypa.io/\", \"name\": \"pip\", \"project_urls\": [\"Documentation, https://pip.pypa.io\", \"Source, https://github.com/pypa/pip\", \"Changelog, https://pip.pypa.io/en/stable/news/\"], \"requires_dist\": [], \"version\": \"23.0.1\"}, {\"homepage\": \"\", \"name\": \"setuptools\", \"project_urls\": [\"Source, https://github.com/pypa/setuptools\", \"Documentation, https://setuptools.pypa.io/\", \"Changelog, https://setuptools.pypa.io/en/stable/history.html\"], \"requires_dist\": [\"pytest!=8.1.*,>=6; extra == \\\"test\\\"\", \"virtualenv>=13.0.0; extra == \\\"test\\\"\", \"wheel>=0.44.0; extra == \\\"test\\\"\", \"pip>=19.1; extra == \\\"test\\\"\", \"packaging>=24.2; extra == \\\"test\\\"\", \"jaraco.envs>=2.2; extra == \\\"test\\\"\", \"pytest-xdist>=3; extra == \\\"test\\\"\", \"jaraco.path>=3.7.2; extra == \\\"test\\\"\", \"build[virtualenv]>=1.0.3; extra == \\\"test\\\"\", \"filelock>=3.4.0; extra == \\\"test\\\"\", \"ini2toml[lite]>=0.14; extra == \\\"test\\\"\", \"tomli-w>=1.0.0; extra == \\\"test\\\"\", \"pytest-timeout; extra == \\\"test\\\"\", \"pytest-perf; sys_platform != \\\"cygwin\\\" and extra == \\\"test\\\"\", \"jaraco.develop>=7.21; (python_version >= \\\"3.9\\\" and sys_platform != \\\"cygwin\\\") and extra == \\\"test\\\"\", \"pytest-home>=0.5; extra == \\\"test\\\"\", \"pytest-subprocess; extra == \\\"test\\\"\", \"pyproject-hooks!=1.1; extra == \\\"test\\\"\", \"jaraco.test>=5.5; extra == \\\"test\\\"\", \"sphinx>=3.5; extra == \\\"doc\\\"\", \"jaraco.packaging>=9.3; extra == \\\"doc\\\"\", \"rst.linker>=1.9; extra == \\\"doc\\\"\", \"furo; extra == \\\"doc\\\"\", \"sphinx-lint; extra == \\\"doc\\\"\", \"jaraco.tidelift>=1.4; extra == \\\"doc\\\"\", \"pygments-github-lexers==0.0.5; extra == \\\"doc\\\"\", \"sphinx-favicon; extra == \\\"doc\\\"\", \"sphinx-inline-tabs; extra == \\\"doc\\\"\", \"sphinx-reredirects; extra == \\\"doc\\\"\", \"sphinxcontrib-towncrier; extra == \\\"doc\\\"\", \"sphinx-notfound-page<2,>=1; extra == \\\"doc\\\"\", \"pyproject-hooks!=1.1; extra == \\\"doc\\\"\", \"towncrier<24.7; extra == \\\"doc\\\"\", \"packaging>=24.2; extra == \\\"core\\\"\", \"more_itertools>=8.8; extra == \\\"core\\\"\", \"jaraco.text>=3.7; extra == \\\"core\\\"\", \"importlib_metadata>=6; python_version < \\\"3.10\\\" and extra == \\\"core\\\"\", \"tomli>=2.0.1; python_version < \\\"3.11\\\" and extra == \\\"core\\\"\", \"wheel>=0.43.0; extra == \\\"core\\\"\", \"platformdirs>=4.2.2; extra == \\\"core\\\"\", \"jaraco.functools>=4; extra == \\\"core\\\"\", \"more_itertools; extra == \\\"cor"
+              },
+              {
+                "evidence_id": "execution:c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee:0",
+                "quote": "{\"candidate_plan_sha256\": \"ada76d3f07010fcf7af6842c8f12363f488cd804c33a617dee6cd3d22cb0b6b0\", \"error\": \"distutils.errors.DistutilsSetupError: 'ext_modules' option must be a list of Extension instances\", \"instruction\": \"Observed command failure only; not installed-provider or test-success evidence.\", \"record_id\": \"c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee\", \"returncode\": 1, \"step\": {\"command\": \"/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e . --no-build-isolation\", \"cwd\": \".\", \"env\": {\"PIP_CONSTRAINT\": \"/opt/env-agent-constraints.txt\"}, \"id\": \"install-project\"}}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "correction": {
+      "path": "/causal_assessment/branches/4/record_id",
+      "failure": "unknown_or_repeated_obligation",
+      "message": "unknown or repeated obligation",
+      "received": "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39",
+      "required_ids": [
+        "b0c356b9ecaa28e4ebba0b467a7012229cf7ece046e6b98e9275a285612a9e43",
+        "ffc6c6dcd2fff74f44de2651f8a3df3445af0f0e7332860e2c9424975b629db9",
+        "c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee",
+        "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39"
+      ],
+      "errors": [
+        {
+          "path": "/causal_assessment/branches/4/record_id",
+          "failure": "unknown_or_repeated_obligation",
+          "message": "unknown or repeated obligation",
+          "received": "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39",
+          "required_ids": [
+            "b0c356b9ecaa28e4ebba0b467a7012229cf7ece046e6b98e9275a285612a9e43",
+            "ffc6c6dcd2fff74f44de2651f8a3df3445af0f0e7332860e2c9424975b629db9",
+            "c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee",
+            "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39"
+          ]
+        }
+      ],
+      "review_id": "5b9ed36f216e8f4214e6ed9cf7e13e694216a8c344a98d6f01337d051106f4cb",
+      "required_provider_obligation_ids": [],
+      "required_branch_record_ids": [
+        "b0c356b9ecaa28e4ebba0b467a7012229cf7ece046e6b98e9275a285612a9e43",
+        "ffc6c6dcd2fff74f44de2651f8a3df3445af0f0e7332860e2c9424975b629db9",
+        "c1c9dfa54034d3f8a61a48970f7902eabfce8b8df4e4adf58d336cb6c47e7cee",
+        "b45597ec64c9d1acc09f6432e8c897a4d8384d66eab40d09ed588e37ae5f9f39"
+      ],
+      "allowed_changed_actions": [
+        "step:install-compatible-build-deps",
+        "step:install-project",
+        "step:prepare-build-wheels",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:bootstrap-pip",
+        "retained:configure-debian-https",
+        "retained:controller-artifact-tools",
+        "retained:create-build-setuptools-constraint",
+        "retained:create-project-env",
+        "retained:install-llvm-cmake-dev",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-native-build-prerequisites"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "causal_assessment: unknown or repeated obligation",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "5b9ed36f216e8f4214e6ed9cf7e13e694216a8c344a98d6f01337d051106f4cb",
+        "error": "causal_assessment: unknown or repeated obligation",
+        "paths": [
+          "/causal_assessment/branches/4/record_id"
+        ]
+      }
+    ],
+    "review_id": "5b9ed36f216e8f4214e6ed9cf7e13e694216a8c344a98d6f01337d051106f4cb",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}

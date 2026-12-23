@@ -1,0 +1,1348 @@
+{
+  "plan": {
+    "python_version": "3.9",
+    "manager": "pip",
+    "rationale": "The error 'ext_modules' option must be a list of Extension instances occurs during the editable wheel build (after build_ext succeeds, during build_py/output collection). llvmlite's setup.py uses custom cmdclass with distutils.command.build_ext but does NOT pass ext_modules to setup() (it defines ext_stub at module level but never uses it in the setup() call). The editable wheel builder's _collect_build_outputs validates ext_modules after the build commands run. setuptools 79.0.0 removed legacy-editable support, which changed how the editable output collection handles projects with custom build_ext commands that don't declare standard ext_modules. Constraining the overlay to setuptools<79.0.0 restores the mechanism that was compatible with llvmlite's custom editable build pattern. The current constraint (<81) resolves to 80.x which exhibits the issue; both the isolated (80.x) and non-isolated (79.0.1) candidates confirmed failure at these versions.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-llvm-cmake-dev",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake llvm-14-dev libzstd-dev libedit-dev libxml2-dev zlib1g-dev && ln -sf /usr/lib/llvm-14/bin/llvm-config /usr/local/bin/llvm-config && ln -sf /usr/lib/llvm-14/bin/llc /usr/local/bin/llc",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "create-build-setuptools-constraint",
+        "command": "printf 'setuptools>=40.8.0,<79.0.0\\n' > /opt/env-agent-constraints.txt",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+        "cwd": ".",
+        "env": {
+          "PIP_CONSTRAINT": "/opt/env-agent-constraints.txt"
+        }
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '9']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [],
+      "imports": [],
+      "runner": "unittest",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative."
+    ]
+  },
+  "feedback": {
+    "stage": "provisioning",
+    "mode": "checkpointed_exploration",
+    "failed_step": "install-project",
+    "failed_step_index": 8,
+    "completed_steps": 8,
+    "reused_steps": 7,
+    "returncode": 1,
+    "command_returncode": 1,
+    "integrity": {
+      "kind": "integrity",
+      "ok": true,
+      "checked": 204,
+      "changed": [],
+      "schema_version": 3,
+      "git_metadata_protected": true,
+      "symlink_policy": "preserve-no-follow-v1",
+      "added": [],
+      "probe_provenance": {
+        "runtime_id": "6016a4d04a4345c28cbc4137ad95a6e5",
+        "version": "0.21.315",
+        "source": "execution/runtime_probe.py",
+        "sha256": "8970878b015b05867df5003c48a7e779bafd25f34c85c6748a9d2ef73851a1ac",
+        "bytes": 1085375,
+        "origin": "package_import_snapshot"
+      }
+    },
+    "discarded_preparation": null,
+    "timed_out": false,
+    "cancelled": false,
+    "log_tail": "Looking in links: /opt/env-agent-wheels\nObtaining file:///workspace\n  Installing build dependencies: started\n  Installing build dependencies: finished with status 'done'\n  Checking if build backend supports build_editable: started\n  Checking if build backend supports build_editable: finished with status 'done'\n  Getting requirements to build editable: started\n  Getting requirements to build editable: finished with status 'done'\n  Preparing editable metadata (pyproject.toml): started\n  Preparing editable metadata (pyproject.toml): finished with status 'done'\nBuilding wheels for collected packages: llvmlite\n  Building editable for llvmlite (pyproject.toml): started\n  Building editable for llvmlite (pyproject.toml): finished with status 'error'\n  error: subprocess-exited-with-error\n  \n  × Building editable for llvmlite (pyproject.toml) did not run successfully.\n  │ exit code: 1\n  ╰─> [85 lines of output]\n      running editable_wheel\n      creating /tmp/pip-wheel-5vdig0bk/.tmp-alnjpgxj/llvmlite.egg-info\n      writing /tmp/pip-wheel-5vdig0bk/.tmp-alnjpgxj/llvmlite.egg-info/PKG-INFO\n      writing dependency_links to /tmp/pip-wheel-5vdig0bk/.tmp-alnjpgxj/llvmlite.egg-info/dependency_links.txt\n      writing top-level names to /tmp/pip-wheel-5vdig0bk/.tmp-alnjpgxj/llvmlite.egg-info/top_level.txt\n      writing manifest file '/tmp/pip-wheel-5vdig0bk/.tmp-alnjpgxj/llvmlite.egg-info/SOURCES.txt'\n      reading manifest file '/tmp/pip-wheel-5vdig0bk/.tmp-alnjpgxj/llvmlite.egg-info/SOURCES.txt'\n      reading manifest template 'MANIFEST.in'\n      warning: no previously-included files matching 'CMakeCache.txt' found anywhere in distribution\n      adding license file 'LICENSE'\n      adding license file 'LICENSE.thirdparty'\n      writing manifest file '/tmp/pip-wheel-5vdig0bk/.tmp-alnjpgxj/llvmlite.egg-info/SOURCES.txt'\n      creating '/tmp/pip-wheel-5vdig0bk/.tmp-alnjpgxj/llvmlite-0+untagged.g5c181ff.dist-info'\n      creating /tmp/pip-wheel-5vdig0bk/.tmp-alnjpgxj/llvmlite-0+untagged.g5c181ff.dist-info/WHEEL\n      running build_ext\n      /opt/venv/bin/python /workspace/ffi/build.py\n      LLVM version... Makefile.linux:22: warning: ignoring prerequisites on suffix rule definition\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC assembly.cpp -o assembly.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC bitcode.cpp -o bitcode.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC core.cpp -o core.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC initfini.cpp -o initfini.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC module.cpp -o module.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC value.cpp -o value.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC executionengine.cpp -o executionengine.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC transforms.cpp -o transforms.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC passmanagers.cpp -o passmanagers.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC targets.cpp -o targets.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC type.cpp -o type.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC dylib.cpp -o dylib.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC linker.cpp -o linker.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC object_file.cpp -o object_file.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC custom_passes.cpp -o custom_passes.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC orcjit.cpp -o orcjit.o\n      g++ -c   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC memorymanager.cpp -o memorymanager.o\n      # static-libstdc++ avoids runtime dependencies on a\n      # particular libstdc++ version.\n      g++  -shared   -fPIC -I/usr/lib/llvm-14/include -std=c++14 -fno-exceptions -D_GNU_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -fno-rtti -g -flto -fPIC assembly.o bitcode.o core.o initfini.o module.o value.o executionengine.o transforms.o passmanagers.o targets.o type.o dylib.o linker.o object_file.o custom_passes.o orcjit.o memorymanager.o -o libllvmlite.so  -L/usr/lib/llvm-14/lib -flto -Wl,--exclude-libs=ALL -lLLVM-14\n      14.0.6\n      \n      SVML not detected\n      running build_py\n      Traceback (most recent call last):\n        File \"/tmp/pip-build-env-uf_qdny8/overlay/lib/python3.9/site-packages/setuptools/command/editable_wheel.py\", line 139, in run\n          self._create_wheel_file(bdist_wheel)\n        File \"/tmp/pip-build-env-uf_qdny8/overlay/lib/python3.9/site-packages/setuptools/command/editable_wheel.py\", line 340, in _create_wheel_file\n          files, mapping = self._run_build_commands(dist_name, unpacked, lib, tmp)\n        File \"/tmp/pip-build-env-uf_qdny8/overlay/lib/python3.9/site-packages/setuptools/command/editable_wheel.py\", line 264, in _run_build_commands\n          files, mapping = self._collect_build_outputs()\n        File \"/tmp/pip-build-env-uf_qdny8/overlay/lib/python3.9/site-packages/setuptools/command/editable_wheel.py\", line 249, in _collect_build_outputs\n          files.extend(cmd.get_outputs() or [])\n        File \"/tmp/pip-build-env-uf_qdny8/overlay/lib/python3.9/site-packages/setuptools/_distutils/command/build_ext.py\", line 471, in get_outputs\n          self.check_extensions_list(self.extensions)\n        File \"/tmp/pip-build-env-uf_qdny8/overlay/lib/python3.9/site-packages/setuptools/_distutils/command/build_ext.py\", line 381, in check_extensions_list\n          raise DistutilsSetupError(\n      distutils.errors.DistutilsSetupError: 'ext_modules' option must be a list of Extension instances\n      /tmp/pip-build-env-uf_qdny8/overlay/lib/python3.9/site-packages/setuptools/_distutils/dist.py:1021: _DebuggingTips: Problem in editable installation.\n      !!\n      \n              ********************************************************************************\n              An error happened while installing `llvmlite` in editable mode.\n      \n              The following steps are recommended to help debug this problem:\n      \n              - Try to install the project normally, without using the editable mode.\n                Does the error still persist?\n                (If it does, try fixing the problem before attempting the editable mode).\n              - If you are using binary extensions, make sure you have all OS-level\n                dependencies installed (e.g. compilers, toolchains, binary libraries, ...).\n              - Try the latest version of setuptools (maybe the error was already fixed).\n              - If you (or your project dependencies) are using any setuptools extension\n                or customization, make sure they support the editable mode.\n      \n              After following the steps above, if the problem still persists and\n              you think this is related to how setuptools handles editable installations,\n              please submit a reproducible example\n              (see https://stackoverflow.com/help/minimal-reproducible-example) to:\n      \n                  https://github.com/pypa/setuptools/issues\n      \n              See https://setuptools.pypa.io/en/latest/userguide/development_mode.html for details.\n              ********************************************************************************\n      \n      !!\n        cmd_obj.run()\n      error: 'ext_modules' option must be a list of Extension instances\n      [end of output]\n  \n  note: This error originates from a subprocess, and is likely not a problem with pip.\n  ERROR: Failed building editable for llvmlite\nFailed to build llvmlite\nERROR: Failed to build installable wheels for some pyproject.toml based projects (llvmlite)\n",
+    "failure_detail": "distutils.errors.DistutilsSetupError: 'ext_modules' option must be a list of Extension instances",
+    "build_context": {
+      "phase": "Building editable for llvmlite",
+      "package": "llvmlite",
+      "isolated": true,
+      "isolated_imports": {},
+      "isolation_evidence": "temporary_build_environment_path",
+      "editable_hook": true,
+      "editable_output_failure": true,
+      "backend_modules": [
+        "setuptools"
+      ],
+      "root_cause": "distutils.errors.DistutilsSetupError: 'ext_modules' option must be a list of Extension instances",
+      "exceptions": [
+        "distutils.errors.DistutilsSetupError: 'ext_modules' option must be a list of Extension instances"
+      ],
+      "source_files": [
+        "ffi/build.py"
+      ],
+      "stage": "wheel_build",
+      "package_version": null,
+      "cause_category": "build_backend_failure",
+      "cause_line": 73,
+      "stages": [
+        {
+          "stage": "build_dependencies",
+          "package": null,
+          "package_version": null,
+          "line": 3,
+          "label": "Installing build dependencies: started"
+        },
+        {
+          "stage": "build_requirements",
+          "package": null,
+          "package_version": null,
+          "line": 7,
+          "label": "Getting requirements to build editable: started"
+        },
+        {
+          "stage": "metadata",
+          "package": null,
+          "package_version": null,
+          "line": 9,
+          "label": "Preparing editable metadata (pyproject.toml): started"
+        },
+        {
+          "stage": "wheel_build",
+          "package": "llvmlite",
+          "package_version": null,
+          "line": 12,
+          "label": "Building editable for llvmlite (pyproject.toml): started"
+        }
+      ],
+      "failures": [
+        {
+          "stage": "wheel_build",
+          "package": "llvmlite",
+          "package_version": null,
+          "line": 12,
+          "label": "Building editable for llvmlite (pyproject.toml): started",
+          "causes": [
+            {
+              "category": "build_backend_failure",
+              "text": "distutils.errors.DistutilsSetupError: 'ext_modules' option must be a list of Extension instances",
+              "line": 73
+            }
+          ]
+        }
+      ],
+      "build_overlays": [
+        "/tmp/pip-build-env-uf_qdny8"
+      ],
+      "owner_status": "not_established_by_log",
+      "instruction": "Stage/package labels and build paths are log evidence. Resolve the installer and target interpreter separately; outer installed packages do not describe an isolated build.",
+      "environment_binding": {
+        "consumers": [
+          {
+            "installer": "/opt/tools/pip/bin/python",
+            "installer_kind": "pip",
+            "installer_python": "/opt/tools/pip/bin/python",
+            "operation": "install",
+            "python": "/opt/venv/bin/python",
+            "status": "explicit_interpreter",
+            "files": [
+              {
+                "option": "PIP_CONSTRAINT",
+                "path": "/opt/env-agent-constraints.txt"
+              },
+              {
+                "option": "-e",
+                "path": "."
+              }
+            ],
+            "build_isolation": true,
+            "policy_environment": {
+              "PIP_CONSTRAINT": "/opt/env-agent-constraints.txt"
+            },
+            "requested_requirements": [],
+            "step": "install-project",
+            "installer_version": "25.1.1",
+            "installer_inventory_observed": true,
+            "recipient_inventory_observed": true,
+            "recipient_prefixes": [
+              "/opt/venv"
+            ],
+            "binding_basis": "literal_failed_command",
+            "execution_proven": false
+          }
+        ],
+        "status": "literal_consumers",
+        "observed_environments": [
+          {
+            "python": "/opt/venv/bin/python",
+            "source": "literal_installer_environment",
+            "roles": [
+              "installer_recipient",
+              "log_candidate"
+            ],
+            "available": true,
+            "probe": {
+              "returncode": 0,
+              "timed_out": false,
+              "cancelled": false,
+              "timeout_reason": null,
+              "output_truncated": false,
+              "log_truncated": false,
+              "duration_seconds": 0.174,
+              "evidence_artifact": {
+                "artifact_id": "evidence-5e09ae90d4f447b1baaabab641c7c515",
+                "kind": "package_inventory_probe",
+                "name": "builder-04-explore-failed-package-inventory-1",
+                "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-5e09ae90d4f447b1baaabab641c7c515.txt",
+                "sha256": "a853ba70607be5c3bcf61833a7351641a0e4ddad3eda9d0d02274584877d2a13",
+                "bytes": 3413,
+                "original_bytes": 3413,
+                "truncated": false
+              },
+              "packages_complete": true,
+              "metadata_errors": []
+            }
+          },
+          {
+            "python": "/opt/tools/pip/bin/python",
+            "source": "literal_installer_environment",
+            "roles": [
+              "installer_launcher",
+              "log_candidate"
+            ],
+            "available": true,
+            "probe": {
+              "returncode": 0,
+              "timed_out": false,
+              "cancelled": false,
+              "timeout_reason": null,
+              "output_truncated": false,
+              "log_truncated": false,
+              "duration_seconds": 0.172,
+              "evidence_artifact": {
+                "artifact_id": "evidence-94ee5f195f294be2b912fd86e582e14e",
+                "kind": "package_inventory_probe",
+                "name": "builder-04-explore-failed-package-inventory-2",
+                "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-94ee5f195f294be2b912fd86e582e14e.txt",
+                "sha256": "f56025b4981afa63b2895e433ccd2bc46b1f8b501865e4d74ce2b2d630c673b1",
+                "bytes": 3452,
+                "original_bytes": 3452,
+                "truncated": false
+              },
+              "packages_complete": true,
+              "metadata_errors": []
+            }
+          }
+        ],
+        "build_environment": {
+          "kind": "isolated_overlay",
+          "paths": [
+            "/tmp/pip-build-env-uf_qdny8"
+          ],
+          "inventory_observed": false,
+          "persistent_python": null
+        },
+        "instruction": "A command identifies intended consumers, not which subprocess failed. Post-failure inventories prove packages only in their own interpreter. Never substitute launcher or recipient packages for an isolated build overlay; unknown native forwarding needs runtime evidence."
+      }
+    },
+    "log_path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/run.log",
+    "output_truncated": false,
+    "log_truncated": false,
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-db1305202db2455794a04f0f9057d485",
+        "kind": "command_output",
+        "name": "builder-04-explore-step-09-install-project",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-db1305202db2455794a04f0f9057d485.txt",
+        "sha256": "4feb19c6765cbc4ca01aaf13c57897648d1ba4fefef10b99457eb7c946429be4",
+        "bytes": 9845,
+        "original_bytes": 9845,
+        "truncated": false,
+        "command_log_part": 1,
+        "command_log_parts": 1,
+        "source_output_truncated": false
+      }
+    ],
+    "failed_command": {
+      "id": "install-project",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+      "cwd": ".",
+      "env": {
+        "PIP_CONSTRAINT": "/opt/env-agent-constraints.txt"
+      }
+    },
+    "bootstrap_phase": null,
+    "execution_environment": {
+      "base_image": "python:3.9-slim-bookworm@sha256:a02e9c5406c416c504d6c9a1a306ff4080c3173f1008d192f953bd20382a2d5c",
+      "platform": "linux/amd64",
+      "provisioning_dns": [
+        "202.120.80.2"
+      ],
+      "provisioning_policy": {
+        "user": "0:0",
+        "exploration_no_new_privileges": true,
+        "scope": "bootstrap_installation_and_constructed_image",
+        "owner": "controller"
+      },
+      "installation_cache": {
+        "volume": null,
+        "volumes": {
+          "pip": "repo-env-agent-install-33108f01f079f6f9b6cb901e5e171bc8-pip-http-v2",
+          "apt": "repo-env-agent-install-33108f01f079f6f9b6cb901e5e171bc8-apt"
+        },
+        "reused": true,
+        "layout": "download_directories_v3",
+        "policy": "shared",
+        "contents": "installer_downloads"
+      },
+      "os_release": {
+        "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+        "VERSION_ID": "12",
+        "VERSION_CODENAME": "bookworm",
+        "ID": "debian"
+      },
+      "inventories": [
+        {
+          "python": "/opt/venv/bin/python",
+          "source": "literal_installer_environment",
+          "roles": [
+            "installer_recipient",
+            "log_candidate"
+          ],
+          "ownership_status": "interpreter_verified",
+          "available": true,
+          "probe": {
+            "returncode": 0,
+            "timed_out": false,
+            "cancelled": false,
+            "timeout_reason": null,
+            "output_truncated": false,
+            "log_truncated": false,
+            "duration_seconds": 0.174,
+            "evidence_artifact": {
+              "artifact_id": "evidence-5e09ae90d4f447b1baaabab641c7c515",
+              "kind": "package_inventory_probe",
+              "name": "builder-04-explore-failed-package-inventory-1",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-5e09ae90d4f447b1baaabab641c7c515.txt",
+              "sha256": "a853ba70607be5c3bcf61833a7351641a0e4ddad3eda9d0d02274584877d2a13",
+              "bytes": 3413,
+              "original_bytes": 3413,
+              "truncated": false
+            },
+            "packages_complete": true,
+            "metadata_errors": []
+          },
+          "inventory": {
+            "python": {
+              "version": "3.9.25",
+              "executable": "/opt/venv/bin/python",
+              "prefix": "/opt/venv",
+              "base_prefix": "/usr/local",
+              "paths": {
+                "purelib": "/opt/venv/lib/python3.9/site-packages",
+                "platlib": "/opt/venv/lib/python3.9/site-packages",
+                "scripts": "/opt/venv/bin"
+              }
+            },
+            "observation_scope": "post_failure_inventory_not_failed_process_environment",
+            "packages": [
+              {
+                "name": "llvmlite",
+                "version": "0+untagged.g5c181ff",
+                "requires_dist": [],
+                "homepage": "http://llvmlite.readthedocs.io",
+                "project_urls": [
+                  "Source, https://github.com/numba/llvmlite"
+                ]
+              },
+              {
+                "name": "pip",
+                "version": "23.0.1",
+                "requires_dist": [],
+                "homepage": "https://pip.pypa.io/",
+                "project_urls": [
+                  "Documentation, https://pip.pypa.io",
+                  "Source, https://github.com/pypa/pip",
+                  "Changelog, https://pip.pypa.io/en/stable/news/"
+                ]
+              },
+              {
+                "name": "setuptools",
+                "version": "79.0.1",
+                "requires_dist": [
+                  "pytest!=8.1.*,>=6; extra == \"test\"",
+                  "virtualenv>=13.0.0; extra == \"test\"",
+                  "wheel>=0.44.0; extra == \"test\"",
+                  "pip>=19.1; extra == \"test\"",
+                  "packaging>=24.2; extra == \"test\"",
+                  "jaraco.envs>=2.2; extra == \"test\"",
+                  "pytest-xdist>=3; extra == \"test\"",
+                  "jaraco.path>=3.7.2; extra == \"test\"",
+                  "build[virtualenv]>=1.0.3; extra == \"test\"",
+                  "filelock>=3.4.0; extra == \"test\"",
+                  "ini2toml[lite]>=0.14; extra == \"test\"",
+                  "tomli-w>=1.0.0; extra == \"test\"",
+                  "pytest-timeout; extra == \"test\"",
+                  "pytest-perf; sys_platform != \"cygwin\" and extra == \"test\"",
+                  "jaraco.develop>=7.21; (python_version >= \"3.9\" and sys_platform != \"cygwin\") and extra == \"test\"",
+                  "pytest-home>=0.5; extra == \"test\"",
+                  "pytest-subprocess; extra == \"test\"",
+                  "pyproject-hooks!=1.1; extra == \"test\"",
+                  "jaraco.test>=5.5; extra == \"test\"",
+                  "sphinx>=3.5; extra == \"doc\"",
+                  "jaraco.packaging>=9.3; extra == \"doc\"",
+                  "rst.linker>=1.9; extra == \"doc\"",
+                  "furo; extra == \"doc\"",
+                  "sphinx-lint; extra == \"doc\"",
+                  "jaraco.tidelift>=1.4; extra == \"doc\"",
+                  "pygments-github-lexers==0.0.5; extra == \"doc\"",
+                  "sphinx-favicon; extra == \"doc\"",
+                  "sphinx-inline-tabs; extra == \"doc\"",
+                  "sphinx-reredirects; extra == \"doc\"",
+                  "sphinxcontrib-towncrier; extra == \"doc\"",
+                  "sphinx-notfound-page<2,>=1; extra == \"doc\"",
+                  "pyproject-hooks!=1.1; extra == \"doc\"",
+                  "towncrier<24.7; extra == \"doc\"",
+                  "packaging>=24.2; extra == \"core\"",
+                  "more_itertools>=8.8; extra == \"core\"",
+                  "jaraco.text>=3.7; extra == \"core\"",
+                  "importlib_metadata>=6; python_version < \"3.10\" and extra == \"core\"",
+                  "tomli>=2.0.1; python_version < \"3.11\" and extra == \"core\"",
+                  "wheel>=0.43.0; extra == \"core\"",
+                  "platformdirs>=4.2.2; extra == \"core\"",
+                  "jaraco.functools>=4; extra == \"core\"",
+                  "more_itertools; extra == \"core\"",
+                  "pytest-checkdocs>=2.4; extra == \"check\"",
+                  "pytest-ruff>=0.2.1; sys_platform != \"cygwin\" and extra == \"check\"",
+                  "ruff>=0.8.0; sys_platform != \"cygwin\" and extra == \"check\"",
+                  "pytest-cov; extra == \"cover\"",
+                  "pytest-enabler>=2.2; extra == \"enabler\"",
+                  "pytest-mypy; extra == \"type\"",
+                  "mypy==1.14.*; extra == \"type\"",
+                  "importlib_metadata>=7.0.2; python_version < \"3.10\" and extra == \"type\"",
+                  "jaraco.develop>=7.21; sys_platform != \"cygwin\" and extra == \"type\""
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Source, https://github.com/pypa/setuptools",
+                  "Documentation, https://setuptools.pypa.io/",
+                  "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+                ]
+              }
+            ],
+            "packages_complete": true,
+            "errors": [],
+            "metadata_provider": "importlib.metadata"
+          }
+        },
+        {
+          "python": "/opt/tools/pip/bin/python",
+          "source": "literal_installer_environment",
+          "roles": [
+            "installer_launcher",
+            "log_candidate"
+          ],
+          "ownership_status": "interpreter_verified",
+          "available": true,
+          "probe": {
+            "returncode": 0,
+            "timed_out": false,
+            "cancelled": false,
+            "timeout_reason": null,
+            "output_truncated": false,
+            "log_truncated": false,
+            "duration_seconds": 0.172,
+            "evidence_artifact": {
+              "artifact_id": "evidence-94ee5f195f294be2b912fd86e582e14e",
+              "kind": "package_inventory_probe",
+              "name": "builder-04-explore-failed-package-inventory-2",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-94ee5f195f294be2b912fd86e582e14e.txt",
+              "sha256": "f56025b4981afa63b2895e433ccd2bc46b1f8b501865e4d74ce2b2d630c673b1",
+              "bytes": 3452,
+              "original_bytes": 3452,
+              "truncated": false
+            },
+            "packages_complete": true,
+            "metadata_errors": []
+          },
+          "inventory": {
+            "python": {
+              "version": "3.9.25",
+              "executable": "/opt/tools/pip/bin/python",
+              "prefix": "/opt/tools/pip",
+              "base_prefix": "/usr/local",
+              "paths": {
+                "purelib": "/opt/tools/pip/lib/python3.9/site-packages",
+                "platlib": "/opt/tools/pip/lib/python3.9/site-packages",
+                "scripts": "/opt/tools/pip/bin"
+              }
+            },
+            "observation_scope": "post_failure_inventory_not_failed_process_environment",
+            "packages": [
+              {
+                "name": "llvmlite",
+                "version": "0+untagged.g5c181ff",
+                "requires_dist": [],
+                "homepage": "http://llvmlite.readthedocs.io",
+                "project_urls": [
+                  "Source, https://github.com/numba/llvmlite"
+                ]
+              },
+              {
+                "name": "pip",
+                "version": "25.1.1",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Homepage, https://pip.pypa.io/",
+                  "Documentation, https://pip.pypa.io",
+                  "Source, https://github.com/pypa/pip",
+                  "Changelog, https://pip.pypa.io/en/stable/news/"
+                ]
+              },
+              {
+                "name": "setuptools",
+                "version": "79.0.1",
+                "requires_dist": [
+                  "pytest!=8.1.*,>=6; extra == \"test\"",
+                  "virtualenv>=13.0.0; extra == \"test\"",
+                  "wheel>=0.44.0; extra == \"test\"",
+                  "pip>=19.1; extra == \"test\"",
+                  "packaging>=24.2; extra == \"test\"",
+                  "jaraco.envs>=2.2; extra == \"test\"",
+                  "pytest-xdist>=3; extra == \"test\"",
+                  "jaraco.path>=3.7.2; extra == \"test\"",
+                  "build[virtualenv]>=1.0.3; extra == \"test\"",
+                  "filelock>=3.4.0; extra == \"test\"",
+                  "ini2toml[lite]>=0.14; extra == \"test\"",
+                  "tomli-w>=1.0.0; extra == \"test\"",
+                  "pytest-timeout; extra == \"test\"",
+                  "pytest-perf; sys_platform != \"cygwin\" and extra == \"test\"",
+                  "jaraco.develop>=7.21; (python_version >= \"3.9\" and sys_platform != \"cygwin\") and extra == \"test\"",
+                  "pytest-home>=0.5; extra == \"test\"",
+                  "pytest-subprocess; extra == \"test\"",
+                  "pyproject-hooks!=1.1; extra == \"test\"",
+                  "jaraco.test>=5.5; extra == \"test\"",
+                  "sphinx>=3.5; extra == \"doc\"",
+                  "jaraco.packaging>=9.3; extra == \"doc\"",
+                  "rst.linker>=1.9; extra == \"doc\"",
+                  "furo; extra == \"doc\"",
+                  "sphinx-lint; extra == \"doc\"",
+                  "jaraco.tidelift>=1.4; extra == \"doc\"",
+                  "pygments-github-lexers==0.0.5; extra == \"doc\"",
+                  "sphinx-favicon; extra == \"doc\"",
+                  "sphinx-inline-tabs; extra == \"doc\"",
+                  "sphinx-reredirects; extra == \"doc\"",
+                  "sphinxcontrib-towncrier; extra == \"doc\"",
+                  "sphinx-notfound-page<2,>=1; extra == \"doc\"",
+                  "pyproject-hooks!=1.1; extra == \"doc\"",
+                  "towncrier<24.7; extra == \"doc\"",
+                  "packaging>=24.2; extra == \"core\"",
+                  "more_itertools>=8.8; extra == \"core\"",
+                  "jaraco.text>=3.7; extra == \"core\"",
+                  "importlib_metadata>=6; python_version < \"3.10\" and extra == \"core\"",
+                  "tomli>=2.0.1; python_version < \"3.11\" and extra == \"core\"",
+                  "wheel>=0.43.0; extra == \"core\"",
+                  "platformdirs>=4.2.2; extra == \"core\"",
+                  "jaraco.functools>=4; extra == \"core\"",
+                  "more_itertools; extra == \"core\"",
+                  "pytest-checkdocs>=2.4; extra == \"check\"",
+                  "pytest-ruff>=0.2.1; sys_platform != \"cygwin\" and extra == \"check\"",
+                  "ruff>=0.8.0; sys_platform != \"cygwin\" and extra == \"check\"",
+                  "pytest-cov; extra == \"cover\"",
+                  "pytest-enabler>=2.2; extra == \"enabler\"",
+                  "pytest-mypy; extra == \"type\"",
+                  "mypy==1.14.*; extra == \"type\"",
+                  "importlib_metadata>=7.0.2; python_version < \"3.10\" and extra == \"type\"",
+                  "jaraco.develop>=7.21; sys_platform != \"cygwin\" and extra == \"type\""
+                ],
+                "homepage": "",
+                "project_urls": [
+                  "Source, https://github.com/pypa/setuptools",
+                  "Documentation, https://setuptools.pypa.io/",
+                  "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+                ]
+              }
+            ],
+            "packages_complete": true,
+            "errors": [],
+            "metadata_provider": "importlib.metadata"
+          }
+        }
+      ],
+      "dependency_syntax": [],
+      "inventory": {
+        "python": {
+          "version": "3.9.25",
+          "executable": "/opt/venv/bin/python",
+          "prefix": "/opt/venv",
+          "base_prefix": "/usr/local",
+          "paths": {
+            "purelib": "/opt/venv/lib/python3.9/site-packages",
+            "platlib": "/opt/venv/lib/python3.9/site-packages",
+            "scripts": "/opt/venv/bin"
+          }
+        },
+        "observation_scope": "post_failure_inventory_not_failed_process_environment",
+        "packages": [
+          {
+            "name": "llvmlite",
+            "version": "0+untagged.g5c181ff",
+            "requires_dist": [],
+            "homepage": "http://llvmlite.readthedocs.io",
+            "project_urls": [
+              "Source, https://github.com/numba/llvmlite"
+            ]
+          },
+          {
+            "name": "pip",
+            "version": "23.0.1",
+            "requires_dist": [],
+            "homepage": "https://pip.pypa.io/",
+            "project_urls": [
+              "Documentation, https://pip.pypa.io",
+              "Source, https://github.com/pypa/pip",
+              "Changelog, https://pip.pypa.io/en/stable/news/"
+            ]
+          },
+          {
+            "name": "setuptools",
+            "version": "79.0.1",
+            "requires_dist": [
+              "pytest!=8.1.*,>=6; extra == \"test\"",
+              "virtualenv>=13.0.0; extra == \"test\"",
+              "wheel>=0.44.0; extra == \"test\"",
+              "pip>=19.1; extra == \"test\"",
+              "packaging>=24.2; extra == \"test\"",
+              "jaraco.envs>=2.2; extra == \"test\"",
+              "pytest-xdist>=3; extra == \"test\"",
+              "jaraco.path>=3.7.2; extra == \"test\"",
+              "build[virtualenv]>=1.0.3; extra == \"test\"",
+              "filelock>=3.4.0; extra == \"test\"",
+              "ini2toml[lite]>=0.14; extra == \"test\"",
+              "tomli-w>=1.0.0; extra == \"test\"",
+              "pytest-timeout; extra == \"test\"",
+              "pytest-perf; sys_platform != \"cygwin\" and extra == \"test\"",
+              "jaraco.develop>=7.21; (python_version >= \"3.9\" and sys_platform != \"cygwin\") and extra == \"test\"",
+              "pytest-home>=0.5; extra == \"test\"",
+              "pytest-subprocess; extra == \"test\"",
+              "pyproject-hooks!=1.1; extra == \"test\"",
+              "jaraco.test>=5.5; extra == \"test\"",
+              "sphinx>=3.5; extra == \"doc\"",
+              "jaraco.packaging>=9.3; extra == \"doc\"",
+              "rst.linker>=1.9; extra == \"doc\"",
+              "furo; extra == \"doc\"",
+              "sphinx-lint; extra == \"doc\"",
+              "jaraco.tidelift>=1.4; extra == \"doc\"",
+              "pygments-github-lexers==0.0.5; extra == \"doc\"",
+              "sphinx-favicon; extra == \"doc\"",
+              "sphinx-inline-tabs; extra == \"doc\"",
+              "sphinx-reredirects; extra == \"doc\"",
+              "sphinxcontrib-towncrier; extra == \"doc\"",
+              "sphinx-notfound-page<2,>=1; extra == \"doc\"",
+              "pyproject-hooks!=1.1; extra == \"doc\"",
+              "towncrier<24.7; extra == \"doc\"",
+              "packaging>=24.2; extra == \"core\"",
+              "more_itertools>=8.8; extra == \"core\"",
+              "jaraco.text>=3.7; extra == \"core\"",
+              "importlib_metadata>=6; python_version < \"3.10\" and extra == \"core\"",
+              "tomli>=2.0.1; python_version < \"3.11\" and extra == \"core\"",
+              "wheel>=0.43.0; extra == \"core\"",
+              "platformdirs>=4.2.2; extra == \"core\"",
+              "jaraco.functools>=4; extra == \"core\"",
+              "more_itertools; extra == \"core\"",
+              "pytest-checkdocs>=2.4; extra == \"check\"",
+              "pytest-ruff>=0.2.1; sys_platform != \"cygwin\" and extra == \"check\"",
+              "ruff>=0.8.0; sys_platform != \"cygwin\" and extra == \"check\"",
+              "pytest-cov; extra == \"cover\"",
+              "pytest-enabler>=2.2; extra == \"enabler\"",
+              "pytest-mypy; extra == \"type\"",
+              "mypy==1.14.*; extra == \"type\"",
+              "importlib_metadata>=7.0.2; python_version < \"3.10\" and extra == \"type\"",
+              "jaraco.develop>=7.21; sys_platform != \"cygwin\" and extra == \"type\""
+            ],
+            "homepage": "",
+            "project_urls": [
+              "Source, https://github.com/pypa/setuptools",
+              "Documentation, https://setuptools.pypa.io/",
+              "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+            ]
+          }
+        ],
+        "packages_complete": true,
+        "errors": [],
+        "metadata_provider": "importlib.metadata"
+      },
+      "inventory_owner": {
+        "python": "/opt/venv/bin/python",
+        "source": "literal_installer_environment",
+        "roles": [
+          "installer_recipient",
+          "log_candidate"
+        ],
+        "ownership_status": "interpreter_verified",
+        "available": true,
+        "probe": {
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "timeout_reason": null,
+          "output_truncated": false,
+          "log_truncated": false,
+          "duration_seconds": 0.174,
+          "evidence_artifact": {
+            "artifact_id": "evidence-5e09ae90d4f447b1baaabab641c7c515",
+            "kind": "package_inventory_probe",
+            "name": "builder-04-explore-failed-package-inventory-1",
+            "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-5e09ae90d4f447b1baaabab641c7c515.txt",
+            "sha256": "a853ba70607be5c3bcf61833a7351641a0e4ddad3eda9d0d02274584877d2a13",
+            "bytes": 3413,
+            "original_bytes": 3413,
+            "truncated": false
+          },
+          "packages_complete": true,
+          "metadata_errors": []
+        }
+      },
+      "installer_contexts": {
+        "candidate_plan_sha256": "b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151",
+        "failed_step": {
+          "id": "install-project",
+          "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+          "cwd": ".",
+          "env": {
+            "PIP_CONSTRAINT": "/opt/env-agent-constraints.txt"
+          }
+        },
+        "available": true,
+        "evidence_artifact": {
+          "artifact_id": "evidence-2819427b4d2143d49340bae495cff773",
+          "kind": "installer_context",
+          "name": "install-project",
+          "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-2819427b4d2143d49340bae495cff773.txt",
+          "sha256": "c25f493d7c91b217ee92a2815dc1c65e47fe7b4eac54c7d34e6d9842a9b49498",
+          "bytes": 25946,
+          "original_bytes": 25946,
+          "truncated": false
+        },
+        "probe": {
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "output_truncated": false,
+          "log_truncated": false
+        },
+        "observation": {
+          "observation_scope": "post_failure_installer_configuration_not_failed_process_trace",
+          "cwd": "/workspace",
+          "environment": {
+            "PIP_FIND_LINKS": "/opt/env-agent-wheels",
+            "PIP_CONSTRAINT": "/opt/env-agent-constraints.txt"
+          },
+          "installers": [
+            {
+              "launcher": "/opt/tools/pip/bin/python",
+              "recipient": "/opt/venv/bin/python",
+              "configuration": {
+                "returncode": 0,
+                "output": "env_var:\n  PIP_CACHE_DIR='/opt/env-agent-cache/pip'\n  PIP_CONSTRAINT='/opt/env-agent-constraints.txt'\n  PIP_DEFAULT_TIMEOUT='120'\n  PIP_DISABLE_PIP_VERSION_CHECK='1'\n  PIP_FIND_LINKS='/opt/env-agent-wheels'\n  PIP_NO_CACHE_DIR=''\n  PIP_NO_INPUT='1'\n  PIP_RETRIES='5'\nenv:\nglobal:\n  /etc/xdg/pip/pip.conf, exists: False\n  /etc/pip.conf, exists: False\nsite:\n  /opt/venv/pip.conf, exists: False\nuser:\n  /root/.pip/pip.conf, exists: False\n  /root/.config/pip/pip.conf, exists: False\n",
+                "truncated": false
+              },
+              "compatibility": {
+                "returncode": 0,
+                "output": "WARNING: This command is only meant for debugging. Do not use this with automation for parsing and getting these details, since the output and options of this command may change without notice.\npip version: pip 25.1.1 from /opt/tools/pip/lib/python3.9/site-packages/pip (python 3.9)\nsys.version: 3.9.25 (main, Oct 31 2025, 23:17:52) \n[GCC 12.2.0]\nsys.executable: /opt/venv/bin/python\nsys.getdefaultencoding: utf-8\nsys.getfilesystemencoding: utf-8\nlocale.getpreferredencoding: UTF-8\nsys.platform: linux\nsys.implementation:\n  name: cpython\n'cert' config value: global\nREQUESTS_CA_BUNDLE: None\nCURL_CA_BUNDLE: None\npip._vendor.certifi.where(): /opt/tools/pip/lib/python3.9/site-packages/pip/_vendor/certifi/cacert.pem\npip._vendor.DEBUNDLED: False\nvendored library versions:\n  CacheControl==0.14.2\n  distlib==0.3.9\n  distro==1.9.0\n  msgpack==1.1.0\n  packaging==25.0\n  platformdirs==4.3.7\n  pyproject-hooks==1.2.0\n  requests==2.32.3\n  certifi==2025.01.31\n  idna==3.10\n  urllib3==1.26.20\n  rich==14.0.0 (Unable to locate actual module version, using vendor.txt specified version)\n  pygments==2.19.1\n  typing_extensions==4.13.2 (Unable to locate actual module version, using vendor.txt specified version)\n  resolvelib==1.1.0\n  setuptools==70.3.0 (Unable to locate actual module version, using vendor.txt specified version)\n  tomli==2.2.1\n  tomli-w==1.2.0\n  truststore==0.10.1 (Unable to locate actual module version, using vendor.txt specified version)\n  dependency-groups==1.3.1 (Unable to locate actual module version, using vendor.txt specified version)\nCompatible tags: 768\n  cp39-cp39-manylinux_2_36_x86_64\n  cp39-cp39-manylinux_2_35_x86_64\n  cp39-cp39-manylinux_2_34_x86_64\n  cp39-cp39-manylinux_2_33_x86_64\n  cp39-cp39-manylinux_2_32_x86_64\n  cp39-cp39-manylinux_2_31_x86_64\n  cp39-cp39-manylinux_2_30_x86_64\n  cp39-cp39-manylinux_2_29_x86_64\n  cp39-cp39-manylinux_2_28_x86_64\n  cp39-cp39-manylinux_2_27_x86_64\n  cp39-cp39-manylinux_2_26_x86_64\n  cp39-cp39-manylinux_2_25_x86_64\n  cp39-cp39-manylinux_2_24_x86_64\n  cp39-cp39-manylinux_2_23_x86_64\n  cp39-cp39-manylinux_2_22_x86_64\n  cp39-cp39-manylinux_2_21_x86_64\n  cp39-cp39-manylinux_2_20_x86_64\n  cp39-cp39-manylinux_2_19_x86_64\n  cp39-cp39-manylinux_2_18_x86_64\n  cp39-cp39-manylinux_2_17_x86_64\n  cp39-cp39-manylinux2014_x86_64\n  cp39-cp39-manylinux_2_16_x86_64\n  cp39-cp39-manylinux_2_15_x86_64\n  cp39-cp39-manylinux_2_14_x86_64\n  cp39-cp39-manylinux_2_13_x86_64\n  cp39-cp39-manylinux_2_12_x86_64\n  cp39-cp39-manylinux2010_x86_64\n  cp39-cp39-manylinux_2_11_x86_64\n  cp39-cp39-manylinux_2_10_x86_64\n  cp39-cp39-manylinux_2_9_x86_64\n  cp39-cp39-manylinux_2_8_x86_64\n  cp39-cp39-manylinux_2_7_x86_64\n  cp39-cp39-manylinux_2_6_x86_64\n  cp39-cp39-manylinux_2_5_x86_64\n  cp39-cp39-manylinux1_x86_64\n  cp39-cp39-linux_x86_64\n  cp39-abi3-manylinux_2_36_x86_64\n  cp39-abi3-manylinux_2_35_x86_64\n  cp39-abi3-manylinux_2_34_x86_64\n  cp39-abi3-manylinux_2_33_x86_64\n  cp39-abi3-manylinux_2_32_x86_64\n  cp39-abi3-manylinux_2_31_x86_64\n  cp39-abi3-manylinux_2_30_x86_64\n  cp39-abi3-manylinux_2_29_x86_64\n  cp39-abi3-manylinux_2_28_x86_64\n  cp39-abi3-manylinux_2_27_x86_64\n  cp39-abi3-manylinux_2_26_x86_64\n  cp39-abi3-manylinux_2_25_x86_64\n  cp39-abi3-manylinux_2_24_x86_64\n  cp39-abi3-manylinux_2_23_x86_64\n  cp39-abi3-manylinux_2_22_x86_64\n  cp39-abi3-manylinux_2_21_x86_64\n  cp39-abi3-manylinux_2_20_x86_64\n  cp39-abi3-manylinux_2_19_x86_64\n  cp39-abi3-manylinux_2_18_x86_64\n  cp39-abi3-manylinux_2_17_x86_64\n  cp39-abi3-manylinux2014_x86_64\n  cp39-abi3-manylinux_2_16_x86_64\n  cp39-abi3-manylinux_2_15_x86_64\n  cp39-abi3-manylinux_2_14_x86_64\n  cp39-abi3-manylinux_2_13_x86_64\n  cp39-abi3-manylinux_2_12_x86_64\n  cp39-abi3-manylinux2010_x86_64\n  cp39-abi3-manylinux_2_11_x86_64\n  cp39-abi3-manylinux_2_10_x86_64\n  cp39-abi3-manylinux_2_9_x86_64\n  cp39-abi3-manylinux_2_8_x86_64\n  cp39-abi3-manylinux_2_7_x86_64\n  cp39-abi3-manylinux_2_6_x86_64\n  cp39-abi3-manylinux_2_5_x86_64\n  cp39-abi3-manylinux1_x86_64\n  cp39-abi3-linux_x86_64\n  cp39-none-manylinux_2_36_x86_64\n  cp39-none-manylinux_2_35_x86_64\n  cp39-none-manylinux_2_34_x86_64\n  cp39-none-manylinux_2_33_x86_64\n  cp39-none-manylinux_2_32_x86_64\n  cp39-none-manylinux_2_31_x86_64\n  cp39-none-manylinux_2_30_x86_64\n  cp39-none-manylinux_2_29_x86_64\n  cp39-none-manylinux_2_28_x86_64\n  cp39-none-manylinux_2_27_x86_64\n  cp39-none-manylinux_2_26_x86_64\n  cp39-none-manylinux_2_25_x86_64\n  cp39-none-manylinux_2_24_x86_64\n  cp39-none-manylinux_2_23_x86_64\n  cp39-none-manylinux_2_22_x86_64\n  cp39-none-manylinux_2_21_x86_64\n  cp39-none-manylinux_2_20_x86_64\n  cp39-none-manylinux_2_19_x86_64\n  cp39-none-manylinux_2_18_x86_64\n  cp39-none-manylinux_2_17_x86_64\n  cp39-none-manylinux2014_x86_64\n  cp39-none-manylinux_2_16_x86_64\n  cp39-none-manylinux_2_15_x86_64\n  cp39-none-manylinux_2_14_x86_64\n  cp39-none-manylinux_2_13_x86_64\n  cp39-none-manylinux_2_12_x86_64\n  cp39-none-manylinux2010_x86_64\n  cp39-none-manylinux_2_11_x86_64\n  cp39-none-manylinux_2_10_x86_64\n  cp39-none-manylinux_2_9_x86_64\n  cp39-none-manylinux_2_8_x86_64\n  cp39-none-manylinux_2_7_x86_64\n  cp39-none-manylinux_2_6_x86_64\n  cp39-none-manylinux_2_5_x86_64\n  cp39-none-manylinux1_x86_64\n  cp39-none-linux_x86_64\n  cp38-abi3-manylinux_2_36_x86_64\n  cp38-abi3-manylinux_2_35_x86_64\n  cp38-abi3-manylinux_2_34_x86_64\n  cp38-abi3-manylinux_2_33_x86_64\n  cp38-abi3-manylinux_2_32_x86_64\n  cp38-abi3-manylinux_2_31_x86_64\n  cp38-abi3-manylinux_2_30_x86_64\n  cp38-abi3-manylinux_2_29_x86_64\n  cp38-abi3-manylinux_2_28_x86_64\n  cp38-abi3-manylinux_2_27_x86_64\n  cp38-abi3-manylinux_2_26_x86_64\n  cp38-abi3-manylinux_2_25_x86_64\n  cp38-abi3-manylinux_2_24_x86_64\n  cp38-abi3-manylinux_2_23_x86_64\n  cp38-abi3-manylinux_2_22_x86_64\n  cp38-abi3-manylinux_2_21_x86_64\n  cp38-abi3-manylinux_2_20_x86_64\n  cp38-abi3-manylinux_2_19_x86_64\n  cp38-abi3-manylinux_2_18_x86_64\n  cp38-abi3-manylinux_2_17_x86_64\n  cp38-abi3-manylinux2014_x86_64\n  cp38-abi3-manylinux_2_16_x86_64\n  cp38-abi3-manylinux_2_15_x86_64\n  cp38-abi3-manylinux_2_14_x86_64\n  cp38-abi3-manylinux_2_13_x86_64\n  cp38-abi3-manylinux_2_12_x86_64\n  cp38-abi3-manylinux2010_x86_64\n  cp38-abi3-manylinux_2_11_x86_64\n  cp38-abi3-manylinux_2_10_x86_64\n  cp38-abi3-manylinux_2_9_x86_64\n  cp38-abi3-manylinux_2_8_x86_64\n  cp38-abi3-manylinux_2_7_x86_64\n  cp38-abi3-manylinux_2_6_x86_64\n  cp38-abi3-manylinux_2_5_x86_64\n  cp38-abi3-manylinux1_x86_64\n  cp38-abi3-linux_x86_64\n  cp37-abi3-manylinux_2_36_x86_64\n  cp37-abi3-manylinux_2_35_x86_64\n  cp37-abi3-manylinux_2_34_x86_64\n  cp37-abi3-manylinux_2_33_x86_64\n  cp37-abi3-manylinux_2_32_x86_64\n  cp37-abi3-manylinux_2_31_x86_64\n  cp37-abi3-manylinux_2_30_x86_64\n  cp37-abi3-manylinux_2_29_x86_64\n  cp37-abi3-manylinux_2_28_x86_64\n  cp37-abi3-manylinux_2_27_x86_64\n  cp37-abi3-manylinux_2_26_x86_64\n  cp37-abi3-manylinux_2_25_x86_64\n  cp37-abi3-manylinux_2_24_x86_64\n  cp37-abi3-manylinux_2_23_x86_64\n  cp37-abi3-manylinux_2_22_x86_64\n  cp37-abi3-manylinux_2_21_x86_64\n  cp37-abi3-manylinux_2_20_x86_64\n  cp37-abi3-manylinux_2_19_x86_64\n  cp37-abi3-manylinux_2_18_x86_64\n  cp37-abi3-manylinux_2_17_x86_64\n  cp37-abi3-manylinux2014_x86_64\n  cp37-abi3-manylinux_2_16_x86_64\n  cp37-abi3-manylinux_2_15_x86_64\n  cp37-abi3-manylinux_2_14_x86_64\n  cp37-abi3-manylinux_2_13_x86_64\n  cp37-abi3-manylinux_2_12_x86_64\n  cp37-abi3-manylinux2010_x86_64\n  cp37-abi3-manylinux_2_11_x86_64\n  cp37-abi3-manylinux_2_10_x86_64\n  cp37-abi3-manylinux_2_9_x86_64\n  cp37-abi3-manylinux_2_8_x86_64\n  cp37-abi3-manylinux_2_7_x86_64\n  cp37-abi3-manylinux_2_6_x86_64\n  cp37-abi3-manylinux_2_5_x86_64\n  cp37-abi3-manylinux1_x86_64\n  cp37-abi3-linux_x86_64\n  cp36-abi3-manylinux_2_36_x86_64\n  cp36-abi3-manylinux_2_35_x86_64\n  cp36-abi3-manylinux_2_34_x86_64\n  cp36-abi3-manylinux_2_33_x86_64\n  cp36-abi3-manylinux_2_32_x86_64\n  cp36-abi3-manylinux_2_31_x86_64\n  cp36-abi3-manylinux_2_30_x86_64\n  cp36-abi3-manylinux_2_29_x86_64\n  cp36-abi3-manylinux_2_28_x86_64\n  cp36-abi3-manylinux_2_27_x86_64\n  cp36-abi3-manylinux_2_26_x86_64\n  cp36-abi3-manylinux_2_25_x86_64\n  cp36-abi3-manylinux_2_24_x86_64\n  cp36-abi3-manylinux_2_23_x86_64\n  cp36-abi3-manylinux_2_22_x86_64\n  cp36-abi3-manylinux_2_21_x86_64\n  cp36-abi3-manylinux_2_20_x86_64\n  cp36-abi3-manylinux_2_19_x86_64\n  cp36-abi3-manylinux_2_18_x86_64\n  cp36-abi3-manylinux_2_17_x86_64\n  cp36-abi3-manylinux2014_x86_64\n  cp36-abi3-manylinux_2_16_x86_64\n  cp36-abi3-manylinux_2_15_x86_64\n  cp36-abi3-manylinux_2_14_x86_64\n  cp36-abi3-manylinux_2_13_x86_64\n  cp36-abi3-manylinux_2_12_x86_64\n  cp36-abi3-manylinux2010_x86_64\n  cp36-abi3-manylinux_2_11_x86_64\n  cp36-abi3-manylinux_2_10_x86_64\n  cp36-abi3-manylinux_2_9_x86_64\n  cp36-abi3-manylinux_2_8_x86_64\n  cp36-abi3-manylinux_2_7_x86_64\n  cp36-abi3-manylinux_2_6_x86_64\n  cp36-abi3-manylinux_2_5_x86_64\n  cp36-abi3-manylinux1_x86_64\n  cp36-abi3-linux_x86_64\n  cp35-abi3-manylinux_2_36_x86_64\n  cp35-abi3-manylinux_2_35_x86_64\n  cp35-abi3-manylinux_2_34_x86_64\n  cp35-abi3-manylinux_2_33_x86_64\n  cp35-abi3-manylinux_2_32_x86_64\n  cp35-abi3-manylinux_2_31_x86_64\n  cp35-abi3-manylinux_2_30_x86_64\n  cp35-abi3-manylinux_2_29_x86_64\n  cp35-abi3-manylinux_2_28_x86_64\n  cp35-abi3-manylinux_2_27_x86_64\n  cp35-abi3-manylinux_2_26_x86_64\n  cp35-abi3-manylinux_2_25_x86_64\n  cp35-abi3-manylinux_2_24_x86_64\n  cp35-abi3-manylinux_2_23_x86_64\n  cp35-abi3-manylinux_2_22_x86_64\n  cp35-abi3-manylinux_2_21_x86_64\n  cp35-abi3-manylinux_2_20_x86_64\n  cp35-abi3-manylinux_2_19_x86_64\n  cp35-abi3-manylinux_2_18_x86_64\n  cp35-abi3-manylinux_2_17_x86_64\n  cp35-abi3-manylinux2014_x86_64\n  cp35-abi3-manylinux_2_16_x86_64\n  cp35-abi3-manylinux_2_15_x86_64\n  cp35-abi3-manylinux_2_14_x86_64\n  cp35-abi3-manylinux_2_13_x86_64\n  cp35-abi3-manylinux_2_12_x86_64\n  cp35-abi3-manylinux2010_x86_64\n  cp35-abi3-manylinux_2_11_x86_64\n  cp35-abi3-manylinux_2_10_x86_64\n  cp35-abi3-manylinux_2_9_x86_64\n  cp35-abi3-manylinux_2_8_x86_64\n  cp35-abi3-manylinux_2_7_x86_64\n  cp35-abi3-manylinux_2_6_x86_64\n  cp35-abi3-manylinux_2_5_x86_64\n  cp35-abi3-manylinux1_x86_64\n  cp35-abi3-linux_x86_64\n  cp34-abi3-manylinux_2_36_x86_64\n  cp34-abi3-manylinux_2_35_x86_64\n  cp34-abi3-manylinux_2_34_x86_64\n  cp34-abi3-manylinux_2_33_x86_64\n  cp34-abi3-manylinux_2_32_x86_64\n  cp34-abi3-manylinux_2_31_x86_64\n  cp34-abi3-manylinux_2_30_x86_64\n  cp34-abi3-manylinux_2_29_x86_64\n  cp34-abi3-manylinux_2_28_x86_64\n  cp34-abi3-manylinux_2_27_x86_64\n  cp34-abi3-manylinux_2_26_x86_64\n  cp34-abi3-manylinux_2_25_x86_64\n  cp34-abi3-manylinux_2_24_x86_64\n  cp34-abi3-manylinux_2_23_x86_64\n  cp34-abi3-manylinux_2_22_x86_64\n  cp34-abi3-manylinux_2_21_x86_64\n  cp34-abi3-manylinux_2_20_x86_64\n  cp34-abi3-manylinux_2_19_x86_64\n  cp34-abi3-manylinux_2_18_x86_64\n  cp34-abi3-manylinux_2_17_x86_64\n  cp34-abi3-manylinux2014_x86_64\n  cp34-abi3-manylinux_2_16_x86_64\n  cp34-abi3-manylinux_2_15_x86_64\n  cp34-abi3-manylinux_2_14_x86_64\n  cp34-abi3-manylinux_2_13_x86_64\n  cp34-abi3-manylinux_2_12_x86_64\n  cp34-abi3-manylinux2010_x86_64\n  cp34-abi3-manylinux_2_11_x86_64\n  cp34-abi3-manylinux_2_10_x86_64\n  cp34-abi3-manylinux_2_9_x86_64\n  cp34-abi3-manylinux_2_8_x86_64\n  cp34-abi3-manylinux_2_7_x86_64\n  cp34-abi3-manylinux_2_6_x86_64\n  cp34-abi3-manylinux_2_5_x86_64\n  cp34-abi3-manylinux1_x86_64\n  cp34-abi3-linux_x86_64\n  cp33-abi3-manylinux_2_36_x86_64\n  cp33-abi3-manylinux_2_35_x86_64\n  cp33-abi3-manylinux_2_34_x86_64\n  cp33-abi3-manylinux_2_33_x86_64\n  cp33-abi3-manylinux_2_32_x86_64\n  cp33-abi3-manylinux_2_31_x86_64\n  cp33-abi3-manylinux_2_30_x86_64\n  cp33-abi3-manylinux_2_29_x86_64\n  cp33-abi3-manylinux_2_28_x86_64\n  cp33-abi3-manylinux_2_27_x86_64\n  cp33-abi3-manylinux_2_26_x86_64\n  cp33-abi3-manylinux_2_25_x86_64\n  cp33-abi3-manylinux_2_24_x86_64\n  cp33-abi3-manylinux_2_23_x86_64\n  cp33-abi3-manylinux_2_22_x86_64\n  cp33-abi3-manylinux_2_21_x86_64\n  cp33-abi3-manylinux_2_20_x86_64\n  cp33-abi3-manylinux_2_19_x86_64\n  cp33-abi3-manylinux_2_18_x86_64\n  cp33-abi3-manylinux_2_17_x86_64\n  cp33-abi3-manylinux2014_x86_64\n  cp33-abi3-manylinux_2_16_x86_64\n  cp33-abi3-manylinux_2_15_x86_64\n  cp33-abi3-manylinux_2_14_x86_64\n  cp33-abi3-manylinux_2_13_x86_64\n  cp33-abi3-manylinux_2_12_x86_64\n  cp33-abi3-manylinux2010_x86_64\n  cp33-abi3-manylinux_2_11_x86_64\n  cp33-abi3-manylinux_2_10_x86_64\n  cp33-abi3-manylinux_2_9_x86_64\n  cp33-abi3-manylinux_2_8_x86_64\n  cp33-abi3-manylinux_2_7_x86_64\n  cp33-abi3-manylinux_2_6_x86_64\n  cp33-abi3-manylinux_2_5_x86_64\n  cp33-abi3-manylinux1_x86_64\n  cp33-abi3-linux_x86_64\n  cp32-abi3-manylinux_2_36_x86_64\n  cp32-abi3-manylinux_2_35_x86_64\n  cp32-abi3-manylinux_2_34_x86_64\n  cp32-abi3-manylinux_2_33_x86_64\n  cp32-abi3-manylinux_2_32_x86_64\n  cp32-abi3-manylinux_2_31_x86_64\n  cp32-abi3-manylinux_2_30_x86_64\n  cp32-abi3-manylinux_2_29_x86_64\n  cp32-abi3-manylinux_2_28_x86_64\n  cp32-abi3-manylinux_2_27_x86_64\n  cp32-abi3-manylinux_2_26_x86_64\n  cp32-abi3-manylinux_2_25_x86_64\n  cp32-abi3-manylinux_2_24_x86_64\n  cp32-abi3-manylinux_2_23_x86_64\n  cp32-abi3-manylinux_2_22_x86_64\n  cp32-abi3-manylinux_2_21_x86_64\n  cp32-abi3-manylinux_2_20_x86_64\n  cp32-abi3-manylinux_2_19_x86_64\n  cp32-abi3-manylinux_2_18_x86_64\n  cp32-abi3-manylinux_2_17_x86_64\n  cp32-abi3-manylinux2014_x86_64\n  cp32-abi3-manylinux_2_16_x86_64\n  cp32-abi3-manylinux_2_15_x86_64\n  cp32-abi3-manylinux_2_14_x86_64\n  cp32-abi3-manylinux_2_13_x86_64\n  cp32-abi3-manylinux_2_12_x86_64\n  cp32-abi3-manylinux2010_x86_64\n  cp32-abi3-manylinux_2_11_x86_64\n  cp32-abi3-manylinux_2_10_x86_64\n  cp32-abi3-manylinux_2_9_x86_64\n  cp32-abi3-manylinux_2_8_x86_64\n  cp32-abi3-manylinux_2_7_x86_64\n  cp32-abi3-manylinux_2_6_x86_64\n  cp32-abi3-manylinux_2_5_x86_64\n  cp32-abi3-manylinux1_x86_64\n  cp32-abi3-linux_x86_64\n  py39-none-manylinux_2_36_x86_64\n  py39-none-manylinux_2_35_x86_64\n  py39-none-manylinux_2_34_x86_64\n  py39-none-manylinux_2_33_x86_64\n  py39-none-manylinux_2_32_x86_64\n  py39-none-manylinux_2_31_x86_64\n  py39-none-manylinux_2_30_x86_64\n  py39-none-manylinux_2_29_x86_64\n  py39-none-manylinux_2_28_x86_64\n  py39-none-manylinux_2_27_x86_64\n  py39-none-manylinux_2_26_x86_64\n  py39-none-manylinux_2_25_x86_64\n  py39-none-manylinux_2_24_x86_64\n  py39-none-manylinux_2_23_x86_64\n  py39-none-manylinux_2_22_x86_64\n  py39-none-manylinux_2_21_x86_64\n  py39-none-manylinux_2_20_x86_64\n  py39-none-manylinux_2_19_x86_64\n  py39-none-manylinux_2_18_x86_64\n  py39-none-manylinux_2_17_x86_64\n  py39-none-manylinux2014_x86_64\n  py39-none-manylinux_2_16_x86_64\n  py39-none-manylinux_2_15_x86_64\n  py39-none-manylinux_2_14_x86_64\n  py39-none-manylinux_2_13_x86_64\n  py39-none-manylinux_2_12_x86_64\n  py39-none-manylinux2010_x86_64\n  py39-none-manylinux_2_11_x86_64\n  py39-none-manylinux_2_10_x86_64\n  py39-none-manylinux_2_9_x86_64\n  py39-none-manylinux_2_8_x86_64\n  py39-none-manylinux_2_7_x86_64\n  py39-none-manylinux_2_6_x86_64\n  py39-none-manylinux_2_5_x86_64\n  py39-none-manylinux1_x86_64\n  py39-none-linux_x86_64\n  py3-none-manylinux_2_36_x86_64\n  py3-none-manylinux_2_35_x86_64\n  py3-none-manylinux_2_34_x86_64\n  py3-none-manylinux_2_33_x86_64\n  py3-none-manylinux_2_32_x86_64\n  py3-none-manylinux_2_31_x86_64\n  py3-none-manylinux_2_30_x86_64\n  py3-none-manylinux_2_29_x86_64\n  py3-none-manylinux_2_28_x86_64\n  py3-none-manylinux_2_27_x86_64\n  py3-none-manylinux_2_26_x86_64\n  py3-none-manylinux_2_25_x86_64\n  py3-none-manylinux_2_24_x86_64\n  py3-none-manylinux_2_23_x86_64\n  py3-none-manylinux_2_22_x86_64\n  py3-none-manylinux_2_21_x86_64\n  py3-none-manylinux_2_20_x86_64\n  py3-none-manylinux_2_19_x86_64\n  py3-none-manylinux_2_18_x86_64\n  py3-none-manylinux_2_17_x86_64\n  py3-none-manylinux2014_x86_64\n  py3-none-manylinux_2_16_x86_64\n  py3-none-manylinux_2_15_x86_64\n  py3-none-manylinux_2_14_x86_64\n  py3-none-manylinux_2_13_x86_64\n  py3-none-manylinux_2_12_x86_64\n  py3-none-manylinux2010_x86_64\n  py3-none-manylinux_2_11_x86_64\n  py3-none-manylinux_2_10_x86_64\n  py3-none-manylinux_2_9_x86_64\n  py3-none-manylinux_2_8_x86_64\n  py3-none-manylinux_2_7_x86_64\n  py3-none-manylinux_2_6_x86_64\n  py3-none-manylinux_2_5_x86_64\n  py3-none-manylinux1_x86_64\n  py3-none-linux_x86_64\n  py38-none-manylinux_2_36_x86_64\n  py38-none-manylinux_2_35_x86_64\n  py38-none-manylinux_2_34_x86_64\n  py38-none-manylinux_2_33_x86_64\n  py38-none-manylinux_2_32_x86_64\n  py38-none-manylinux_2_31_x86_64\n  py38-none-manylinux_2_30_x86_64\n  py38-none-manylinux_2_29_x86_64\n  py38-none-manylinux_2_28_x86_64\n  py38-none-manylinux_2_27_x86_64\n  py38-none-manylinux_2_26_x86_64\n  py38-none-manylinux_2_25_x86_64\n  py38-none-manylinux_2_24_x86_64\n  py38-none-manylinux_2_23_x86_64\n  py38-none-manylinux_2_22_x86_64\n  py38-none-manylinux_2_21_x86_64\n  py38-none-manylinux_2_20_x86_64\n  py38-none-manylinux_2_19_x86_64\n  py38-none-manylinux_2_18_x86_64\n  py38-none-manylinux_2_17_x86_64\n  py38-none-manylinux2014_x86_64\n  py38-none-manylinux_2_16_x86_64\n  py38-none-manylinux_2_15_x86_64\n  py38-none-manylinux_2_14_x86_64\n  py38-none-manylinux_2_13_x86_64\n  py38-none-manylinux_2_12_x86_64\n  py38-none-manylinux2010_x86_64\n  py38-none-manylinux_2_11_x86_64\n  py38-none-manylinux_2_10_x86_64\n  py38-none-manylinux_2_9_x86_64\n  py38-none-manylinux_2_8_x86_64\n  py38-none-manylinux_2_7_x86_64\n  py38-none-manylinux_2_6_x86_64\n  py38-none-manylinux_2_5_x86_64\n  py38-none-manylinux1_x86_64\n  py38-none-linux_x86_64\n  py37-none-manylinux_2_36_x86_64\n  py37-none-manylinux_2_35_x86_64\n  py37-none-manylinux_2_34_x86_64\n  py37-none-manylinux_2_33_x86_64\n  py37-none-manylinux_2_32_x86_64\n  py37-none-manylinux_2_31_x86_64\n  py37-none-manylinux_2_30_x86_64\n  py37-none-manylinux_2_29_x86_64\n  py37-none-manylinux_2_28_x86_64\n  py37-none-manylinux_2_27_x86_64\n  py37-none-manylinux_2_26_x86_64\n  py37-none-manylinux_2_25_x86_64\n  py37-none-manylinux_2_24_x86_64\n  py37-none-manylinux_2_23_x86_64\n  py37-none-manylinux_2_22_x86_64\n  py37-none-manylinux_2_21_x86_64\n  py37-none-manylinux_2_20_x86_64\n  py37-none-manylinux_2_19_x86_64\n  py37-none-manylinux_2_18_x86_64\n  py37-none-manylinux_2_17_x86_64\n  py37-none-manylinux2014_x86_64\n  py37-none-manylinux_2_16_x86_64\n  py37-none-manylinux_2_15_x86_64\n  py37-none-manylinux_2_14_x86_64\n  py37-none-manylinux_2_13_x86_64\n  py37-none-manylinux_2_12_x86_64\n  py37-none-manylinux2010_x86_64\n  py37-none-manylinux_2_11_x86_64\n  py37-none-manylinux_2_10_x86_64\n  py37-none-manylinux_2_9_x86_64\n  py37-none-manylinux_2_8_x86_64\n  py37-none-manylinux_2_7_x86_64\n  py37-none-manylinux_2_6_x86_64\n  py37-none-manylinux_2_5_x86_64\n  py37-none-manylinux1_x86_64\n  py37-none-linux_x86_64\n  py36-none-manylinux_2_36_x86_64\n  py36-none-manylinux_2_35_x86_64\n  py36-none-manylinux_2_34_x86_64\n  py36-none-manylinux_2_33_x86_64\n  py36-none-manylinux_2_32_x86_64\n  py36-none-manylinux_2_31_x86_64\n  py36-none-manylinux_2_30_x86_64\n  py36-none-manylinux_2_29_x86_64\n  py36-none-manylinux_2_28_x86_64\n  py36-none-manylinux_2_27_x86_64\n  py36-none-manylinux_2_26_x86_64\n  py36-none-manylinux_2_25_x86_64\n  py36-none-manylinux_2_24_x86_64\n  py36-none-manylinux_2_23_x86_64\n  py36-none-manylinux_2_22_x86_64\n  py36-none-manylinux_2_21_x86_64\n  py36-none-manylinux_2_20_x86_64\n  py36-none-manylinux_2_19_x86_64\n  py36-none-manylinux_2_18_x86_64\n  py36-none-manylinux_2_17_x86_64\n  py36-none-manylinux2014_x86_64\n  py36-none-manylinux_2_16_x86_64\n  py36-none-manylinux_2_15_x86_64\n  py36-none-manylinux_2_14_x86_64\n  py36-none-manylinux_2_13_x86_64\n  py36-none-manylinux_2_12_x86_64\n  py36-none-manylinux2010_x86_64\n  py36-none-manylinux_2_11_x86_64\n  py36-none-manylinux_2_10_x86_64\n  py36-none-manylinux_2_9_x86_64\n  py36-none-manylinux_2_8_x86_64\n  py36-none-manylinux_2_7_x86_64\n  py36-none-manylinux_2_6_x86_64\n  py36-none-manylinux_2_5_x86_64\n  py36-none-manylinux1_x86_64\n  py36-none-linux_x86_64\n  py35-none-manylinux_2_36_x86_64\n  py35-none-manylinux_2_35_x86_64\n  py35-none-manylinux_2_34_x86_64\n  py35-none-manylinux_2_33_x86_64\n  py35-none-manylinux_2_32_x86_64\n  py35-none-manylinux_2_31_x86_64\n  py35-none-manylinux_2_30_x86_64\n  py35-none-manylinux_2_29_x86_64\n  py35-none-manylinux_2_28_x86_64\n  py35-none-manylinux_2_27_x86_64\n  py35-none-manylinux_2_26_x86_64\n  py35-none-manylinux_2_25_x86_64\n  py35-none-manylinux_2_24_x86_64\n  py35-none-manylinux_2_23_x86_64\n  py35-none-manylinux_2_22_x86_64\n  py35-none-manylinux_2_21_x86_64\n  py35-none-manylinux_2_20_x86_64\n  py35-none-manylinux_2_19_x86_64\n  py35-none-manylinux_2_18_x86_64\n  py35-none-manylinux_2_17_x86_64\n  py35-none-manylinux2014_x86_64\n  py35-none-manylinux_2_16_x86_64\n  py35-none-manylinux_2_15_x86_64\n  py35-none-manylinux_2_14_x86_64\n  py35-none-manylinux_2_13_x86_64\n  py35-none-manylinux_2_12_x86_64\n  py35-none-manylinux2010_x86_64\n  py35-none-manylinux_2_11_x86_64\n  py35-none-manylinux_2_10_x86_64\n  py35-none-manylinux_2_9_x86_64\n  py35-none-manylinux_2_8_x86_64\n  py35-none-manylinux_2_7_x86_64\n  py35-none-manylinux_2_6_x86_64\n  py35-none-manylinux_2_5_x86_64\n  py35-none-manylinux1_x86_64\n  py35-none-linux_x86_64\n  py34-none-manylinux_2_36_x86_64\n  py34-none-manylinux_2_35_x86_64\n  py34-none-manylinux_2_34_x86_64\n  py34-none-manylinux_2_33_x86_64\n  py34-none-manylinux_2_32_x86_64\n  py34-none-manylinux_2_31_x86_64\n  py34-none-manylinux_2_30_x86_64\n  py34-none-manylinux_2_29_x86_64\n  py34-none-manylinux_2_28_x86_64\n  py34-none-manylinux_2_27_x86_64\n  py34-none-manylinux_2_26_x86_64\n  py34-none-manylinux_2_25_x86_64\n  py34-none-manylinux_2_24_x86_64\n  py34-none-manylinux_2_23_x86_64\n  py34-none-manylinux_2_22_x86_64\n  py34-none-manylinux_2_21_x86_64\n  py34-none-manylinux_2_20_x86_64\n  py34-none-manylinux_2_19_x86_64\n  py34-none-manylinux_2_18_x86_64\n  py34-none-manylinux_2_17_x86_64\n  py34-none-manylinux2014_x86_64\n  py34-none-manylinux_2_16_x86_64\n  py34-none-manylinux_2_15_x86_64\n  py34-none-manylinux_2_14_x86_64\n  py34-none-manylinux_2_13_x86_64\n  py34-none-manylinux_2_12_x86_64\n  py34-none-manylinux2010_x86_64\n  py34-none-manylinux_2_11_x86_64\n  py34-none-manylinux_2_10_x86_64\n  py34-none-manylinux_2_9_x86_64\n  py34-none-manylinux_2_8_x86_64\n  py34-none-manylinux_2_7_x86_64\n  py34-none-manylinux_2_6_x86_64\n  py34-none-manylinux_2_5_x86_64\n  py34-none-manylinux1_x86_64\n  py34-none-linux_x86_64\n  py33-none-manylinux_2_36_x86_64\n  py33-none-manylinux_2_35_x86_64\n  py33-none-manylinux_2_34_x86_64\n  py33-none-manylinux_2_33_x86_64\n  py33-none-manylinux_2_32_x86_64\n  py33-none-manylinux_2_31_x86_64\n  py33-none-manylinux_2_30_x86_64\n  py33-none-manylinux_2_29_x86_64\n  py33-none-manylinux_2_28_x86_64\n  py33-none-manylinux_2_27_x86_64\n  py33-none-manylinux_2_26_x86_64\n  py33-none-manylinux_2_25_x86_64\n  py33-none-manylinux_2_24_x86_64\n  py33-none-manylinux_2_23_x86_64\n  py33-none-manylinux_2_22_x86_64\n  py33-none-manylinux_2_21_x86_64\n  py33-none-manylinux_2_20_x86_64\n  py33-none-manylinux_2_19_x86_64\n  py33-none-manylinux_2_18_x86_64\n  py33-none-manylinux_2_17_x86_64\n  py33-none-manylinux2014_x86_64\n  py33-none-manylinux_2_16_x86_64\n  py33-none-manylinux_2_15_x86_64\n  py33-none-manylinux_2_14_x86_64\n  py33-none-manylinux_2_13_x86_64\n  py33-none-manylinux_2_12_x86_64\n  py33-none-manylinux2010_x86_64\n  py33-none-manylinux_2_11_x86_64\n  py33-none-manylinux_2_10_x86_64\n  py33-none-manylinux_2_9_x86_64\n  py33-none-manylinux_2_8_x86_64\n  py33-none-manylinux_2_7_x86_64\n  py33-none-manylinux_2_6_x86_64\n  py33-none-manylinux_2_5_x86_64\n  py33-none-manylinux1_x86_64\n  py33-none-linux_x86_64\n  py32-none-manylinux_2_36_x86_64\n  py32-none-manylinux_2_35_x86_64\n  py32-none-manylinux_2_34_x86_64\n  py32-none-manylinux_2_33_x86_64\n  py32-none-manylinux_2_32_x86_64\n  py32-none-manylinux_2_31_x86_64\n  py32-none-manylinux_2_30_x86_64\n  py32-none-manylinux_2_29_x86_64\n  py32-none-manylinux_2_28_x86_64\n  py32-none-manylinux_2_27_x86_64\n  py32-none-manylinux_2_26_x86_64\n  py32-none-manylinux_2_25_x86_64\n  py32-none-manylinux_2_24_x86_64\n  py32-none-manylinux_2_23_x86_64\n  py32-none-manylinux_2_22_x86_64\n  py32-none-manylinux_2_21_x86_64\n  py32-none-manylinux_2_20_x86_64\n  py32-none-manylinux_2_19_x86_64\n  py32-none-manylinux_2_18_x86_64\n  py32-none-manylinux_2_17_x86_64\n  py32-none-manylinux2014_x86_64\n  py32-none-manylinux_2_16_x86_64\n  py32-none-manylinux_2_15_x86_64\n  py32-none-",
+                "truncated": true
+              }
+            }
+          ],
+          "network_requests": false,
+          "instruction": "Offline post-failure observations with the preparation shell settings. The original command may override this configuration or invoke isolated children. No package-index response, available release or successful installation is established."
+        }
+      },
+      "installation_candidate_plan_sha256": "b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151",
+      "installation_steps": [
+        {
+          "origin_candidate_plan_sha256": "aa4806377c768cb31211ae2ad675db5b1b6776e9bf426865e468427079941e60",
+          "step_prefix_sha256": "5eb22587462af65ecff1085e71a2daec1b3ca9199432963127957085067d64c5",
+          "step_index": 0,
+          "step": {
+            "id": "prepare-build-wheel-directory",
+            "command": "mkdir -p /opt/env-agent-wheels",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.108,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-33be3ef2f77d4500b5e01b93c878917c",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-33be3ef2f77d4500b5e01b93c878917c.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "aa4806377c768cb31211ae2ad675db5b1b6776e9bf426865e468427079941e60",
+          "step_prefix_sha256": "dd0dcd31dd9b297558f11d1cfcfdbf0076ee2c5bbb3c390daf7bf93c09a84cf6",
+          "step_index": 1,
+          "step": {
+            "id": "configure-debian-https",
+            "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-02-configure-debian-https",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.197,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-37b517f5cda741af9f851d1c0a8b0a42",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-02-configure-debian-https",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-37b517f5cda741af9f851d1c0a8b0a42.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "aa4806377c768cb31211ae2ad675db5b1b6776e9bf426865e468427079941e60",
+          "step_prefix_sha256": "266c830a46c8e1a23369f45dfe73f6ecb44ab05e93bfc165fc807ca39541497e",
+          "step_index": 2,
+          "step": {
+            "id": "controller-artifact-tools",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-03-controller-artifact-tools",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 24.049,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-e72156172c1c428d9cf5aad1b6a9546e",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-03-controller-artifact-tools",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-e72156172c1c428d9cf5aad1b6a9546e.txt",
+              "sha256": "c514457b93b56334e8f428a3757df7e86dc9330f0cf4e202c627e0914014d662",
+              "bytes": 13123,
+              "original_bytes": 13123,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "aa4806377c768cb31211ae2ad675db5b1b6776e9bf426865e468427079941e60",
+          "step_prefix_sha256": "50b76ed31fe1d462531dc96db3791ecf8eb27519913a0d1f72597ae6f31e373c",
+          "step_index": 3,
+          "step": {
+            "id": "prepare-native-build-prerequisites",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-04-prepare-native-build-prerequisites",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 89.406,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-601302af8576447f9d2dba34a77f9f06",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-04-prepare-native-build-prerequisites",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-601302af8576447f9d2dba34a77f9f06.txt",
+              "sha256": "c7586e59c53fcf3bc9ae956e33a1c02c1cb613fb2552ad7fd93c67809ec8fc85",
+              "bytes": 31166,
+              "original_bytes": 31166,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "aa4806377c768cb31211ae2ad675db5b1b6776e9bf426865e468427079941e60",
+          "step_prefix_sha256": "9e0047330d7ec9e611e1f0595d426d808cd6283324f2751f911727508f3c42fa",
+          "step_index": 4,
+          "step": {
+            "id": "bootstrap-pip",
+            "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+            "cwd": ".",
+            "env": {
+              "VIRTUAL_ENV": ""
+            }
+          },
+          "command_name": "builder-01-explore-step-05-bootstrap-pip",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 8.7,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-375a8dd063e141c68f781b942d39c59b",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-05-bootstrap-pip",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-375a8dd063e141c68f781b942d39c59b.txt",
+              "sha256": "b13a14611f26bd6640a046690208279947633a1a1bfc708123c2c7daf5913bef",
+              "bytes": 486,
+              "original_bytes": 486,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "aa4806377c768cb31211ae2ad675db5b1b6776e9bf426865e468427079941e60",
+          "step_prefix_sha256": "158cfe456f8b018e7887e663a4a59e9006ca0c7f8748d76dbfcad89eb99e7f19",
+          "step_index": 5,
+          "step": {
+            "id": "create-project-env",
+            "command": "/usr/local/bin/python -m venv /opt/venv",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-06-create-project-env",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 3.005,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-26259d9d933a498587e1e3e284ba0b15",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-06-create-project-env",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-26259d9d933a498587e1e3e284ba0b15.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "aa4806377c768cb31211ae2ad675db5b1b6776e9bf426865e468427079941e60",
+          "step_prefix_sha256": "92bad44f23506078a4ec84fadbea1384044864a1cc0b8a5b080ffea8e81ffdad",
+          "step_index": 6,
+          "step": {
+            "id": "install-llvm-cmake-dev",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends cmake llvm-14-dev libzstd-dev libedit-dev libxml2-dev zlib1g-dev && ln -sf /usr/lib/llvm-14/bin/llvm-config /usr/local/bin/llvm-config && ln -sf /usr/lib/llvm-14/bin/llc /usr/local/bin/llc",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-07-install-llvm-cmake-dev",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 74.483,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-3f999082956e4592a909344072f8a917",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-07-install-llvm-cmake-dev",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-3f999082956e4592a909344072f8a917.txt",
+              "sha256": "c27241025431c111c4402fb718bd1ca81f46ca2a9b8470465916df988cc99e6e",
+              "bytes": 22384,
+              "original_bytes": 22384,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151",
+          "step_prefix_sha256": "d876b18ead77c761adbba70235f39bfeb198f9e8f9ae13cfcfdeafade7a2204a",
+          "step_index": 7,
+          "step": {
+            "id": "create-build-setuptools-constraint",
+            "command": "printf 'setuptools>=40.8.0,<79.0.0\\n' > /opt/env-agent-constraints.txt",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-04-explore-step-08-create-build-setuptools-constraint",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.097,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-943fbed234a945909dbd83c33d959ded",
+              "kind": "command_output",
+              "name": "builder-04-explore-step-08-create-build-setuptools-constraint",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-943fbed234a945909dbd83c33d959ded.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151",
+          "step_prefix_sha256": "fd3d4d10cc7f87b5f28acac447a8a5aac6a30a99b4f2b2a9a9555488c506d542",
+          "step_index": 8,
+          "step": {
+            "id": "install-project",
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+            "cwd": ".",
+            "env": {
+              "PIP_CONSTRAINT": "/opt/env-agent-constraints.txt"
+            }
+          },
+          "command_name": "builder-04-explore-step-09-install-project",
+          "returncode": 1,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 16.187,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-db1305202db2455794a04f0f9057d485",
+              "kind": "command_output",
+              "name": "builder-04-explore-step-09-install-project",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-db1305202db2455794a04f0f9057d485.txt",
+              "sha256": "4feb19c6765cbc4ca01aaf13c57897648d1ba4fefef10b99457eb7c946429be4",
+              "bytes": 9845,
+              "original_bytes": 9845,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        }
+      ],
+      "preparation_checkpoint": {
+        "image": "repo-env-agent:checkpoint-cab8dd00f673",
+        "completed_steps": 8,
+        "candidate_plan_sha256": "b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151",
+        "scope": "successful_preparation_prefix"
+      }
+    },
+    "critic": {
+      "category": "build_backend_failure",
+      "retryable": true,
+      "diagnosis": "Python build operation failed at wheel_build",
+      "suggested_action": "inspect the custom editable output hooks; consider a regular wheel build/install from the same local checkout while preserving revision, extras, constraints, native prerequisites and tests; verify the actual build and source imports, never substitute an index release",
+      "evidence": "distutils.errors.DistutilsSetupError: 'ext_modules' option must be a list of Extension instances",
+      "source": "deterministic_critic",
+      "component": "environment",
+      "confidence": "evidence_matched",
+      "recovery_route": "repair_environment"
+    },
+    "transport_history": [],
+    "transport_evidence": {
+      "failed_packages": [],
+      "interruptions": [],
+      "incomplete_reads": [],
+      "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+      "detail": "distutils.errors.DistutilsSetupError: 'ext_modules' option must be a list of Extension instances",
+      "proxy_failure": false,
+      "apt_state_incomplete": false
+    },
+    "last_activity": {
+      "network_rx_bytes": 13257,
+      "write_bytes": 20480,
+      "cpu_ticks": 136,
+      "active_files": [],
+      "summary": "已采集容器活动基线"
+    },
+    "timeout_reason": null,
+    "transport_repair_requested": null,
+    "transport_retries_exhausted": false,
+    "exploration_runs": 1,
+    "repair_routing": {
+      "allowed": true,
+      "owner": "builder",
+      "reason": "diagnose_environment_with_llm"
+    },
+    "diagnostic_sources": [
+      {
+        "source_id": "evidence-db1305202db2455794a04f0f9057d485",
+        "label": "failed-installation-command:part:1/1",
+        "context": {
+          "stage": "provisioning",
+          "step": {
+            "id": "install-project",
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+            "cwd": ".",
+            "env": {
+              "PIP_CONSTRAINT": "/opt/env-agent-constraints.txt"
+            }
+          },
+          "returncode": 1,
+          "timed_out": false,
+          "execution_environment": {
+            "base_image": "python:3.9-slim-bookworm@sha256:a02e9c5406c416c504d6c9a1a306ff4080c3173f1008d192f953bd20382a2d5c",
+            "platform": "linux/amd64",
+            "os_release": {
+              "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+              "VERSION_ID": "12",
+              "VERSION_CODENAME": "bookworm",
+              "ID": "debian"
+            },
+            "inventory_owner": {
+              "python": "/opt/venv/bin/python",
+              "source": "literal_installer_environment",
+              "roles": [
+                "installer_recipient",
+                "log_candidate"
+              ],
+              "ownership_status": "interpreter_verified",
+              "available": true,
+              "probe": {
+                "returncode": 0,
+                "timed_out": false,
+                "cancelled": false,
+                "timeout_reason": null,
+                "output_truncated": false,
+                "log_truncated": false,
+                "duration_seconds": 0.174,
+                "evidence_artifact": {
+                  "artifact_id": "evidence-5e09ae90d4f447b1baaabab641c7c515",
+                  "kind": "package_inventory_probe",
+                  "name": "builder-04-explore-failed-package-inventory-1",
+                  "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-5e09ae90d4f447b1baaabab641c7c515.txt",
+                  "sha256": "a853ba70607be5c3bcf61833a7351641a0e4ddad3eda9d0d02274584877d2a13",
+                  "bytes": 3413,
+                  "original_bytes": 3413,
+                  "truncated": false
+                },
+                "packages_complete": true,
+                "metadata_errors": []
+              }
+            },
+            "interpreters": [
+              {
+                "python": "/opt/venv/bin/python",
+                "source": "literal_installer_environment",
+                "roles": [
+                  "installer_recipient",
+                  "log_candidate"
+                ],
+                "ownership_status": "interpreter_verified",
+                "available": true,
+                "probe": {
+                  "returncode": 0,
+                  "timed_out": false,
+                  "cancelled": false,
+                  "timeout_reason": null,
+                  "output_truncated": false,
+                  "log_truncated": false,
+                  "duration_seconds": 0.174,
+                  "evidence_artifact": {
+                    "artifact_id": "evidence-5e09ae90d4f447b1baaabab641c7c515",
+                    "kind": "package_inventory_probe",
+                    "name": "builder-04-explore-failed-package-inventory-1",
+                    "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-5e09ae90d4f447b1baaabab641c7c515.txt",
+                    "sha256": "a853ba70607be5c3bcf61833a7351641a0e4ddad3eda9d0d02274584877d2a13",
+                    "bytes": 3413,
+                    "original_bytes": 3413,
+                    "truncated": false
+                  },
+                  "packages_complete": true,
+                  "metadata_errors": []
+                },
+                "python_metadata": {
+                  "version": "3.9.25",
+                  "executable": "/opt/venv/bin/python",
+                  "prefix": "/opt/venv",
+                  "base_prefix": "/usr/local",
+                  "paths": {
+                    "purelib": "/opt/venv/lib/python3.9/site-packages",
+                    "platlib": "/opt/venv/lib/python3.9/site-packages",
+                    "scripts": "/opt/venv/bin"
+                  }
+                }
+              },
+              {
+                "python": "/opt/tools/pip/bin/python",
+                "source": "literal_installer_environment",
+                "roles": [
+                  "installer_launcher",
+                  "log_candidate"
+                ],
+                "ownership_status": "interpreter_verified",
+                "available": true,
+                "probe": {
+                  "returncode": 0,
+                  "timed_out": false,
+                  "cancelled": false,
+                  "timeout_reason": null,
+                  "output_truncated": false,
+                  "log_truncated": false,
+                  "duration_seconds": 0.172,
+                  "evidence_artifact": {
+                    "artifact_id": "evidence-94ee5f195f294be2b912fd86e582e14e",
+                    "kind": "package_inventory_probe",
+                    "name": "builder-04-explore-failed-package-inventory-2",
+                    "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-numba/logs/evidence/evidence-94ee5f195f294be2b912fd86e582e14e.txt",
+                    "sha256": "f56025b4981afa63b2895e433ccd2bc46b1f8b501865e4d74ce2b2d630c673b1",
+                    "bytes": 3452,
+                    "original_bytes": 3452,
+                    "truncated": false
+                  },
+                  "packages_complete": true,
+                  "metadata_errors": []
+                },
+                "python_metadata": {
+                  "version": "3.9.25",
+                  "executable": "/opt/tools/pip/bin/python",
+                  "prefix": "/opt/tools/pip",
+                  "base_prefix": "/usr/local",
+                  "paths": {
+                    "purelib": "/opt/tools/pip/lib/python3.9/site-packages",
+                    "platlib": "/opt/tools/pip/lib/python3.9/site-packages",
+                    "scripts": "/opt/tools/pip/bin"
+                  }
+                }
+              }
+            ]
+          },
+          "command_log_part": 1,
+          "command_log_parts": 1
+        },
+        "candidate_plan_sha256": "b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151",
+        "source_complete": true
+      }
+    ],
+    "candidate_plan_sha256": "b779dcc491e20bfd8a02d17697afc822cb0ab856262508a631c4f5f818816151"
+  },
+  "execution_index": 4
+}
