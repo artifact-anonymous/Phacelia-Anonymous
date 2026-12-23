@@ -1,0 +1,613 @@
+{
+  "proposal": {
+    "rationale": "The test collection fails because pylabrobot/pumps/cole_parmer/masterflex.py line 3 unconditionally imports `serial`, which is provided by the `pyserial` PyPI package. This package is not installed: the dev extra includes pymodbus (without its `serial` sub-extra that would pull pyserial>=3.5), and no other installed distribution provides the `serial` module for serial-port access. The retained PyPI evidence for the `serial` distribution (v0.0.97) shows it is a serialization library, not the serial-port module needed by masterflex.py. Since `pyserial` is not in the reporter's pre-existing allowed_packages and repair_routes.required_dependency_hypotheses is empty, dependency_updates cannot add it. An append_step installing pyserial into /opt/venv before the test phase is the supported mechanism for an unconditionally needed Python package missing from the installed environment.",
+    "addresses": [
+      "import:serial@/opt/venv/bin/python",
+      "static_missing_import",
+      "diagnosis:71572a447bd1a8b9",
+      "diagnosis:8f7934828c61eddd",
+      "diagnosis:9c725874ee7a248b",
+      "diagnosis:4a0251ac7d384f50",
+      "diagnosis:3b96a8c295208b36",
+      "diagnosis:1ee521af166745dc",
+      "diagnosis:708556c102c157be"
+    ],
+    "append_steps": [
+      {
+        "id": "install-pyserial-for-serial-module",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pyserial",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "replace_steps": [],
+    "dependency_updates": [],
+    "tool_dependency_updates": [],
+    "resolver_updates": [],
+    "artifact_updates": [],
+    "dependency_replacements": [],
+    "env_updates": {},
+    "service_updates": [],
+    "service_hypotheses": [],
+    "test_updates": {},
+    "behavior_reviews": [
+      {
+        "behavior_id": "behavior:a59d90e346d37777",
+        "status": "planned",
+        "failure_refs": [
+          "collect:0",
+          "collect:1",
+          "collect:2"
+        ],
+        "hypothesis": "pylabrobot/pumps/cole_parmer/masterflex.py:3 imports `serial` unconditionally. The `serial` PyPI distribution (v0.0.97) is a serialization library, not pyserial. The actual provider of the serial-port `serial` module is the `pyserial` package (>=3.5 per pymodbus's serial extra). pyserial is absent from /opt/venv because the dev extra installs pymodbus without its serial sub-extra and no other dependency provides the serial-port module.",
+        "prediction": "Installing pyserial into /opt/venv will provide the `serial` module that masterflex.py imports, resolving all three collection errors (agrowdosepump_tests, calibration_tests, pump_tests). The unchanged test suite should collect without the ModuleNotFoundError.",
+        "target_python": "/opt/venv/bin/python"
+      }
+    ]
+  },
+  "candidate": {
+    "python_version": "3.9",
+    "manager": "pip",
+    "rationale": "The test collection fails because pylabrobot/pumps/cole_parmer/masterflex.py line 3 unconditionally imports `serial`, which is provided by the `pyserial` PyPI package. This package is not installed: the dev extra includes pymodbus (without its `serial` sub-extra that would pull pyserial>=3.5), and no other installed distribution provides the `serial` module for serial-port access. The retained PyPI evidence for the `serial` distribution (v0.0.97) shows it is a serialization library, not the serial-port module needed by masterflex.py. Since `pyserial` is not in the reporter's pre-existing allowed_packages and repair_routes.required_dependency_hypotheses is empty, dependency_updates cannot add it. An append_step installing pyserial into /opt/venv before the test phase is the supported mechanism for an unconditionally needed Python package missing from the installed environment.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends make && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends make) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends make))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[dev]'",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '9']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-pyserial-for-serial-module",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pyserial",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "make test # run test on the latest version",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry CONTRIBUTING.md: make test # run test on the latest version"
+    ]
+  },
+  "review": {
+    "review_id": "6fe628c150c171a0167e69010d705b70874bad6d541dde4469f2f6b05471791e",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction"
+    ],
+    "reviewed_actions": [
+      "step:install-pyserial-for-serial-module",
+      "step_order"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.rationale",
+        "quote": "An append_step installing pyserial into /opt/venv before the test phase is the supported mechanism",
+        "action": "step:install-pyserial-for-serial-module",
+        "reason": "The prior rejection demanded pinning each distribution once (pyserial); the compiled command installs bare pyserial without a version constraint, so the selected release depends on resolver order and index state rather than an explicit pin."
+      }
+    ],
+    "experiment": {
+      "prediction": "Installing pyserial will make the `serial` module importable from /opt/venv/lib/python3.9/site-packages/, resolving the three ModuleNotFoundError collection errors in the pumps test modules. Whether all 289 collected tests pass once collection succeeds remains untested; the pyserial version is unpinned so the resolver selects from the available releases (3.5 is the latest stable observed).",
+      "validation": "original_full_suite"
+    },
+    "causal_assessment": {
+      "providers": [
+        {
+          "obligation_id": "8835fcf63de378e3ae6dd98a8f8a388ea17289d2cf7f945d0b78eb2694307317",
+          "action": "step:install-pyserial-for-serial-module",
+          "mechanism": "supply_provider",
+          "consumer_identity": "serial module providing Serial class for serial-port access, imported unconditionally at masterflex.py:3",
+          "provider_identity": "pyserial 3.5 distribution provides serial/__init__.py with from serial.serialposix import Serial on posix platforms",
+          "reason": "The failing import chain agrowdosepump_tests → pylabrobot/pumps/__init__.py → cole_parmer/__init__.py → masterflex.py:3 requires the serial module; pyserial's wheel contains serial/__init__.py that imports platform-specific Serial implementations, supplying this role into /opt/venv/bin/python's site-packages",
+          "consumer_evidence": [
+            {
+              "evidence_id": "consumer:8835fcf63de378e3ae6dd98a8f8a388ea17289d2cf7f945d0b78eb2694307317",
+              "quote": "ImportError while importing test module '/workspace/pylabrobot/pumps/agrowpumps/agrowdosepump_tests.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.9/importlib/__init__.py:127: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\npylabrobot/pumps/__init__.py:5: in <module>\n    from .cole_parmer import Masterflex\npylabrobot/pumps/cole_parmer/__init__.py:1: in <module>\n    from .masterflex import Masterflex\npylabrobot/pumps/cole_parmer/masterflex.py:3: in <module>\n    import serial # type: ignore\nE   ModuleNotFoundError: No module named 'serial'"
+            }
+          ],
+          "provider_evidence": [
+            {
+              "evidence_id": "085e6c3b263590fb8746c32bc6c575f266f03e8962f3adb360be40d8f76a5160",
+              "quote": "(\\\"Sorry: no implementation for your platform ('{}') available\\\".format(os.name))\\n36: \\n37: \\n38: protocol_handler_packages = [\\n39:     'serial.urlhandler',\\n40: ]\\n41: \\n42: \\n43: def serial_for_url(url, *args, **kwargs):\\n44:     \\\"\\\"\\\"\\\\\\n45:     Get an instance of the Serial class, depending on port/url. The port is not\\n46:     opened when the keyword parameter 'do_not_open' is true, by default it\\n47:     is. All other parameters are directly passed to the __init__ method when\\n48:     the port is instantiated.\\n49: \\n50:     The list of package names that is searched for protocol handlers is kept in\\n51:     ``protocol_handler_packages``.\\n52: \\n53:     e.g. we want to support a URL ``foobar://``. A module\\n54:     ``my_handlers.protocol_foobar`` is provided by the user. Then\\n55:     ``protocol_handler_packages.append(\\\"my_handlers\\\")`` would extend the search\\n56:     path so that ``serial_for_url(\\\"foobar://\\\"))`` would work.\\n57:     \\\"\\\"\\\"\\n58:     # check and remove extra parameter to not confuse the Serial class\\n59:     do_open = not kwargs.pop('do_not_open', False)\\n60:     # the default is to use the native implementation\\n61:     klass = Serial\\n62:     try:\\n63:         url_lowercase = url.lower()\\n64:     except AttributeError:\\n65:         # it's not a string, use default\\n66:         pass\\n67:     else:\\n68:         # if it is an URL, try to import the handler module from the list of possible packages\\n69:         if '://' in url_lowercase:\\n70:             protocol = url_lowercase.split('://', 1)[0]\\n71:             module_name = '.protocol_{}'.format(protocol)\\n72:             for package_name in protocol_handler_packages:\\n73:                 try:\\n74:                     importlib.import_module(package_name)\\n75:                     handler_module = importlib.import_module(module_name, package_name)\\n76:                 except ImportError:\\n77:                     continue\\n78:                 else:\\n79:                     if hasattr(handler_module, 'serial_class_for_url'):\\n80:                         url, klass = handler_module.serial_class_for_url(url)\\n81:                     else:\\n82:                         klass = handler_module.Serial\\n83:                     break\\n84:             else:\\n85:                 raise ValueError('invalid URL, protocol {!r} not known'.format(protocol))\\n86:     # instantiate and open when desired\\n87:     instance = klass(None, *args, **kwargs)\\n88:     instance.port = url\\n89:     if do_open:\\n90:         instance.open()\\n91:     return instance\", \"total_lines\": 91, \"truncated\": false}, \"source_url\": \"https://pypi.org/pypi/pyserial/3.5/json\", \"version\": \"3.5\", \"wheel_tags\": [\"py2-none-any\", \"py3-none-any\"]}"
+            },
+            {
+              "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+              "quote": "{\"artifact\": {\"digests\": {\"blake2b_256\": \"07bc587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558\", \"md5\": \"b6b182ebaf20199e9788214cae349df4\", \"sha256\": \"c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0\"}, \"filename\": \"pyserial-3.5-py2.py3-none-any.whl\", \"packagetype\": \"bdist_wheel\", \"requires_python\": null, \"size\": 90585, \"upload_time_iso_8601\": \"2020-11-23T03:59:13.410020Z\", \"url\": \"https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl\", \"yanked\": false}, \"environment\": \"/opt/venv\", \"package\": \"pyserial\", \"scope\": \"publisher_artifact_not_installed_or_api_compatibility\", \"source_url\": \"https://pypi.org/pypi/pyserial/3.5/json\", \"version\": \"3.5\"}"
+            }
+          ]
+        },
+        {
+          "obligation_id": "ad98643047a064fc2b3a6be2e07d45bd52b1f2b51c5ccbfe98708b88b9e85c10",
+          "action": "step:install-pyserial-for-serial-module",
+          "mechanism": "supply_provider",
+          "consumer_identity": "serial module for serial-port access at masterflex.py:3, reached via calibration_tests import chain",
+          "provider_identity": "pyserial 3.5 wheel contains serial/__init__.py exporting Serial with platform-specific implementation",
+          "reason": "calibration_tests.py triggers the same import chain through pylabrobot/pumps/__init__.py line 5 to masterflex.py:3; installing pyserial into the same /opt/venv/bin/python site-packages resolves the identical ModuleNotFoundError",
+          "consumer_evidence": [
+            {
+              "evidence_id": "consumer:ad98643047a064fc2b3a6be2e07d45bd52b1f2b51c5ccbfe98708b88b9e85c10",
+              "quote": "ImportError while importing test module '/workspace/pylabrobot/pumps/calibration_tests.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.9/importlib/__init__.py:127: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\npylabrobot/pumps/__init__.py:5: in <module>\n    from .cole_parmer import Masterflex\npylabrobot/pumps/cole_parmer/__init__.py:1: in <module>\n    from .masterflex import Masterflex\npylabrobot/pumps/cole_parmer/masterflex.py:3: in <module>\n    import serial # type: ignore\nE   ModuleNotFoundError: No module named 'serial'"
+            }
+          ],
+          "provider_evidence": [
+            {
+              "evidence_id": "085e6c3b263590fb8746c32bc6c575f266f03e8962f3adb360be40d8f76a5160",
+              "quote": "(\\\"Sorry: no implementation for your platform ('{}') available\\\".format(os.name))\\n36: \\n37: \\n38: protocol_handler_packages = [\\n39:     'serial.urlhandler',\\n40: ]\\n41: \\n42: \\n43: def serial_for_url(url, *args, **kwargs):\\n44:     \\\"\\\"\\\"\\\\\\n45:     Get an instance of the Serial class, depending on port/url. The port is not\\n46:     opened when the keyword parameter 'do_not_open' is true, by default it\\n47:     is. All other parameters are directly passed to the __init__ method when\\n48:     the port is instantiated.\\n49: \\n50:     The list of package names that is searched for protocol handlers is kept in\\n51:     ``protocol_handler_packages``.\\n52: \\n53:     e.g. we want to support a URL ``foobar://``. A module\\n54:     ``my_handlers.protocol_foobar`` is provided by the user. Then\\n55:     ``protocol_handler_packages.append(\\\"my_handlers\\\")`` would extend the search\\n56:     path so that ``serial_for_url(\\\"foobar://\\\"))`` would work.\\n57:     \\\"\\\"\\\"\\n58:     # check and remove extra parameter to not confuse the Serial class\\n59:     do_open = not kwargs.pop('do_not_open', False)\\n60:     # the default is to use the native implementation\\n61:     klass = Serial\\n62:     try:\\n63:         url_lowercase = url.lower()\\n64:     except AttributeError:\\n65:         # it's not a string, use default\\n66:         pass\\n67:     else:\\n68:         # if it is an URL, try to import the handler module from the list of possible packages\\n69:         if '://' in url_lowercase:\\n70:             protocol = url_lowercase.split('://', 1)[0]\\n71:             module_name = '.protocol_{}'.format(protocol)\\n72:             for package_name in protocol_handler_packages:\\n73:                 try:\\n74:                     importlib.import_module(package_name)\\n75:                     handler_module = importlib.import_module(module_name, package_name)\\n76:                 except ImportError:\\n77:                     continue\\n78:                 else:\\n79:                     if hasattr(handler_module, 'serial_class_for_url'):\\n80:                         url, klass = handler_module.serial_class_for_url(url)\\n81:                     else:\\n82:                         klass = handler_module.Serial\\n83:                     break\\n84:             else:\\n85:                 raise ValueError('invalid URL, protocol {!r} not known'.format(protocol))\\n86:     # instantiate and open when desired\\n87:     instance = klass(None, *args, **kwargs)\\n88:     instance.port = url\\n89:     if do_open:\\n90:         instance.open()\\n91:     return instance\", \"total_lines\": 91, \"truncated\": false}, \"source_url\": \"https://pypi.org/pypi/pyserial/3.5/json\", \"version\": \"3.5\", \"wheel_tags\": [\"py2-none-any\", \"py3-none-any\"]}"
+            },
+            {
+              "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+              "quote": "{\"artifact\": {\"digests\": {\"blake2b_256\": \"07bc587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558\", \"md5\": \"b6b182ebaf20199e9788214cae349df4\", \"sha256\": \"c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0\"}, \"filename\": \"pyserial-3.5-py2.py3-none-any.whl\", \"packagetype\": \"bdist_wheel\", \"requires_python\": null, \"size\": 90585, \"upload_time_iso_8601\": \"2020-11-23T03:59:13.410020Z\", \"url\": \"https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl\", \"yanked\": false}, \"environment\": \"/opt/venv\", \"package\": \"pyserial\", \"scope\": \"publisher_artifact_not_installed_or_api_compatibility\", \"source_url\": \"https://pypi.org/pypi/pyserial/3.5/json\", \"version\": \"3.5\"}"
+            }
+          ]
+        },
+        {
+          "obligation_id": "3246c2ea2d9a1b85edfb6d584e0ca71d253797ac1ff3ce2906c5dcf7e53067f4",
+          "action": "step:install-pyserial-for-serial-module",
+          "mechanism": "supply_provider",
+          "consumer_identity": "serial module for serial-port access at masterflex.py:3, reached via pump_tests import chain",
+          "provider_identity": "pyserial 3.5 distribution provides serial/__init__.py with Serial class import from serial.serialposix",
+          "reason": "pump_tests.py triggers the same masterflex.py:3 import serial; the installed pyserial package supplies the serial module path expected by this consumer in the failing interpreter",
+          "consumer_evidence": [
+            {
+              "evidence_id": "consumer:3246c2ea2d9a1b85edfb6d584e0ca71d253797ac1ff3ce2906c5dcf7e53067f4",
+              "quote": "ImportError while importing test module '/workspace/pylabrobot/pumps/pump_tests.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.9/importlib/__init__.py:127: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\npylabrobot/pumps/__init__.py:5: in <module>\n    from .cole_parmer import Masterflex\npylabrobot/pumps/cole_parmer/__init__.py:1: in <module>\n    from .masterflex import Masterflex\npylabrobot/pumps/cole_parmer/masterflex.py:3: in <module>\n    import serial # type: ignore\nE   ModuleNotFoundError: No module named 'serial'"
+            }
+          ],
+          "provider_evidence": [
+            {
+              "evidence_id": "085e6c3b263590fb8746c32bc6c575f266f03e8962f3adb360be40d8f76a5160",
+              "quote": "(\\\"Sorry: no implementation for your platform ('{}') available\\\".format(os.name))\\n36: \\n37: \\n38: protocol_handler_packages = [\\n39:     'serial.urlhandler',\\n40: ]\\n41: \\n42: \\n43: def serial_for_url(url, *args, **kwargs):\\n44:     \\\"\\\"\\\"\\\\\\n45:     Get an instance of the Serial class, depending on port/url. The port is not\\n46:     opened when the keyword parameter 'do_not_open' is true, by default it\\n47:     is. All other parameters are directly passed to the __init__ method when\\n48:     the port is instantiated.\\n49: \\n50:     The list of package names that is searched for protocol handlers is kept in\\n51:     ``protocol_handler_packages``.\\n52: \\n53:     e.g. we want to support a URL ``foobar://``. A module\\n54:     ``my_handlers.protocol_foobar`` is provided by the user. Then\\n55:     ``protocol_handler_packages.append(\\\"my_handlers\\\")`` would extend the search\\n56:     path so that ``serial_for_url(\\\"foobar://\\\"))`` would work.\\n57:     \\\"\\\"\\\"\\n58:     # check and remove extra parameter to not confuse the Serial class\\n59:     do_open = not kwargs.pop('do_not_open', False)\\n60:     # the default is to use the native implementation\\n61:     klass = Serial\\n62:     try:\\n63:         url_lowercase = url.lower()\\n64:     except AttributeError:\\n65:         # it's not a string, use default\\n66:         pass\\n67:     else:\\n68:         # if it is an URL, try to import the handler module from the list of possible packages\\n69:         if '://' in url_lowercase:\\n70:             protocol = url_lowercase.split('://', 1)[0]\\n71:             module_name = '.protocol_{}'.format(protocol)\\n72:             for package_name in protocol_handler_packages:\\n73:                 try:\\n74:                     importlib.import_module(package_name)\\n75:                     handler_module = importlib.import_module(module_name, package_name)\\n76:                 except ImportError:\\n77:                     continue\\n78:                 else:\\n79:                     if hasattr(handler_module, 'serial_class_for_url'):\\n80:                         url, klass = handler_module.serial_class_for_url(url)\\n81:                     else:\\n82:                         klass = handler_module.Serial\\n83:                     break\\n84:             else:\\n85:                 raise ValueError('invalid URL, protocol {!r} not known'.format(protocol))\\n86:     # instantiate and open when desired\\n87:     instance = klass(None, *args, **kwargs)\\n88:     instance.port = url\\n89:     if do_open:\\n90:         instance.open()\\n91:     return instance\", \"total_lines\": 91, \"truncated\": false}, \"source_url\": \"https://pypi.org/pypi/pyserial/3.5/json\", \"version\": \"3.5\", \"wheel_tags\": [\"py2-none-any\", \"py3-none-any\"]}"
+            },
+            {
+              "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+              "quote": "{\"artifact\": {\"digests\": {\"blake2b_256\": \"07bc587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558\", \"md5\": \"b6b182ebaf20199e9788214cae349df4\", \"sha256\": \"c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0\"}, \"filename\": \"pyserial-3.5-py2.py3-none-any.whl\", \"packagetype\": \"bdist_wheel\", \"requires_python\": null, \"size\": 90585, \"upload_time_iso_8601\": \"2020-11-23T03:59:13.410020Z\", \"url\": \"https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl\", \"yanked\": false}, \"environment\": \"/opt/venv\", \"package\": \"pyserial\", \"scope\": \"publisher_artifact_not_installed_or_api_compatibility\", \"source_url\": \"https://pypi.org/pypi/pyserial/3.5/json\", \"version\": \"3.5\"}"
+            }
+          ]
+        }
+      ],
+      "branches": []
+    },
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "step:install-pyserial-for-serial-module",
+      "failure_ref": "collect:0",
+      "evidence_quote": "E   ModuleNotFoundError: No module named 'serial'",
+      "mechanism": "The command installs pyserial into /opt/venv/bin/python's site-packages via pip --python. pyserial 3.5 ships serial/__init__.py which conditionally imports serial.serialposix.Serial on posix; this places the serial module on the interpreter's search path so masterflex.py:3 resolves it.",
+      "prediction": "The original test run will complete collection for the three pumps modules without the serial ModuleNotFoundError, allowing the remaining 289 tests to execute."
+    }
+  },
+  "review_id": "6fe628c150c171a0167e69010d705b70874bad6d541dde4469f2f6b05471791e",
+  "correction": {
+    "path": "/causal_assessment/providers/0/provider_evidence/1",
+    "failure": "role_or_owner_unavailable",
+    "message": "invalid citation (role_or_owner_unavailable) for c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+    "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+    "allowed_roles": [
+      "provider"
+    ],
+    "required_role": "provider",
+    "environment": "/opt/venv/bin/python",
+    "quote_length": 765,
+    "max_quote_length": 4000,
+    "available_roles": [
+      "intervention"
+    ],
+    "valid_text_indices": [],
+    "exact_texts": [],
+    "errors": [
+      {
+        "path": "/causal_assessment/providers/0/provider_evidence/1",
+        "failure": "role_or_owner_unavailable",
+        "message": "invalid citation (role_or_owner_unavailable) for c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+        "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_role": "provider",
+        "environment": "/opt/venv/bin/python",
+        "quote_length": 765,
+        "max_quote_length": 4000,
+        "available_roles": [
+          "intervention"
+        ],
+        "valid_text_indices": [],
+        "exact_texts": []
+      },
+      {
+        "path": "/causal_assessment/providers/1/provider_evidence/1",
+        "failure": "role_or_owner_unavailable",
+        "message": "invalid citation (role_or_owner_unavailable) for c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+        "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_role": "provider",
+        "environment": "/opt/venv/bin/python",
+        "quote_length": 765,
+        "max_quote_length": 4000,
+        "available_roles": [
+          "intervention"
+        ],
+        "valid_text_indices": [],
+        "exact_texts": []
+      },
+      {
+        "path": "/causal_assessment/providers/2/provider_evidence/1",
+        "failure": "role_or_owner_unavailable",
+        "message": "invalid citation (role_or_owner_unavailable) for c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+        "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_role": "provider",
+        "environment": "/opt/venv/bin/python",
+        "quote_length": 765,
+        "max_quote_length": 4000,
+        "available_roles": [
+          "intervention"
+        ],
+        "valid_text_indices": [],
+        "exact_texts": []
+      }
+    ],
+    "review_id": "6fe628c150c171a0167e69010d705b70874bad6d541dde4469f2f6b05471791e",
+    "required_provider_obligation_ids": [
+      "8835fcf63de378e3ae6dd98a8f8a388ea17289d2cf7f945d0b78eb2694307317",
+      "ad98643047a064fc2b3a6be2e07d45bd52b1f2b51c5ccbfe98708b88b9e85c10",
+      "3246c2ea2d9a1b85edfb6d584e0ca71d253797ac1ff3ce2906c5dcf7e53067f4"
+    ],
+    "required_branch_record_ids": [],
+    "allowed_changed_actions": [
+      "step:install-pyserial-for-serial-module",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:bootstrap-pip",
+      "retained:configure-debian-https",
+      "retained:controller-artifact-tools",
+      "retained:controller-ensure-pytest",
+      "retained:controller-verify-python",
+      "retained:create-project-env",
+      "retained:install-evidence-system-tools",
+      "retained:install-project",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-build-wheels",
+      "retained:prepare-native-build-prerequisites"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "4e00fca2f99a0649be2b107b2b4846361684758f25ec0cb7e9f0b01fcd6e3889",
+      "candidate_plan_sha256": "3f9f0842852d3301f589f5869cf169fae7bf1ea8dbd641eb1bfa062bbaa75a8d",
+      "proposal_sha256": "984fdc79a62ce8b197235ab95e41878e71dfaa97531b9cc2f362b5b1ed482fca"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "6fe628c150c171a0167e69010d705b70874bad6d541dde4469f2f6b05471791e",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction"
+      ],
+      "reviewed_actions": [
+        "step:install-pyserial-for-serial-module",
+        "step_order"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.rationale",
+          "quote": "An append_step installing pyserial into /opt/venv before the test phase is the supported mechanism",
+          "action": "step:install-pyserial-for-serial-module",
+          "reason": "The prior rejection demanded pinning each distribution once (pyserial); the compiled command installs bare pyserial without a version constraint, so the selected release depends on resolver order and index state rather than an explicit pin."
+        }
+      ],
+      "experiment": {
+        "prediction": "Installing pyserial will make the `serial` module importable from /opt/venv/lib/python3.9/site-packages/, resolving the three ModuleNotFoundError collection errors in the pumps test modules. Whether all 289 collected tests pass once collection succeeds remains untested; the pyserial version is unpinned so the resolver selects from the available releases (3.5 is the latest stable observed).",
+        "validation": "original_full_suite"
+      },
+      "causal_assessment": {
+        "providers": [
+          {
+            "obligation_id": "8835fcf63de378e3ae6dd98a8f8a388ea17289d2cf7f945d0b78eb2694307317",
+            "action": "step:install-pyserial-for-serial-module",
+            "mechanism": "supply_provider",
+            "consumer_identity": "serial module providing Serial class for serial-port access, imported unconditionally at masterflex.py:3",
+            "provider_identity": "pyserial 3.5 distribution provides serial/__init__.py with from serial.serialposix import Serial on posix platforms",
+            "reason": "The failing import chain agrowdosepump_tests → pylabrobot/pumps/__init__.py → cole_parmer/__init__.py → masterflex.py:3 requires the serial module; pyserial's wheel contains serial/__init__.py that imports platform-specific Serial implementations, supplying this role into /opt/venv/bin/python's site-packages",
+            "consumer_evidence": [
+              {
+                "evidence_id": "consumer:8835fcf63de378e3ae6dd98a8f8a388ea17289d2cf7f945d0b78eb2694307317",
+                "quote": "ImportError while importing test module '/workspace/pylabrobot/pumps/agrowpumps/agrowdosepump_tests.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.9/importlib/__init__.py:127: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\npylabrobot/pumps/__init__.py:5: in <module>\n    from .cole_parmer import Masterflex\npylabrobot/pumps/cole_parmer/__init__.py:1: in <module>\n    from .masterflex import Masterflex\npylabrobot/pumps/cole_parmer/masterflex.py:3: in <module>\n    import serial # type: ignore\nE   ModuleNotFoundError: No module named 'serial'"
+              }
+            ],
+            "provider_evidence": [
+              {
+                "evidence_id": "085e6c3b263590fb8746c32bc6c575f266f03e8962f3adb360be40d8f76a5160",
+                "quote": "(\\\"Sorry: no implementation for your platform ('{}') available\\\".format(os.name))\\n36: \\n37: \\n38: protocol_handler_packages = [\\n39:     'serial.urlhandler',\\n40: ]\\n41: \\n42: \\n43: def serial_for_url(url, *args, **kwargs):\\n44:     \\\"\\\"\\\"\\\\\\n45:     Get an instance of the Serial class, depending on port/url. The port is not\\n46:     opened when the keyword parameter 'do_not_open' is true, by default it\\n47:     is. All other parameters are directly passed to the __init__ method when\\n48:     the port is instantiated.\\n49: \\n50:     The list of package names that is searched for protocol handlers is kept in\\n51:     ``protocol_handler_packages``.\\n52: \\n53:     e.g. we want to support a URL ``foobar://``. A module\\n54:     ``my_handlers.protocol_foobar`` is provided by the user. Then\\n55:     ``protocol_handler_packages.append(\\\"my_handlers\\\")`` would extend the search\\n56:     path so that ``serial_for_url(\\\"foobar://\\\"))`` would work.\\n57:     \\\"\\\"\\\"\\n58:     # check and remove extra parameter to not confuse the Serial class\\n59:     do_open = not kwargs.pop('do_not_open', False)\\n60:     # the default is to use the native implementation\\n61:     klass = Serial\\n62:     try:\\n63:         url_lowercase = url.lower()\\n64:     except AttributeError:\\n65:         # it's not a string, use default\\n66:         pass\\n67:     else:\\n68:         # if it is an URL, try to import the handler module from the list of possible packages\\n69:         if '://' in url_lowercase:\\n70:             protocol = url_lowercase.split('://', 1)[0]\\n71:             module_name = '.protocol_{}'.format(protocol)\\n72:             for package_name in protocol_handler_packages:\\n73:                 try:\\n74:                     importlib.import_module(package_name)\\n75:                     handler_module = importlib.import_module(module_name, package_name)\\n76:                 except ImportError:\\n77:                     continue\\n78:                 else:\\n79:                     if hasattr(handler_module, 'serial_class_for_url'):\\n80:                         url, klass = handler_module.serial_class_for_url(url)\\n81:                     else:\\n82:                         klass = handler_module.Serial\\n83:                     break\\n84:             else:\\n85:                 raise ValueError('invalid URL, protocol {!r} not known'.format(protocol))\\n86:     # instantiate and open when desired\\n87:     instance = klass(None, *args, **kwargs)\\n88:     instance.port = url\\n89:     if do_open:\\n90:         instance.open()\\n91:     return instance\", \"total_lines\": 91, \"truncated\": false}, \"source_url\": \"https://pypi.org/pypi/pyserial/3.5/json\", \"version\": \"3.5\", \"wheel_tags\": [\"py2-none-any\", \"py3-none-any\"]}"
+              },
+              {
+                "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+                "quote": "{\"artifact\": {\"digests\": {\"blake2b_256\": \"07bc587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558\", \"md5\": \"b6b182ebaf20199e9788214cae349df4\", \"sha256\": \"c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0\"}, \"filename\": \"pyserial-3.5-py2.py3-none-any.whl\", \"packagetype\": \"bdist_wheel\", \"requires_python\": null, \"size\": 90585, \"upload_time_iso_8601\": \"2020-11-23T03:59:13.410020Z\", \"url\": \"https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl\", \"yanked\": false}, \"environment\": \"/opt/venv\", \"package\": \"pyserial\", \"scope\": \"publisher_artifact_not_installed_or_api_compatibility\", \"source_url\": \"https://pypi.org/pypi/pyserial/3.5/json\", \"version\": \"3.5\"}"
+              }
+            ]
+          },
+          {
+            "obligation_id": "ad98643047a064fc2b3a6be2e07d45bd52b1f2b51c5ccbfe98708b88b9e85c10",
+            "action": "step:install-pyserial-for-serial-module",
+            "mechanism": "supply_provider",
+            "consumer_identity": "serial module for serial-port access at masterflex.py:3, reached via calibration_tests import chain",
+            "provider_identity": "pyserial 3.5 wheel contains serial/__init__.py exporting Serial with platform-specific implementation",
+            "reason": "calibration_tests.py triggers the same import chain through pylabrobot/pumps/__init__.py line 5 to masterflex.py:3; installing pyserial into the same /opt/venv/bin/python site-packages resolves the identical ModuleNotFoundError",
+            "consumer_evidence": [
+              {
+                "evidence_id": "consumer:ad98643047a064fc2b3a6be2e07d45bd52b1f2b51c5ccbfe98708b88b9e85c10",
+                "quote": "ImportError while importing test module '/workspace/pylabrobot/pumps/calibration_tests.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.9/importlib/__init__.py:127: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\npylabrobot/pumps/__init__.py:5: in <module>\n    from .cole_parmer import Masterflex\npylabrobot/pumps/cole_parmer/__init__.py:1: in <module>\n    from .masterflex import Masterflex\npylabrobot/pumps/cole_parmer/masterflex.py:3: in <module>\n    import serial # type: ignore\nE   ModuleNotFoundError: No module named 'serial'"
+              }
+            ],
+            "provider_evidence": [
+              {
+                "evidence_id": "085e6c3b263590fb8746c32bc6c575f266f03e8962f3adb360be40d8f76a5160",
+                "quote": "(\\\"Sorry: no implementation for your platform ('{}') available\\\".format(os.name))\\n36: \\n37: \\n38: protocol_handler_packages = [\\n39:     'serial.urlhandler',\\n40: ]\\n41: \\n42: \\n43: def serial_for_url(url, *args, **kwargs):\\n44:     \\\"\\\"\\\"\\\\\\n45:     Get an instance of the Serial class, depending on port/url. The port is not\\n46:     opened when the keyword parameter 'do_not_open' is true, by default it\\n47:     is. All other parameters are directly passed to the __init__ method when\\n48:     the port is instantiated.\\n49: \\n50:     The list of package names that is searched for protocol handlers is kept in\\n51:     ``protocol_handler_packages``.\\n52: \\n53:     e.g. we want to support a URL ``foobar://``. A module\\n54:     ``my_handlers.protocol_foobar`` is provided by the user. Then\\n55:     ``protocol_handler_packages.append(\\\"my_handlers\\\")`` would extend the search\\n56:     path so that ``serial_for_url(\\\"foobar://\\\"))`` would work.\\n57:     \\\"\\\"\\\"\\n58:     # check and remove extra parameter to not confuse the Serial class\\n59:     do_open = not kwargs.pop('do_not_open', False)\\n60:     # the default is to use the native implementation\\n61:     klass = Serial\\n62:     try:\\n63:         url_lowercase = url.lower()\\n64:     except AttributeError:\\n65:         # it's not a string, use default\\n66:         pass\\n67:     else:\\n68:         # if it is an URL, try to import the handler module from the list of possible packages\\n69:         if '://' in url_lowercase:\\n70:             protocol = url_lowercase.split('://', 1)[0]\\n71:             module_name = '.protocol_{}'.format(protocol)\\n72:             for package_name in protocol_handler_packages:\\n73:                 try:\\n74:                     importlib.import_module(package_name)\\n75:                     handler_module = importlib.import_module(module_name, package_name)\\n76:                 except ImportError:\\n77:                     continue\\n78:                 else:\\n79:                     if hasattr(handler_module, 'serial_class_for_url'):\\n80:                         url, klass = handler_module.serial_class_for_url(url)\\n81:                     else:\\n82:                         klass = handler_module.Serial\\n83:                     break\\n84:             else:\\n85:                 raise ValueError('invalid URL, protocol {!r} not known'.format(protocol))\\n86:     # instantiate and open when desired\\n87:     instance = klass(None, *args, **kwargs)\\n88:     instance.port = url\\n89:     if do_open:\\n90:         instance.open()\\n91:     return instance\", \"total_lines\": 91, \"truncated\": false}, \"source_url\": \"https://pypi.org/pypi/pyserial/3.5/json\", \"version\": \"3.5\", \"wheel_tags\": [\"py2-none-any\", \"py3-none-any\"]}"
+              },
+              {
+                "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+                "quote": "{\"artifact\": {\"digests\": {\"blake2b_256\": \"07bc587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558\", \"md5\": \"b6b182ebaf20199e9788214cae349df4\", \"sha256\": \"c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0\"}, \"filename\": \"pyserial-3.5-py2.py3-none-any.whl\", \"packagetype\": \"bdist_wheel\", \"requires_python\": null, \"size\": 90585, \"upload_time_iso_8601\": \"2020-11-23T03:59:13.410020Z\", \"url\": \"https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl\", \"yanked\": false}, \"environment\": \"/opt/venv\", \"package\": \"pyserial\", \"scope\": \"publisher_artifact_not_installed_or_api_compatibility\", \"source_url\": \"https://pypi.org/pypi/pyserial/3.5/json\", \"version\": \"3.5\"}"
+              }
+            ]
+          },
+          {
+            "obligation_id": "3246c2ea2d9a1b85edfb6d584e0ca71d253797ac1ff3ce2906c5dcf7e53067f4",
+            "action": "step:install-pyserial-for-serial-module",
+            "mechanism": "supply_provider",
+            "consumer_identity": "serial module for serial-port access at masterflex.py:3, reached via pump_tests import chain",
+            "provider_identity": "pyserial 3.5 distribution provides serial/__init__.py with Serial class import from serial.serialposix",
+            "reason": "pump_tests.py triggers the same masterflex.py:3 import serial; the installed pyserial package supplies the serial module path expected by this consumer in the failing interpreter",
+            "consumer_evidence": [
+              {
+                "evidence_id": "consumer:3246c2ea2d9a1b85edfb6d584e0ca71d253797ac1ff3ce2906c5dcf7e53067f4",
+                "quote": "ImportError while importing test module '/workspace/pylabrobot/pumps/pump_tests.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.9/importlib/__init__.py:127: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\npylabrobot/pumps/__init__.py:5: in <module>\n    from .cole_parmer import Masterflex\npylabrobot/pumps/cole_parmer/__init__.py:1: in <module>\n    from .masterflex import Masterflex\npylabrobot/pumps/cole_parmer/masterflex.py:3: in <module>\n    import serial # type: ignore\nE   ModuleNotFoundError: No module named 'serial'"
+              }
+            ],
+            "provider_evidence": [
+              {
+                "evidence_id": "085e6c3b263590fb8746c32bc6c575f266f03e8962f3adb360be40d8f76a5160",
+                "quote": "(\\\"Sorry: no implementation for your platform ('{}') available\\\".format(os.name))\\n36: \\n37: \\n38: protocol_handler_packages = [\\n39:     'serial.urlhandler',\\n40: ]\\n41: \\n42: \\n43: def serial_for_url(url, *args, **kwargs):\\n44:     \\\"\\\"\\\"\\\\\\n45:     Get an instance of the Serial class, depending on port/url. The port is not\\n46:     opened when the keyword parameter 'do_not_open' is true, by default it\\n47:     is. All other parameters are directly passed to the __init__ method when\\n48:     the port is instantiated.\\n49: \\n50:     The list of package names that is searched for protocol handlers is kept in\\n51:     ``protocol_handler_packages``.\\n52: \\n53:     e.g. we want to support a URL ``foobar://``. A module\\n54:     ``my_handlers.protocol_foobar`` is provided by the user. Then\\n55:     ``protocol_handler_packages.append(\\\"my_handlers\\\")`` would extend the search\\n56:     path so that ``serial_for_url(\\\"foobar://\\\"))`` would work.\\n57:     \\\"\\\"\\\"\\n58:     # check and remove extra parameter to not confuse the Serial class\\n59:     do_open = not kwargs.pop('do_not_open', False)\\n60:     # the default is to use the native implementation\\n61:     klass = Serial\\n62:     try:\\n63:         url_lowercase = url.lower()\\n64:     except AttributeError:\\n65:         # it's not a string, use default\\n66:         pass\\n67:     else:\\n68:         # if it is an URL, try to import the handler module from the list of possible packages\\n69:         if '://' in url_lowercase:\\n70:             protocol = url_lowercase.split('://', 1)[0]\\n71:             module_name = '.protocol_{}'.format(protocol)\\n72:             for package_name in protocol_handler_packages:\\n73:                 try:\\n74:                     importlib.import_module(package_name)\\n75:                     handler_module = importlib.import_module(module_name, package_name)\\n76:                 except ImportError:\\n77:                     continue\\n78:                 else:\\n79:                     if hasattr(handler_module, 'serial_class_for_url'):\\n80:                         url, klass = handler_module.serial_class_for_url(url)\\n81:                     else:\\n82:                         klass = handler_module.Serial\\n83:                     break\\n84:             else:\\n85:                 raise ValueError('invalid URL, protocol {!r} not known'.format(protocol))\\n86:     # instantiate and open when desired\\n87:     instance = klass(None, *args, **kwargs)\\n88:     instance.port = url\\n89:     if do_open:\\n90:         instance.open()\\n91:     return instance\", \"total_lines\": 91, \"truncated\": false}, \"source_url\": \"https://pypi.org/pypi/pyserial/3.5/json\", \"version\": \"3.5\", \"wheel_tags\": [\"py2-none-any\", \"py3-none-any\"]}"
+              },
+              {
+                "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+                "quote": "{\"artifact\": {\"digests\": {\"blake2b_256\": \"07bc587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558\", \"md5\": \"b6b182ebaf20199e9788214cae349df4\", \"sha256\": \"c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0\"}, \"filename\": \"pyserial-3.5-py2.py3-none-any.whl\", \"packagetype\": \"bdist_wheel\", \"requires_python\": null, \"size\": 90585, \"upload_time_iso_8601\": \"2020-11-23T03:59:13.410020Z\", \"url\": \"https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl\", \"yanked\": false}, \"environment\": \"/opt/venv\", \"package\": \"pyserial\", \"scope\": \"publisher_artifact_not_installed_or_api_compatibility\", \"source_url\": \"https://pypi.org/pypi/pyserial/3.5/json\", \"version\": \"3.5\"}"
+              }
+            ]
+          }
+        ],
+        "branches": []
+      },
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "step:install-pyserial-for-serial-module",
+        "failure_ref": "collect:0",
+        "evidence_quote": "E   ModuleNotFoundError: No module named 'serial'",
+        "mechanism": "The command installs pyserial into /opt/venv/bin/python's site-packages via pip --python. pyserial 3.5 ships serial/__init__.py which conditionally imports serial.serialposix.Serial on posix; this places the serial module on the interpreter's search path so masterflex.py:3 resolves it.",
+        "prediction": "The original test run will complete collection for the three pumps modules without the serial ModuleNotFoundError, allowing the remaining 289 tests to execute."
+      }
+    },
+    "correction": {
+      "path": "/causal_assessment/providers/0/provider_evidence/1",
+      "failure": "role_or_owner_unavailable",
+      "message": "invalid citation (role_or_owner_unavailable) for c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+      "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+      "allowed_roles": [
+        "provider"
+      ],
+      "required_role": "provider",
+      "environment": "/opt/venv/bin/python",
+      "quote_length": 765,
+      "max_quote_length": 4000,
+      "available_roles": [
+        "intervention"
+      ],
+      "valid_text_indices": [],
+      "exact_texts": [],
+      "errors": [
+        {
+          "path": "/causal_assessment/providers/0/provider_evidence/1",
+          "failure": "role_or_owner_unavailable",
+          "message": "invalid citation (role_or_owner_unavailable) for c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+          "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_role": "provider",
+          "environment": "/opt/venv/bin/python",
+          "quote_length": 765,
+          "max_quote_length": 4000,
+          "available_roles": [
+            "intervention"
+          ],
+          "valid_text_indices": [],
+          "exact_texts": []
+        },
+        {
+          "path": "/causal_assessment/providers/1/provider_evidence/1",
+          "failure": "role_or_owner_unavailable",
+          "message": "invalid citation (role_or_owner_unavailable) for c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+          "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_role": "provider",
+          "environment": "/opt/venv/bin/python",
+          "quote_length": 765,
+          "max_quote_length": 4000,
+          "available_roles": [
+            "intervention"
+          ],
+          "valid_text_indices": [],
+          "exact_texts": []
+        },
+        {
+          "path": "/causal_assessment/providers/2/provider_evidence/1",
+          "failure": "role_or_owner_unavailable",
+          "message": "invalid citation (role_or_owner_unavailable) for c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+          "evidence_id": "c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1",
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_role": "provider",
+          "environment": "/opt/venv/bin/python",
+          "quote_length": 765,
+          "max_quote_length": 4000,
+          "available_roles": [
+            "intervention"
+          ],
+          "valid_text_indices": [],
+          "exact_texts": []
+        }
+      ],
+      "review_id": "6fe628c150c171a0167e69010d705b70874bad6d541dde4469f2f6b05471791e",
+      "required_provider_obligation_ids": [
+        "8835fcf63de378e3ae6dd98a8f8a388ea17289d2cf7f945d0b78eb2694307317",
+        "ad98643047a064fc2b3a6be2e07d45bd52b1f2b51c5ccbfe98708b88b9e85c10",
+        "3246c2ea2d9a1b85edfb6d584e0ca71d253797ac1ff3ce2906c5dcf7e53067f4"
+      ],
+      "required_branch_record_ids": [],
+      "allowed_changed_actions": [
+        "step:install-pyserial-for-serial-module",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:bootstrap-pip",
+        "retained:configure-debian-https",
+        "retained:controller-artifact-tools",
+        "retained:controller-ensure-pytest",
+        "retained:controller-verify-python",
+        "retained:create-project-env",
+        "retained:install-evidence-system-tools",
+        "retained:install-project",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-build-wheels",
+        "retained:prepare-native-build-prerequisites"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "causal_assessment: invalid citation (role_or_owner_unavailable) for c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1 (3 errors; correct all listed paths)",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "6fe628c150c171a0167e69010d705b70874bad6d541dde4469f2f6b05471791e",
+        "error": "causal_assessment: invalid citation (role_or_owner_unavailable) for c2f4ec77df17cc11a75213d2540e66c5900ab2c7e5570fcb817fa7cdd62dbed1 (3 errors; correct all listed paths)",
+        "paths": [
+          "/causal_assessment/providers/0/provider_evidence/1",
+          "/causal_assessment/providers/1/provider_evidence/1",
+          "/causal_assessment/providers/2/provider_evidence/1"
+        ]
+      }
+    ],
+    "review_id": "6fe628c150c171a0167e69010d705b70874bad6d541dde4469f2f6b05471791e",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}

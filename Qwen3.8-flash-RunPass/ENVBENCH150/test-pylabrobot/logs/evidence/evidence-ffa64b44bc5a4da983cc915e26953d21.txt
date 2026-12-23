@@ -1,0 +1,402 @@
+{
+  "proposal": {
+    "rationale": "The Python `hid` package (1.0.9) is installed as part of extras_dev (via `pip install -e '.[dev]'`) but its native HIDAPI shared library dependency is absent from the Debian bookworm system. At import time, `hid/__init__.py` line 31 raises ImportError after ctypes cannot locate `libhidapi-hidraw.so`, `libhidapi-libusb.so`, or equivalent. Although `inheco.py` wraps the import in `try/except ImportError`, the installed provider's initialization failure leaves the dependency scope incomplete. Installing the native HIDAPI runtime library (`libhidapi-dev`, which pulls in the shared `.so` files) resolves this unresolved_import_failure_scope for the `hid` provider at `/opt/venv/bin/python`.",
+    "addresses": [
+      "provider_initialization:hid@/opt/venv/bin/python"
+    ],
+    "append_steps": [
+      {
+        "id": "install-hidapi-native-library",
+        "command": "apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends libhidapi-dev",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "behavior_reviews": []
+  },
+  "candidate": {
+    "python_version": "3.9",
+    "manager": "pip",
+    "rationale": "The Python `hid` package (1.0.9) is installed as part of extras_dev (via `pip install -e '.[dev]'`) but its native HIDAPI shared library dependency is absent from the Debian bookworm system. At import time, `hid/__init__.py` line 31 raises ImportError after ctypes cannot locate `libhidapi-hidraw.so`, `libhidapi-libusb.so`, or equivalent. Although `inheco.py` wraps the import in `try/except ImportError`, the installed provider's initialization failure leaves the dependency scope incomplete. Installing the native HIDAPI runtime library (`libhidapi-dev`, which pulls in the shared `.so` files) resolves this unresolved_import_failure_scope for the `hid` provider at `/opt/venv/bin/python`.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends make && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends make) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends make))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[dev]'",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '9']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-pyserial-for-serial-module",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pyserial",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-hidapi-native-library",
+        "command": "apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends libhidapi-dev",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "make test # run test on the latest version",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry CONTRIBUTING.md: make test # run test on the latest version"
+    ]
+  },
+  "review": {
+    "review_id": "13653567770353d39fe91a11ee8d5459e731d3d2d2521a68cf18f30a582d8528",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale"
+    ],
+    "reviewed_actions": [
+      "step:install-evidence-system-tools",
+      "step:prepare-native-build-prerequisites",
+      "step:install-hidapi-native-library",
+      "step_order"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.rationale",
+        "quote": "Installing the native HIDAPI runtime library (`libhidapi-dev`, which pulls in the shared `.so` files) resolves this unresolved_import_failure_scope",
+        "action": "step:install-hidapi-native-library",
+        "reason": "The Debian package libhidapi-dev is claimed to install the specific shared objects (libhidapi-hidraw.so, libhidapi-libusb.so) listed in the ImportError, but no observations.native_dependencies or package-index evidence independently confirms that --no-install-recommends still pulls in the runtime .so files. The semantic provider→library link is plausible (standard Debian naming) but unverified from the supplied observations."
+      }
+    ],
+    "causal_assessment": {
+      "providers": [
+        {
+          "obligation_id": "d9c31841c88c2242f232358be086b310da8ca4aa2c69489f63361a5d7089d1d2",
+          "action": "step:install-hidapi-native-library",
+          "mechanism": "supply_provider",
+          "consumer_identity": "The hid module (pyhidapi 1.0.9) initialization at /opt/venv/bin/python requires native libhidapi shared libraries loaded via ctypes; hid/__init__.py line 31 raises ImportError when they are absent.",
+          "provider_identity": "Debian system package libhidapi-dev, whose runtime dependencies (libhidapi-hidraw0 / libhidapi-libusb0) install the libhidapi-hidraw.so and libhidapi-libusb.so shared objects named in the ImportError.",
+          "reason": "The action installs libhidapi-dev at the system level via apt-get, making the shared .so files available in the default library path that ctypes searches from /opt/venv/bin/python (base_prefix /usr/local). This directly addresses the missing-library cause identified at the recorded import site.",
+          "consumer_evidence": [
+            {
+              "evidence_id": "consumer:d9c31841c88c2242f232358be086b310da8ca4aa2c69489f63361a5d7089d1d2",
+              "quote": "Traceback (most recent call last):\n  File \"/workspace/pylabrobot/heating_shaking/inheco.py\", line 7, in <module>\n    import hid  # type: ignore\n  File \"/opt/venv/lib/python3.9/site-packages/hid/__init__.py\", line 31, in <module>\n    raise ImportError(error)\nImportError: Unable to load any of the following libraries:libhidapi-hidraw.so libhidapi-hidraw.so.0 libhidapi-libusb.so libhidapi-libusb.so.0 libhidapi-iohidmanager.so libhidapi-iohidmanager.so.0 libhidapi.dylib hidapi.dll libhidapi-0.dll\n"
+            }
+          ],
+          "provider_evidence": [
+            {
+              "evidence_id": "archive:087413ebcbb91da53b870b1415964d674cd99627c69307258f0aa44dfe976b74",
+              "quote": "1: {\n2:   \"evidence_kind\": \"failed_import\",\n3:   \"phase\": \"collection\",\n4:   \"module\": \"hid\",\n5:   \"full_module\": \"hid\",\n6:   \"operation\": \"IMPORT_NAME\",\n7:   \"symbol\": null,\n8:   \"importer\": \"pylabrobot/heating_shaking/inheco.py\",\n9:   \"line\": 7,\n10:   \"python\": \"/opt/venv/bin/python\",\n11:   \"import_runtime\": {\n12:     \"python\": \"/opt/venv/bin/python\",\n13:     \"prefix\": \"/opt/venv\",\n14:     \"base_prefix\": \"/usr/local\"\n15:   },\n16:   \"session\": {"
+            }
+          ]
+        }
+      ],
+      "branches": []
+    },
+    "experiment": {
+      "prediction": "After apt-get install -y --no-install-recommends libhidapi-dev, the hid package initialization will locate the native .so files and import hid will succeed (USE_IDE=True in inheco.py). The original suite (make test) should still collect 315 tests and report 307 passed / 8 skipped / 0 failed / 0 errors, since no executed test calls InhecoThermoShake.setup(). Remaining uncertainty: whether the exact shared-object names in the Debian package resolve to the ctypes search on this bookworm image with --no-install-recommends.",
+      "validation": "original_full_suite"
+    }
+  },
+  "review_id": "13653567770353d39fe91a11ee8d5459e731d3d2d2521a68cf18f30a582d8528",
+  "correction": {
+    "path": "/causal_assessment/providers/0/reason",
+    "failure": "wrong_discovery_provider",
+    "message": "Explain the effect on this observed provider",
+    "module": "hid",
+    "errors": [
+      {
+        "path": "/causal_assessment/providers/0/reason",
+        "failure": "wrong_discovery_provider",
+        "message": "Explain the effect on this observed provider",
+        "module": "hid"
+      },
+      {
+        "path": "/causal_assessment/providers/0/provider_evidence/0",
+        "failure": "role_or_owner_unavailable",
+        "message": "invalid citation (role_or_owner_unavailable) for archive:087413ebcbb91da53b870b1415964d674cd99627c69307258f0aa44dfe976b74",
+        "evidence_id": "archive:087413ebcbb91da53b870b1415964d674cd99627c69307258f0aa44dfe976b74",
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_role": "provider",
+        "environment": "/opt/venv/bin/python",
+        "quote_length": 450,
+        "max_quote_length": 4000,
+        "available_roles": [
+          "intervention"
+        ],
+        "valid_text_indices": [],
+        "exact_texts": []
+      },
+      {
+        "path": "/causal_assessment/providers/0/provider_evidence",
+        "failure": "missing_required_evidence_role",
+        "message": "requires exact owner-bound provider evidence",
+        "environment": "/opt/venv/bin/python",
+        "missing_roles": [
+          "provider"
+        ],
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_roles": [
+          "provider"
+        ],
+        "min_citations": 1,
+        "max_citations": 4
+      }
+    ],
+    "review_id": "13653567770353d39fe91a11ee8d5459e731d3d2d2521a68cf18f30a582d8528",
+    "required_provider_obligation_ids": [
+      "d9c31841c88c2242f232358be086b310da8ca4aa2c69489f63361a5d7089d1d2"
+    ],
+    "required_branch_record_ids": [],
+    "allowed_changed_actions": [
+      "step:install-evidence-system-tools",
+      "step:install-hidapi-native-library",
+      "step:prepare-native-build-prerequisites",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:configure-debian-https",
+      "retained:controller-artifact-tools",
+      "retained:prepare-build-wheel-directory"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "3f9f0842852d3301f589f5869cf169fae7bf1ea8dbd641eb1bfa062bbaa75a8d",
+      "candidate_plan_sha256": "f30ed21381bdcb11d54576fbf3c74abf62b64285a80dcdf664218a496b09168e",
+      "proposal_sha256": "47fad1f37d0b799c781dfdef04290f97dccb5fef9578d78993b5a9c87f526550"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "13653567770353d39fe91a11ee8d5459e731d3d2d2521a68cf18f30a582d8528",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale"
+      ],
+      "reviewed_actions": [
+        "step:install-evidence-system-tools",
+        "step:prepare-native-build-prerequisites",
+        "step:install-hidapi-native-library",
+        "step_order"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.rationale",
+          "quote": "Installing the native HIDAPI runtime library (`libhidapi-dev`, which pulls in the shared `.so` files) resolves this unresolved_import_failure_scope",
+          "action": "step:install-hidapi-native-library",
+          "reason": "The Debian package libhidapi-dev is claimed to install the specific shared objects (libhidapi-hidraw.so, libhidapi-libusb.so) listed in the ImportError, but no observations.native_dependencies or package-index evidence independently confirms that --no-install-recommends still pulls in the runtime .so files. The semantic provider→library link is plausible (standard Debian naming) but unverified from the supplied observations."
+        }
+      ],
+      "causal_assessment": {
+        "providers": [
+          {
+            "obligation_id": "d9c31841c88c2242f232358be086b310da8ca4aa2c69489f63361a5d7089d1d2",
+            "action": "step:install-hidapi-native-library",
+            "mechanism": "supply_provider",
+            "consumer_identity": "The hid module (pyhidapi 1.0.9) initialization at /opt/venv/bin/python requires native libhidapi shared libraries loaded via ctypes; hid/__init__.py line 31 raises ImportError when they are absent.",
+            "provider_identity": "Debian system package libhidapi-dev, whose runtime dependencies (libhidapi-hidraw0 / libhidapi-libusb0) install the libhidapi-hidraw.so and libhidapi-libusb.so shared objects named in the ImportError.",
+            "reason": "The action installs libhidapi-dev at the system level via apt-get, making the shared .so files available in the default library path that ctypes searches from /opt/venv/bin/python (base_prefix /usr/local). This directly addresses the missing-library cause identified at the recorded import site.",
+            "consumer_evidence": [
+              {
+                "evidence_id": "consumer:d9c31841c88c2242f232358be086b310da8ca4aa2c69489f63361a5d7089d1d2",
+                "quote": "Traceback (most recent call last):\n  File \"/workspace/pylabrobot/heating_shaking/inheco.py\", line 7, in <module>\n    import hid  # type: ignore\n  File \"/opt/venv/lib/python3.9/site-packages/hid/__init__.py\", line 31, in <module>\n    raise ImportError(error)\nImportError: Unable to load any of the following libraries:libhidapi-hidraw.so libhidapi-hidraw.so.0 libhidapi-libusb.so libhidapi-libusb.so.0 libhidapi-iohidmanager.so libhidapi-iohidmanager.so.0 libhidapi.dylib hidapi.dll libhidapi-0.dll\n"
+              }
+            ],
+            "provider_evidence": [
+              {
+                "evidence_id": "archive:087413ebcbb91da53b870b1415964d674cd99627c69307258f0aa44dfe976b74",
+                "quote": "1: {\n2:   \"evidence_kind\": \"failed_import\",\n3:   \"phase\": \"collection\",\n4:   \"module\": \"hid\",\n5:   \"full_module\": \"hid\",\n6:   \"operation\": \"IMPORT_NAME\",\n7:   \"symbol\": null,\n8:   \"importer\": \"pylabrobot/heating_shaking/inheco.py\",\n9:   \"line\": 7,\n10:   \"python\": \"/opt/venv/bin/python\",\n11:   \"import_runtime\": {\n12:     \"python\": \"/opt/venv/bin/python\",\n13:     \"prefix\": \"/opt/venv\",\n14:     \"base_prefix\": \"/usr/local\"\n15:   },\n16:   \"session\": {"
+              }
+            ]
+          }
+        ],
+        "branches": []
+      },
+      "experiment": {
+        "prediction": "After apt-get install -y --no-install-recommends libhidapi-dev, the hid package initialization will locate the native .so files and import hid will succeed (USE_IDE=True in inheco.py). The original suite (make test) should still collect 315 tests and report 307 passed / 8 skipped / 0 failed / 0 errors, since no executed test calls InhecoThermoShake.setup(). Remaining uncertainty: whether the exact shared-object names in the Debian package resolve to the ctypes search on this bookworm image with --no-install-recommends.",
+        "validation": "original_full_suite"
+      }
+    },
+    "correction": {
+      "path": "/causal_assessment/providers/0/reason",
+      "failure": "wrong_discovery_provider",
+      "message": "Explain the effect on this observed provider",
+      "module": "hid",
+      "errors": [
+        {
+          "path": "/causal_assessment/providers/0/reason",
+          "failure": "wrong_discovery_provider",
+          "message": "Explain the effect on this observed provider",
+          "module": "hid"
+        },
+        {
+          "path": "/causal_assessment/providers/0/provider_evidence/0",
+          "failure": "role_or_owner_unavailable",
+          "message": "invalid citation (role_or_owner_unavailable) for archive:087413ebcbb91da53b870b1415964d674cd99627c69307258f0aa44dfe976b74",
+          "evidence_id": "archive:087413ebcbb91da53b870b1415964d674cd99627c69307258f0aa44dfe976b74",
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_role": "provider",
+          "environment": "/opt/venv/bin/python",
+          "quote_length": 450,
+          "max_quote_length": 4000,
+          "available_roles": [
+            "intervention"
+          ],
+          "valid_text_indices": [],
+          "exact_texts": []
+        },
+        {
+          "path": "/causal_assessment/providers/0/provider_evidence",
+          "failure": "missing_required_evidence_role",
+          "message": "requires exact owner-bound provider evidence",
+          "environment": "/opt/venv/bin/python",
+          "missing_roles": [
+            "provider"
+          ],
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_roles": [
+            "provider"
+          ],
+          "min_citations": 1,
+          "max_citations": 4
+        }
+      ],
+      "review_id": "13653567770353d39fe91a11ee8d5459e731d3d2d2521a68cf18f30a582d8528",
+      "required_provider_obligation_ids": [
+        "d9c31841c88c2242f232358be086b310da8ca4aa2c69489f63361a5d7089d1d2"
+      ],
+      "required_branch_record_ids": [],
+      "allowed_changed_actions": [
+        "step:install-evidence-system-tools",
+        "step:install-hidapi-native-library",
+        "step:prepare-native-build-prerequisites",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:configure-debian-https",
+        "retained:controller-artifact-tools",
+        "retained:prepare-build-wheel-directory"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "causal_assessment: Explain the effect on this observed provider (3 errors; correct all listed paths)",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "13653567770353d39fe91a11ee8d5459e731d3d2d2521a68cf18f30a582d8528",
+        "error": "causal_assessment: Explain the effect on this observed provider (3 errors; correct all listed paths)",
+        "paths": [
+          "/causal_assessment/providers/0/reason",
+          "/causal_assessment/providers/0/provider_evidence/0",
+          "/causal_assessment/providers/0/provider_evidence"
+        ]
+      }
+    ],
+    "review_id": "13653567770353d39fe91a11ee8d5459e731d3d2d2521a68cf18f30a582d8528",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}
