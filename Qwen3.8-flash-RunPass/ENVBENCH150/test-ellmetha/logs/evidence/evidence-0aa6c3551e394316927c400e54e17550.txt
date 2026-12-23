@@ -1,0 +1,70 @@
+{
+  "rationale": "Django 4.2.6's MySQL backend raises NotSupportedError because the provisioned MySQL server is 5.7.44 while Django requires MySQL 8+. The verified candidate mysql:8.0 (sha256:7dcddc01...) satisfies this requirement. The service_contract_reviews confirm the image:8.0 entrypoint, user handling, and readiness probe are compatible with the existing recipe.",
+  "addresses": [
+    "service_runtime:mysql"
+  ],
+  "service_updates": [
+    {
+      "name": "mysql",
+      "image": "mysql:8.0"
+    }
+  ],
+  "service_diagnoses": [],
+  "service_contract_reviews": [
+    {
+      "name": "mysql",
+      "image": "mysql:8.0",
+      "aspects": {
+        "startup": {
+          "reason": "The docker-entrypoint.sh script calls mysqld --initialize-insecure to create the data directory, then creates the database specified by MYSQL_DATABASE (machina_test) via CREATE DATABASE IF NOT EXISTS. The entrypoint command is mysqld with no custom command override needed.",
+          "evidence": [
+            {
+              "source_id": "image_file-698e3c6fc02a59d3",
+              "quote": "docker_init_database_dir() {\n\tmysql_note \"Initializing database files\"\n\t\"$@\" --initialize-insecure --default-time-zone=SYSTEM --autocommit=1"
+            }
+          ]
+        },
+        "user": {
+          "reason": "Image config user is empty (root), and docker-entrypoint.sh chowns data directories to the mysql user when running as uid 0. The mysql user (uid 999) exists in the image. With MYSQL_ALLOW_EMPTY_PASSWORD and empty MYSQL_ROOT_PASSWORD, the entrypoint uses --initialize-insecure creating passwordless root@localhost.",
+          "evidence": [
+            {
+              "source_id": "image_file-698e3c6fc02a59d3",
+              "quote": "if [ \"$user\" = \"0\" ]; then\n\t\t# this will cause less disk access than `chown -R`\n\t\tfind \"${!dirs[@]}\" \\! -user mysql -exec chown --no-dereference mysql '{}' +\n\tfi"
+            }
+          ]
+        },
+        "readiness": {
+          "reason": "The entrypoint script uses mysqladmin shutdown -uroot --socket=${SOCKET} during init, confirming mysqladmin is present and can communicate with mysqld over the unix socket. The existing recipe readiness probe mysqladmin ping uses the same mechanism.",
+          "evidence": [
+            {
+              "source_id": "image_file-698e3c6fc02a59d3",
+              "quote": "if ! mysqladmin --defaults-extra-file=<( _mysql_passfile ) shutdown -uroot --socket=\"${SOCKET}\"; then\n\t\tmysql_error \"Unable to shut down server.\"\n\tfi"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "behavior_reviews": [
+    {
+      "behavior_id": "behavior:45dcde618e019857",
+      "status": "planned",
+      "failure_refs": [
+        "run:0"
+      ],
+      "hypothesis": "Django 4.2.6 check_database_version_supported raises NotSupportedError for MySQL 5.7.44. Upgrading the MySQL service to 8.0 satisfies the version requirement, allowing all database-dependent tests to proceed past setup.",
+      "prediction": "The NotSupportedError is eliminated; 442 tests that previously errored in setup will proceed to execute their actual test logic. The remaining 20 passing tests and any new failures from test logic remain to be observed.",
+      "target_python": "/opt/venv/bin/python"
+    }
+  ],
+  "env_updates": {},
+  "replace_steps": [],
+  "append_steps": [],
+  "test_updates": {},
+  "dependency_updates": [],
+  "resolver_updates": [],
+  "tool_dependency_updates": [],
+  "dependency_replacements": [],
+  "artifact_updates": [],
+  "service_hypotheses": []
+}
