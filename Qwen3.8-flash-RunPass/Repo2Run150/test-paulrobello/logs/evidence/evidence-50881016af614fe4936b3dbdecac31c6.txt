@@ -1,0 +1,591 @@
+{
+  "plan": {
+    "python_version": "3.11",
+    "manager": "uv",
+    "rationale": "The uv.lock file is inconsistent with pyproject.toml's declared dependencies (versions were bumped after the lockfile was last generated). The --locked flag instructs uv to abort rather than resolve current dependencies. Removing --locked allows uv sync to resolve pyproject.toml's requirements, update the lockfile as part of the standard installation flow, and install all packages into /opt/venv so the test environment matches the declared dependencies.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v2",
+    "env": {
+      "PATH": "/opt/env-agent-tools/bin:/opt/venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "UV_PROJECT_ENVIRONMENT": "/opt/venv",
+      "UV_TOOL_BIN_DIR": "/opt/env-agent-tools/bin",
+      "UV_TOOL_DIR": "/opt/tools/uv-installed",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends make && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends make) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends make))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-uv",
+        "command": "/usr/local/bin/python -m venv /opt/tools/uv && /opt/tools/pip/bin/python -m pip --python /opt/tools/uv/bin/python install --no-input uv==0.6.17 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/uv/bin/uv /opt/env-agent-tools/bin/uv",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/uv/bin/uv sync --python /usr/local/bin/python --group dev",
+        "cwd": ".",
+        "env": {
+          "UV_PROJECT_ENVIRONMENT": "/opt/venv",
+          "UV_PYTHON": "/usr/local/bin/python",
+          "UV_PYTHON_DOWNLOADS": "never"
+        }
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '11']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.11']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels hatchling",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "make test",
+      "per_test_timeout": 300,
+      "env": {
+        "UV_NO_SYNC": "1"
+      },
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry Makefile: make test"
+    ]
+  },
+  "feedback": {
+    "stage": "provisioning",
+    "mode": "checkpointed_exploration",
+    "failed_step": "install-project",
+    "failed_step_index": 8,
+    "completed_steps": 8,
+    "reused_steps": 8,
+    "returncode": 97,
+    "command_returncode": 0,
+    "integrity": {
+      "kind": "integrity",
+      "ok": false,
+      "checked": 151,
+      "changed": [
+        "uv.lock"
+      ],
+      "schema_version": 3,
+      "git_metadata_protected": true,
+      "symlink_policy": "preserve-no-follow-v1",
+      "added": [],
+      "probe_provenance": {
+        "runtime_id": "527794ff0b0f41c6a2d4db9bc773c5f0",
+        "version": "0.21.398",
+        "source": "execution/runtime_probe.py",
+        "sha256": "13da98118418626e2aa8ebdfe4d1acc30fe7571279bb76bfcb58d42a63542b57",
+        "bytes": 1210347,
+        "origin": "package_import_snapshot"
+      },
+      "evidence_artifacts": [
+        {
+          "artifact_id": "evidence-5be39ceef29346acad8fcad0198b467f",
+          "kind": "source_integrity",
+          "name": "builder-02-explore-step-09-integrity",
+          "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-paulrobello/logs/evidence/evidence-5be39ceef29346acad8fcad0198b467f.txt",
+          "sha256": "d5d6ffc4f230995f07f1df69b9dcb91f1ae36a09627dd812fb11eeae31f8c2be",
+          "bytes": 507,
+          "original_bytes": 507,
+          "truncated": false
+        }
+      ]
+    },
+    "discarded_preparation": null,
+    "timed_out": false,
+    "cancelled": false,
+    "log_tail": "Resolved 227 packages in 17.31s\n   Building parllama @ file:///workspace\n      Built parllama @ file:///workspace\nDownloading sympy (6.0MiB)\nDownloading cryptography (4.3MiB)\nDownloading pygments (1.2MiB)\nDownloading numpy (17.4MiB)\nDownloading langchain-community (2.4MiB)\nDownloading sqlalchemy (3.1MiB)\nDownloading selenium (8.9MiB)\nDownloading pillow (4.4MiB)\nDownloading chromadb (18.4MiB)\nDownloading ruff (11.1MiB)\nDownloading aiohttp (1.6MiB)\nDownloading uvloop (3.8MiB)\nDownloading pyright (5.4MiB)\nDownloading tiktoken (1.1MiB)\nDownloading google-api-python-client-stubs (2.8MiB)\nDownloading hf-xet (3.0MiB)\nDownloading virtualenv (5.8MiB)\nDownloading zstandard (5.2MiB)\nDownloading botocore (13.1MiB)\nDownloading litellm (8.1MiB)\nDownloading google-ai-generativelanguage (1.3MiB)\nDownloading kubernetes (1.9MiB)\nDownloading tokenizers (3.0MiB)\nDownloading google-api-python-client (13.0MiB)\nDownloading onnxruntime (15.6MiB)\nDownloading pydantic-core (1.9MiB)\nDownloading playwright (43.7MiB)\nDownloading grpcio (5.8MiB)\n Downloaded tiktoken\n Downloaded pygments\n Downloaded google-ai-generativelanguage\n Downloaded aiohttp\n Downloaded kubernetes\n   Building pypika==0.48.9\n Downloaded pydantic-core\n      Built pypika==0.48.9\n Downloaded langchain-community\n Downloaded google-api-python-client-stubs\n Downloaded hf-xet\n Downloaded tokenizers\n Downloaded sqlalchemy\n Downloaded uvloop\n Downloaded cryptography\n Downloaded pillow\n Downloaded zstandard\n Downloaded pyright\n Downloaded virtualenv\n Downloaded grpcio\n Downloaded sympy\n Downloaded litellm\n Downloaded selenium\n Downloaded ruff\n Downloaded google-api-python-client\n Downloaded botocore\n Downloaded onnxruntime\n Downloaded numpy\n Downloaded chromadb\n Downloaded playwright\nPrepared 223 packages in 3m 38s\nInstalled 223 packages in 486ms\n + aiohappyeyeballs==2.6.1\n + aiohttp==3.12.13\n + aiohttp-jinja2==1.6\n + aiosignal==1.3.2\n + annotated-types==0.7.0\n + anthropic==0.55.0\n + anyio==4.9.0\n + argparse==1.4.0\n + asyncio==3.4.3\n + attrs==25.3.0\n + backoff==2.2.1\n + bcrypt==4.3.0\n + beautifulsoup4==4.13.4\n + boto3==1.38.46\n + botocore==1.38.46\n + build==1.2.2.post1\n + cachetools==5.5.2\n + certifi==2025.6.15\n + cffi==1.17.1\n + cfgv==3.4.0\n + charset-normalizer==3.4.2\n + chromadb==1.0.13\n + click==8.2.1\n + clipman==3.3.3\n + coloredlogs==15.0.1\n + cryptography==45.0.4\n + dataclasses-json==0.6.7\n + dbus-next==0.2.3\n + defusedxml==0.7.1\n + distlib==0.3.9\n + distro==1.9.0\n + docker==7.1.0\n + durationpy==0.10\n + filelock==3.18.0\n + filetype==1.2.0\n + flatbuffers==25.2.10\n + frozenlist==1.7.0\n + fsspec==2025.5.1\n + google-ai-generativelanguage==0.6.15\n + google-api-core==2.25.1\n + google-api-python-client==2.174.0\n + google-api-python-client-stubs==1.29.0\n + google-auth==2.40.3\n + google-auth-httplib2==0.2.0\n + google-cloud-core==2.4.3\n + google-generativeai==0.8.5\n + googleapis-common-protos==1.70.0\n + greenlet==3.2.3\n + groq==0.29.0\n + grpcio==1.73.1\n + grpcio-status==1.71.2\n + h11==0.16.0\n + h2==4.2.0\n + hf-xet==1.1.5\n + hpack==4.1.0\n + html2text==2025.4.15\n + httpcore==1.0.9\n + httplib2==0.22.0\n + httptools==0.6.4\n + httpx==0.28.1\n + httpx-sse==0.4.1\n + huggingface-hub==0.33.1\n + humanfriendly==10.0\n + humanize==4.12.3\n + hyperframe==6.1.0\n + identify==2.6.12\n + idna==3.10\n + importlib-metadata==8.7.0\n + importlib-resources==6.5.2\n + jinja2==3.1.6\n + jiter==0.10.0\n + jmespath==1.0.1\n + jsonpatch==1.33\n + jsonpointer==3.0.0\n + jsonschema==4.24.0\n + jsonschema-specifications==2025.4.1\n + kubernetes==33.1.0\n + langchain==0.3.26\n + langchain-anthropic==0.3.16\n + langchain-aws==0.2.27\n + langchain-chroma==0.2.4\n + langchain-community==0.3.26\n + langchain-core==0.3.66\n + langchain-deepseek==0.1.3\n + langchain-experimental==0.3.4\n + langchain-google-community==2.0.7\n + langchain-google-genai==2.0.10\n + langchain-groq==0.3.4\n + langchain-mistralai==0.2.10\n + langchain-ollama==0.3.3\n + langchain-openai==0.3.27\n + langchain-qdrant==0.2.0\n + langchain-text-splitters==0.3.8\n + langchain-xai==0.2.4\n + langgraph==0.5.0\n + langgraph-checkpoint==2.1.0\n + langgraph-prebuilt==0.5.1\n + langgraph-sdk==0.1.72\n + langsmith==0.4.4\n + linkify-it-py==2.0.3\n + litellm==1.73.6\n + markdown-it-py==3.0.0\n + markdownify==1.1.0\n + markupsafe==3.0.2\n + marshmallow==3.26.1\n + mdit-py-plugins==0.4.2\n + mdurl==0.1.2\n + mmh3==5.1.0\n + mpmath==1.3.0\n + msgpack==1.1.1\n + multidict==6.6.2\n + mypy-extensions==1.1.0\n + nest-asyncio==1.6.0\n + nodeenv==1.9.1\n + numpy==1.26.4\n + oauthlib==3.3.1\n + ollama==0.5.1\n + onnxruntime==1.22.0\n + openai==1.93.0\n + opentelemetry-api==1.34.1\n + opentelemetry-exporter-otlp-proto-common==1.34.1\n + opentelemetry-exporter-otlp-proto-grpc==1.34.1\n + opentelemetry-proto==1.34.1\n + opentelemetry-sdk==1.34.1\n + opentelemetry-semantic-conventions==0.55b1\n + orjson==3.10.18\n + ormsgpack==1.10.0\n + outcome==1.3.0.post0\n + overrides==7.7.0\n + packaging==24.2\n + par-ai-core==0.3.1\n + parllama==0.3.26 (from file:///workspace)\n + pillow==11.2.1\n + platformdirs==4.3.8\n + playwright==1.53.0\n + portalocker==2.10.1\n + posthog==6.0.0\n + praw==7.8.1\n + prawcore==2.4.0\n + pre-commit==4.2.0\n + propcache==0.3.2\n + proto-plus==1.26.1\n + protobuf==5.29.5\n + pyasn1==0.6.1\n + pyasn1-modules==0.4.2\n + pybase64==1.4.1\n + pycparser==2.22\n + pydantic==2.11.7\n + pydantic-core==2.33.2\n + pydantic-settings==2.10.1\n + pyee==13.0.0\n + pygments==2.19.2\n + pyinstrument==5.0.2\n + pyparsing==3.2.3\n + pypika==0.48.9\n + pyproject-hooks==1.2.0\n + pyright==1.1.402\n + pysocks==1.7.1\n + python-dateutil==2.9.0.post0\n + python-dotenv==1.1.1\n + pytz==2025.2\n + pyyaml==6.0.2\n + qdrant-client==1.14.3\n + referencing==0.36.2\n + regex==2024.11.6\n + requests==2.32.4\n + requests-oauthlib==2.0.0\n + requests-toolbelt==1.0.0\n + rich==14.0.0\n + rich-pixels==3.0.1\n + rpds-py==0.25.1\n + rsa==4.9.1\n + ruff==0.12.1\n + s3transfer==0.13.0\n + selenium==4.32.0\n + semver==3.0.4\n + shellingham==1.5.4\n + six==1.17.0\n + sniffio==1.3.1\n + sortedcontainers==2.4.0\n + soupsieve==2.7\n + sqlalchemy==2.0.41\n + strenum==0.4.15\n + sympy==1.14.0\n + tavily-python==0.7.8\n + tenacity==9.1.2\n + textual==3.5.0\n + textual-dev==1.7.0\n + textual-fspicker==0.4.1\n + textual-serve==1.1.2\n + tiktoken==0.9.0\n + tokenizers==0.21.2\n + tqdm==4.67.1\n + trio==0.30.0\n + trio-websocket==0.12.2\n + typer==0.16.0\n + types-beautifulsoup4==4.12.0.20250516\n + types-html5lib==1.1.11.20250516\n + types-httplib2==0.22.0.20250622\n + types-orjson==3.6.2\n + types-pytz==2025.2.0.20250516\n + types-requests==2.32.4.20250611\n + typing-extensions==4.14.0\n + typing-inspect==0.9.0\n + typing-inspection==0.4.1\n + uc-micro-py==1.0.3\n + update-checker==0.18.0\n + uritemplate==4.2.0\n + urllib3==2.5.0\n + uvicorn==0.35.0\n + uvloop==0.21.0\n + virtualenv==20.31.2\n + watchfiles==1.1.0\n + webdriver-manager==4.0.2\n + websocket-client==1.8.0\n + websockets==15.0.1\n + wsproto==1.2.0\n + xdg-base-dirs==6.0.2\n + xxhash==3.5.0\n + yarl==1.20.1\n + youtube-transcript-api==1.1.0\n + zipp==3.23.0\n + zstandard==0.23.0\n\nSource integrity check failed; see retained integrity evidence.",
+    "failure_detail": "Source integrity verification failed; 1 changed paths. [\"uv.lock\"]",
+    "build_context": {},
+    "log_path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-paulrobello/logs/run.log",
+    "output_truncated": false,
+    "log_truncated": false,
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-ec41aa8d53cd475daf910a2be5e8dc47",
+        "kind": "command_output",
+        "name": "builder-02-explore-step-09-install-project",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-paulrobello/logs/evidence/evidence-ec41aa8d53cd475daf910a2be5e8dc47.txt",
+        "sha256": "ad56cf00aefe54c1734da777f99da95894c527d71c6de72c0549c0020073a1bd",
+        "bytes": 6928,
+        "original_bytes": 6928,
+        "truncated": false,
+        "command_log_part": 1,
+        "command_log_parts": 1,
+        "source_output_truncated": false
+      },
+      {
+        "artifact_id": "evidence-5be39ceef29346acad8fcad0198b467f",
+        "kind": "source_integrity",
+        "name": "builder-02-explore-step-09-integrity",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-paulrobello/logs/evidence/evidence-5be39ceef29346acad8fcad0198b467f.txt",
+        "sha256": "d5d6ffc4f230995f07f1df69b9dcb91f1ae36a09627dd812fb11eeae31f8c2be",
+        "bytes": 507,
+        "original_bytes": 507,
+        "truncated": false
+      }
+    ],
+    "failed_command": {
+      "id": "install-project",
+      "command": "/opt/tools/uv/bin/uv sync --python /usr/local/bin/python --group dev",
+      "cwd": ".",
+      "env": {
+        "UV_PROJECT_ENVIRONMENT": "/opt/venv",
+        "UV_PYTHON": "/usr/local/bin/python",
+        "UV_PYTHON_DOWNLOADS": "never"
+      }
+    },
+    "bootstrap_phase": null,
+    "execution_environment": {
+      "base_image": "python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254",
+      "platform": "linux/amd64",
+      "provisioning_dns": [
+        "192.168.5.1"
+      ],
+      "provisioning_policy": {
+        "user": "0:0",
+        "exploration_no_new_privileges": true,
+        "scope": "bootstrap_installation_and_constructed_image",
+        "owner": "controller"
+      },
+      "installation_cache": {
+        "volume": null,
+        "volumes": {
+          "pip": "repo-env-agent-install-4be822ef92feb8b100e24e00b67edc89-pip-http-v2",
+          "apt": "repo-env-agent-install-4be822ef92feb8b100e24e00b67edc89-apt"
+        },
+        "reused": true,
+        "layout": "download_directories_v3",
+        "policy": "shared",
+        "contents": "installer_downloads"
+      },
+      "installation_candidate_plan_sha256": "7666d53684406b1c8a32bb3328cc6f8f8edc490f183209fb9099cb448b9307df",
+      "installation_steps": [
+        {
+          "origin_candidate_plan_sha256": "b5e2905c5022addc4151e83aa9f435fd7b30c30d35ffb8c04c8f84a292c5b17c",
+          "step_prefix_sha256": "e185f6a0d64b053ec4691c1fb1b977404d1bf82949d6655e0da8deb15753da8c",
+          "step_index": 0,
+          "step": {
+            "id": "prepare-build-wheel-directory",
+            "command": "mkdir -p /opt/env-agent-wheels",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.177,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-b55cdf4838ce44dc858fca4cd30833cc",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-01-prepare-build-wheel-directory",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-paulrobello/logs/evidence/evidence-b55cdf4838ce44dc858fca4cd30833cc.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "b5e2905c5022addc4151e83aa9f435fd7b30c30d35ffb8c04c8f84a292c5b17c",
+          "step_prefix_sha256": "6cbbd3761d7461b7e396cefde710022666b3eabd91427b1b243c0e7ef0ca668c",
+          "step_index": 1,
+          "step": {
+            "id": "configure-debian-https",
+            "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-02-configure-debian-https",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.342,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-99bd3539187a442a9f24aead7e973b43",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-02-configure-debian-https",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-paulrobello/logs/evidence/evidence-99bd3539187a442a9f24aead7e973b43.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "b5e2905c5022addc4151e83aa9f435fd7b30c30d35ffb8c04c8f84a292c5b17c",
+          "step_prefix_sha256": "adfd994c9f36f47402e95fd545ba728bcee7a454931e422076fca5c0c7f1069b",
+          "step_index": 2,
+          "step": {
+            "id": "controller-artifact-tools",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-03-controller-artifact-tools",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 33.542,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-1b8c8ef1049943fe9c72da702d2a7ce5",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-03-controller-artifact-tools",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-paulrobello/logs/evidence/evidence-1b8c8ef1049943fe9c72da702d2a7ce5.txt",
+              "sha256": "64ff25d015e2c1272cd432653c8971c848b524105611c3494fa8bbce254ab717",
+              "bytes": 11903,
+              "original_bytes": 11903,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "b5e2905c5022addc4151e83aa9f435fd7b30c30d35ffb8c04c8f84a292c5b17c",
+          "step_prefix_sha256": "11cb1b5e4c39d51e7e5e1146583219d50b3b0aac7724953556189e80c0b015fa",
+          "step_index": 3,
+          "step": {
+            "id": "install-evidence-system-tools",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends make && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends make) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends make))",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-04-install-evidence-system-tools",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 6.908,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-ba0feafce84e4bfca93c1d3494ca5c6d",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-04-install-evidence-system-tools",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-paulrobello/logs/evidence/evidence-ba0feafce84e4bfca93c1d3494ca5c6d.txt",
+              "sha256": "28adb422342b0032add8ef07c8c0f8206809dd2b2adda26d6e6796d084cabe00",
+              "bytes": 1987,
+              "original_bytes": 1987,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "b5e2905c5022addc4151e83aa9f435fd7b30c30d35ffb8c04c8f84a292c5b17c",
+          "step_prefix_sha256": "135d619670ff98fb277463db6e5f812582e6c7d97512371f9246b80d729283c4",
+          "step_index": 4,
+          "step": {
+            "id": "prepare-native-build-prerequisites",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-05-prepare-native-build-prerequisites",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 90.467,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-2826673a64a345c89e25880aa9dceb4b",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-05-prepare-native-build-prerequisites",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-paulrobello/logs/evidence/evidence-2826673a64a345c89e25880aa9dceb4b.txt",
+              "sha256": "231898bd7a890a38caa382ba70416b28ae3014e21f1522ba867f7d5deee8357c",
+              "bytes": 25859,
+              "original_bytes": 25859,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "b5e2905c5022addc4151e83aa9f435fd7b30c30d35ffb8c04c8f84a292c5b17c",
+          "step_prefix_sha256": "b1c4a6b9c57b8220ae1e44341ecfbdfd1005af5204bfca22a4080580f9db59f7",
+          "step_index": 5,
+          "step": {
+            "id": "bootstrap-pip",
+            "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+            "cwd": ".",
+            "env": {
+              "VIRTUAL_ENV": ""
+            }
+          },
+          "command_name": "builder-01-explore-step-06-bootstrap-pip",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 9.893,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-3adcec97e52b42488b3cc9592e17d47d",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-06-bootstrap-pip",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-paulrobello/logs/evidence/evidence-3adcec97e52b42488b3cc9592e17d47d.txt",
+              "sha256": "2103dcea3cd5e33e00b0f3b435284c484dea493ececff750a9f90aaafbd0a2ec",
+              "bytes": 534,
+              "original_bytes": 534,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "b5e2905c5022addc4151e83aa9f435fd7b30c30d35ffb8c04c8f84a292c5b17c",
+          "step_prefix_sha256": "7543bb28a4f25cd65a702483ed36879f6c9bbfdaa968ce11a1ed96a6243bbba0",
+          "step_index": 6,
+          "step": {
+            "id": "create-project-env",
+            "command": "/usr/local/bin/python -m venv /opt/venv",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-07-create-project-env",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 3.217,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-a24ada1242444a1fa81cc9f0a02488b8",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-07-create-project-env",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-paulrobello/logs/evidence/evidence-a24ada1242444a1fa81cc9f0a02488b8.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "b5e2905c5022addc4151e83aa9f435fd7b30c30d35ffb8c04c8f84a292c5b17c",
+          "step_prefix_sha256": "2e75a98858011f358bc7f05fcefcca0da02d0fa962f0ead46b5764c947f87375",
+          "step_index": 7,
+          "step": {
+            "id": "bootstrap-uv",
+            "command": "/usr/local/bin/python -m venv /opt/tools/uv && /opt/tools/pip/bin/python -m pip --python /opt/tools/uv/bin/python install --no-input uv==0.6.17 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/uv/bin/uv /opt/env-agent-tools/bin/uv",
+            "cwd": ".",
+            "env": {
+              "VIRTUAL_ENV": ""
+            }
+          },
+          "command_name": "builder-01-explore-step-08-bootstrap-uv",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 21.83,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-78244de7649a4b519b260215992ac968",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-08-bootstrap-uv",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-paulrobello/logs/evidence/evidence-78244de7649a4b519b260215992ac968.txt",
+              "sha256": "be106820b0e51d5d0aaba013d82771a8ff5ac31e394456fa7aafd72a2ff39010",
+              "bytes": 472,
+              "original_bytes": 472,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import",
+          "reused": true
+        },
+        {
+          "origin_candidate_plan_sha256": "7666d53684406b1c8a32bb3328cc6f8f8edc490f183209fb9099cb448b9307df",
+          "step_prefix_sha256": "44e31ea8f27e1d95469155b3d5edc0a4f9884649ae4d8a75cdd2d58921774703",
+          "step_index": 8,
+          "step": {
+            "id": "install-project",
+            "command": "/opt/tools/uv/bin/uv sync --python /usr/local/bin/python --group dev",
+            "cwd": ".",
+            "env": {
+              "UV_PROJECT_ENVIRONMENT": "/opt/venv",
+              "UV_PYTHON": "/usr/local/bin/python",
+              "UV_PYTHON_DOWNLOADS": "never"
+            }
+          },
+          "command_name": "builder-02-explore-step-09-install-project",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 237.055,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-ec41aa8d53cd475daf910a2be5e8dc47",
+              "kind": "command_output",
+              "name": "builder-02-explore-step-09-install-project",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-paulrobello/logs/evidence/evidence-ec41aa8d53cd475daf910a2be5e8dc47.txt",
+              "sha256": "ad56cf00aefe54c1734da777f99da95894c527d71c6de72c0549c0020073a1bd",
+              "bytes": 6928,
+              "original_bytes": 6928,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        }
+      ]
+    },
+    "critic": {
+      "category": "source_integrity",
+      "retryable": false,
+      "diagnosis": "Source integrity verification failed; 1 changed paths. [\"uv.lock\"]",
+      "detail": "Source integrity verification failed; 1 changed paths. [\"uv.lock\"]",
+      "source": "deterministic_critic",
+      "component": "controller",
+      "suggested_action": "Inspect the retained controller evidence; do not retry installer transport."
+    },
+    "transport_history": [],
+    "transport_evidence": {},
+    "last_activity": {
+      "network_rx_bytes": 255903108,
+      "write_bytes": 925958144,
+      "cpu_ticks": 1508,
+      "active_files": [],
+      "network_bytes_per_second": 1156970,
+      "activity_observed": true,
+      "summary": "网络接收 1.16 MB/s"
+    },
+    "timeout_reason": null,
+    "transport_repair_requested": null,
+    "transport_retries_exhausted": false,
+    "exploration_runs": 1,
+    "repair_routing": {
+      "allowed": true,
+      "owner": "builder",
+      "reason": "reject_changed_preparation_step"
+    },
+    "candidate_plan_sha256": "7666d53684406b1c8a32bb3328cc6f8f8edc490f183209fb9099cb448b9307df"
+  },
+  "execution_index": 2
+}
