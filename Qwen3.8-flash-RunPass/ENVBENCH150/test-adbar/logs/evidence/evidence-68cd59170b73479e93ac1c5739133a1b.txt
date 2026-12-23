@@ -1,0 +1,1069 @@
+{
+  "proposal": {
+    "rationale": "Two external-endpoint failures: (1) sitemaps.org returns 301→www.sitemaps.org/ (HTML) discarding the /sitemap.xml path, so trafilatura's XML parser rejects it; (2) hosted httpbun.com returns 403 because example.org is absent from its redirect allowlist. Both are fixed by an isolated Docker network with an nginx TLS gateway serving the original sitemap.xml at the correct path and a self-hosted httpbun instance whose HTTPBUN_ALLOWED_REDIRECT_DOMAINS includes example.org.",
+    "warnings": [],
+    "addresses": [
+      "candidate_code_or_test_issue"
+    ],
+    "env_updates": {},
+    "replace_steps": [],
+    "append_steps": [
+      {
+        "id": "prepare-service-tls",
+        "command": "set -eu\nmkdir -p /opt/env-agent-service-config/tls\nchmod 755 /opt/env-agent-service-config/tls\numask 077\nopenssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=isolated-test-ca -keyout /opt/env-agent-service-config/tls/ca.key -out /opt/env-agent-service-config/tls/ca.crt -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign\nopenssl req -newkey rsa:2048 -nodes -subj /CN=isolated-test-server -keyout /opt/env-agent-service-config/tls/server.key -out /opt/env-agent-service-config/tls/server.csr\nprintf '%s\\n' 'basicConstraints=critical,CA:FALSE' 'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:sitemaps.org,DNS:www.sitemaps.org,DNS:httpbun.com,DNS:example.org' > /opt/env-agent-service-config/tls/server.ext\nopenssl x509 -req -sha256 -days 825 -in /opt/env-agent-service-config/tls/server.csr -CA /opt/env-agent-service-config/tls/ca.crt -CAkey /opt/env-agent-service-config/tls/ca.key -CAcreateserial -extfile /opt/env-agent-service-config/tls/server.ext -out /opt/env-agent-service-config/tls/server.crt\nrm -f /opt/env-agent-service-config/tls/ca.key /opt/env-agent-service-config/tls/server.csr\ncat /etc/ssl/certs/ca-certificates.crt /opt/env-agent-service-config/tls/ca.crt > /opt/env-agent-service-config/tls/client-ca-bundle.crt\nchmod 644 /opt/env-agent-service-config/tls/ca.crt /opt/env-agent-service-config/tls/server.crt /opt/env-agent-service-config/tls/client-ca-bundle.crt\nchmod 600 /opt/env-agent-service-config/tls/server.key",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-nginx-config",
+        "command": "set -eu\nmkdir -p /opt/env-agent-service-config/nginx\ncat > /opt/env-agent-service-config/nginx/default.conf <<'NGINXCONF'\nupstream httpbun_backend {\n    server httpbun:80;\n}\nserver {\n    listen 443 ssl;\n    server_name sitemaps.org www.sitemaps.org;\n    ssl_certificate /run/service-tls/server.crt;\n    ssl_certificate_key /run/service-tls/server.key;\n    root /srv/public/sitemaps.org;\n    index index.html;\n    merge_slashes off;\n    location / {\n        try_files $uri $uri/ =404;\n    }\n}\nserver {\n    listen 443 ssl;\n    server_name example.org;\n    ssl_certificate /run/service-tls/server.crt;\n    ssl_certificate_key /run/service-tls/server.key;\n    root /srv/public/example.org;\n    index index.html;\n    merge_slashes off;\n    location / {\n        try_files $uri $uri/ =404;\n    }\n}\nserver {\n    listen 443 ssl;\n    server_name httpbun.com;\n    ssl_certificate /run/service-tls/server.crt;\n    ssl_certificate_key /run/service-tls/server.key;\n    merge_slashes off;\n    location / {\n        proxy_pass http://httpbun_backend;\n        proxy_set_header Host $http_host;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_redirect off;\n    }\n}\nNGINXCONF\nchmod 644 /opt/env-agent-service-config/nginx/default.conf",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-static-content",
+        "command": "set -eu\nmkdir -p /opt/env-agent-service-config/static/example.org\ncat > /opt/env-agent-service-config/static/example.org/index.html <<'HTMLEOF'\n<!DOCTYPE html>\n<html><head><title>Example Domain</title></head>\n<body><h1>Example Domain</h1></body>\n</html>\nHTMLEOF\nchmod 644 /opt/env-agent-service-config/static/example.org/index.html",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-certifi-trust",
+        "command": "/opt/venv/bin/python -I -c \"import certifi, sys; sys.exit(certifi.where() != '/opt/venv/lib/python3.8/site-packages/certifi/cacert.pem')\" && cat /opt/env-agent-service-config/tls/ca.crt >> /opt/venv/lib/python3.8/site-packages/certifi/cacert.pem",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "service_updates": [
+      {
+        "name": "nginx-gateway",
+        "image": "nginx:1.27-alpine",
+        "aliases": [
+          "sitemaps.org",
+          "www.sitemaps.org",
+          "httpbun.com",
+          "example.org"
+        ],
+        "entrypoint": [
+          "nginx",
+          "-g",
+          "daemon off;"
+        ],
+        "ready_ports": [
+          443
+        ],
+        "ports": [
+          {
+            "listen": 443,
+            "target": 443
+          }
+        ],
+        "depends_on": {
+          "httpbun": "service_healthy"
+        },
+        "prepared_files": [
+          {
+            "source": "/opt/env-agent-service-config/tls/server.crt",
+            "target": "/run/service-tls/server.crt"
+          },
+          {
+            "source": "/opt/env-agent-service-config/tls/server.key",
+            "target": "/run/service-tls/server.key"
+          },
+          {
+            "source": "/opt/env-agent-service-config/nginx/default.conf",
+            "target": "/etc/nginx/conf.d/default.conf"
+          },
+          {
+            "snapshot_url": "https://www.sitemaps.org/sitemap.xml",
+            "sha256": "5be36d03d5aaeb4f498144c8d319bc651b3063b94f5012bfb554090dfcea2e55",
+            "target": "/srv/public/sitemaps.org/sitemap.xml"
+          },
+          {
+            "snapshot_url": "https://www.sitemaps.org/",
+            "sha256": "6eb940eac95e543f821b9716ee56cbfde53bcb9f741e43b0d691f08c1323216f",
+            "target": "/srv/public/sitemaps.org/index.html"
+          },
+          {
+            "source": "/opt/env-agent-service-config/static/example.org/index.html",
+            "target": "/srv/public/example.org/index.html"
+          }
+        ]
+      },
+      {
+        "name": "httpbun",
+        "image": "sharat87/httpbun",
+        "aliases": [],
+        "ready_ports": [
+          80
+        ],
+        "ports": [
+          {
+            "listen": 80,
+            "target": 80
+          }
+        ],
+        "env": {
+          "HTTPBUN_BIND": "0.0.0.0:80",
+          "HTTPBUN_ALLOWED_REDIRECT_DOMAINS": "example.org httpbun.com example.com"
+        }
+      }
+    ],
+    "test_updates": {
+      "service_network": "dns",
+      "env": {
+        "REQUESTS_CA_BUNDLE": "/opt/env-agent-service-config/tls/client-ca-bundle.crt",
+        "SSL_CERT_FILE": "/opt/env-agent-service-config/tls/client-ca-bundle.crt"
+      }
+    },
+    "service_hypotheses": [
+      {
+        "name": "nginx-gateway",
+        "reason": "The test fetches https://sitemaps.org/sitemap.xml expecting valid XML sitemap content. The live server returns 301 to www.sitemaps.org/ (HTML homepage), discarding the path. A static TLS server with the original sitemap.xml at the correct path, using the publisher's declared URL from robots.txt, restores the expected content contract without any path-specific rewrite or synthetic response.",
+        "evidence": "Sitemap: https://www.sitemaps.org/sitemap.xml"
+      },
+      {
+        "name": "httpbun",
+        "reason": "The test requests https://httpbun.com/redirect-to?url=https://example.org and expects a 307 with Location: https://example.org. The hosted service returns 403 because example.org is absent from its default redirect allowlist. Self-hosting the publisher's own Docker image with HTTPBUN_ALLOWED_REDIRECT_DOMAINS including example.org restores the required redirect behavior at the original hostname.",
+        "evidence": "self-hosting, set\nHTTPBUN_ALLOWED_REDIRECT_DOMAINS to a comma- or whitespace-separated list like\nexample.com httpbun.com *.github.io.\nNote: Status code 101 and the Connection / Upgrade\nheaders are hop-by-hop semantics that reverse proxies (like the one in fron"
+      }
+    ],
+    "service_diagnoses": [],
+    "service_contract_reviews": [],
+    "dependency_replacements": [],
+    "dependency_updates": [],
+    "tool_dependency_updates": [],
+    "behavior_reviews": [
+      {
+        "behavior_id": "behavior:638fa6025627abd9",
+        "status": "planned",
+        "failure_refs": [
+          "run:0"
+        ],
+        "hypothesis": "The external sitemaps.org Kestrel server redirects /sitemap.xml (301) to www.sitemaps.org/ root, discarding the path. trafilatura receives HTML, the sitemap XML parser rejects it, and zero URLs are emitted. The publisher's robots.txt declares the canonical sitemap at https://www.sitemaps.org/sitemap.xml.",
+        "prediction": "After nginx-gateway serves the pinned sitemap.xml snapshot at /sitemap.xml on both sitemaps.org and www.sitemaps.org aliases, trafilatura parses the 84 URL entries and print_unvisited_urls() outputs them in order. The last line will end with https://www.sitemaps.org/zh_TW/terms.html, satisfying the assertion.",
+        "target_python": "/opt/venv/bin/python"
+      },
+      {
+        "behavior_id": "behavior:8fcfa40d1285b832",
+        "status": "planned",
+        "failure_refs": [
+          "run:1"
+        ],
+        "hypothesis": "The hosted httpbun.com service restricts absolute redirect targets to its allowlist (default: httpbun.com, example.com). example.org is excluded, so /redirect-to?url=https://example.org returns 403. probe_alternative_homepage receives no redirect URL and baseurl is empty.",
+        "prediction": "Self-hosted httpbun with HTTPBUN_ALLOWED_REDIRECT_DOMAINS including example.org returns a 307 with Location: https://example.org. urllib3 follows the redirect to our nginx-gateway example.org server. probe_alternative_homepage extracts base_url = 'https://example.org', passing the assertion.",
+        "target_python": "/opt/venv/bin/python"
+      }
+    ],
+    "resolver_updates": [],
+    "artifact_updates": []
+  },
+  "candidate": {
+    "python_version": "3.8",
+    "manager": "pip",
+    "rationale": "Two external-endpoint failures: (1) sitemaps.org returns 301→www.sitemaps.org/ (HTML) discarding the /sitemap.xml path, so trafilatura's XML parser rejects it; (2) hosted httpbun.com returns 403 because example.org is absent from its redirect allowlist. Both are fixed by an isolated Docker network with an nginx TLS gateway serving the original sitemap.xml at the correct path and a self-hosted httpbun instance whose HTTPBUN_ALLOWED_REDIRECT_DOMAINS includes example.org.",
+    "tool_versions": {
+      "pip": "25.0.1",
+      "uv": "0.6.17",
+      "poetry": "1.8.5",
+      "pdm": "2.20.1",
+      "pipenv": "2024.4.1",
+      "hatch": "1.13.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.23.2",
+      "nox": "2024.10.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.0.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --upgrade setuptools wheel",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:2"
+        ]
+      },
+      {
+        "id": "resolve-downgrade-3b114b6e0ecb",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e \".\" justext==3.0.1 lxml-html-clean==0.4.4 lxml==5.3.0",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        }
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e \".\"",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:6"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-03",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install flake8",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:9"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-04",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pytest pytest-cov",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:10"
+        ]
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '8']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.6']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "repair-dependencies-f84c01a338c1",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input justext==3.0.1 --dry-run --report /tmp/rea-resolution-f84c01a338c1.json && /opt/venv/bin/python -c 'import json; d=json.load(open('\"'\"'/tmp/rea-resolution-f84c01a338c1.json'\"'\"')); print(\"REA_RESOLUTION: \"+json.dumps({\"executed\":False,\"packages\":[{\"name\":i[\"metadata\"][\"name\"],\"version\":i[\"metadata\"][\"version\"]} for i in d.get(\"install\",[])]},sort_keys=True))' && /opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input justext==3.0.1",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "repair-dependencies-a829d42965fb",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input justext==3.0.1 lxml-html-clean==0.4.4 lxml==5.3.0 --dry-run --report /tmp/rea-resolution-a829d42965fb.json && /opt/venv/bin/python -c 'import json; d=json.load(open('\"'\"'/tmp/rea-resolution-a829d42965fb.json'\"'\"')); print(\"REA_RESOLUTION: \"+json.dumps({\"executed\":False,\"packages\":[{\"name\":i[\"metadata\"][\"name\"],\"version\":i[\"metadata\"][\"version\"]} for i in d.get(\"install\",[])]},sort_keys=True))' && /opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input justext==3.0.1 lxml-html-clean==0.4.4 lxml==5.3.0",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-service-tls",
+        "command": "set -eu\nmkdir -p /opt/env-agent-service-config/tls\nchmod 755 /opt/env-agent-service-config/tls\numask 077\nopenssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=isolated-test-ca -keyout /opt/env-agent-service-config/tls/ca.key -out /opt/env-agent-service-config/tls/ca.crt -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign\nopenssl req -newkey rsa:2048 -nodes -subj /CN=isolated-test-server -keyout /opt/env-agent-service-config/tls/server.key -out /opt/env-agent-service-config/tls/server.csr\nprintf '%s\\n' 'basicConstraints=critical,CA:FALSE' 'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:sitemaps.org,DNS:www.sitemaps.org,DNS:httpbun.com,DNS:example.org' > /opt/env-agent-service-config/tls/server.ext\nopenssl x509 -req -sha256 -days 825 -in /opt/env-agent-service-config/tls/server.csr -CA /opt/env-agent-service-config/tls/ca.crt -CAkey /opt/env-agent-service-config/tls/ca.key -CAcreateserial -extfile /opt/env-agent-service-config/tls/server.ext -out /opt/env-agent-service-config/tls/server.crt\nrm -f /opt/env-agent-service-config/tls/ca.key /opt/env-agent-service-config/tls/server.csr\ncat /etc/ssl/certs/ca-certificates.crt /opt/env-agent-service-config/tls/ca.crt > /opt/env-agent-service-config/tls/client-ca-bundle.crt\nchmod 644 /opt/env-agent-service-config/tls/ca.crt /opt/env-agent-service-config/tls/server.crt /opt/env-agent-service-config/tls/client-ca-bundle.crt\nchmod 600 /opt/env-agent-service-config/tls/server.key",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-nginx-config",
+        "command": "set -eu\nmkdir -p /opt/env-agent-service-config/nginx\ncat > /opt/env-agent-service-config/nginx/default.conf <<'NGINXCONF'\nupstream httpbun_backend {\n    server httpbun:80;\n}\nserver {\n    listen 443 ssl;\n    server_name sitemaps.org www.sitemaps.org;\n    ssl_certificate /run/service-tls/server.crt;\n    ssl_certificate_key /run/service-tls/server.key;\n    root /srv/public/sitemaps.org;\n    index index.html;\n    merge_slashes off;\n    location / {\n        try_files $uri $uri/ =404;\n    }\n}\nserver {\n    listen 443 ssl;\n    server_name example.org;\n    ssl_certificate /run/service-tls/server.crt;\n    ssl_certificate_key /run/service-tls/server.key;\n    root /srv/public/example.org;\n    index index.html;\n    merge_slashes off;\n    location / {\n        try_files $uri $uri/ =404;\n    }\n}\nserver {\n    listen 443 ssl;\n    server_name httpbun.com;\n    ssl_certificate /run/service-tls/server.crt;\n    ssl_certificate_key /run/service-tls/server.key;\n    merge_slashes off;\n    location / {\n        proxy_pass http://httpbun_backend;\n        proxy_set_header Host $http_host;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_redirect off;\n    }\n}\nNGINXCONF\nchmod 644 /opt/env-agent-service-config/nginx/default.conf",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-static-content",
+        "command": "set -eu\nmkdir -p /opt/env-agent-service-config/static/example.org\ncat > /opt/env-agent-service-config/static/example.org/index.html <<'HTMLEOF'\n<!DOCTYPE html>\n<html><head><title>Example Domain</title></head>\n<body><h1>Example Domain</h1></body>\n</html>\nHTMLEOF\nchmod 644 /opt/env-agent-service-config/static/example.org/index.html",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-certifi-trust",
+        "command": "/opt/venv/bin/python -I -c \"import certifi, sys; sys.exit(certifi.where() != '/opt/venv/lib/python3.8/site-packages/certifi/cacert.pem')\" && cat /opt/env-agent-service-config/tls/ca.crt >> /opt/venv/lib/python3.8/site-packages/certifi/cacert.pem",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "verify-validation-report-paths",
+        "command": "/usr/local/bin/python -I -c 'def _prepare_report_paths(identity, paths, root='\"'\"'/workspace'\"'\"'):\n    \"\"\"Make only root-owned report directories writable, then probe as the test user.\"\"\"\n    import grp\n    import os\n    import pwd\n    import stat\n    import tempfile\n    from pathlib import Path\n\n    user, _, group = identity.partition('\"'\"':'\"'\"')\n    try:\n        account = pwd.getpwuid(int(user)) if user.isdecimal() else pwd.getpwnam(user)\n    except KeyError:\n        if not user.isdecimal():\n            raise\n        account = None\n    uid = account.pw_uid if account else int(user)\n    if not uid:\n        return\n    gid = account.pw_gid if account else 0\n    if group:\n        gid = int(group) if group.isdecimal() else grp.getgrnam(group).gr_gid\n    groups = os.getgrouplist(account.pw_name, gid) if account and not group else []\n    root = Path(root)\n    directories, existing = set(), set()\n    for name in paths:\n        path = root / name\n        if (not path.is_absolute() or root not in path.parents or '\"'\"'..'\"'\"' in path.parts\n                or '\"'\"'.git'\"'\"' in path.parts or path.resolve() != path):\n            raise ValueError('\"'\"'Unsafe validation report path: '\"'\"' + str(path))\n        if path.exists():\n            if not path.is_file() and not path.is_dir():\n                raise ValueError('\"'\"'Invalid validation report destination: '\"'\"' + str(path))\n            existing.add(path)\n        parent = path if path.is_dir() else path.parent\n        # Preserve the runner'\"'\"'s responsibility for creating missing report directories.\n        while parent != root and not parent.exists():\n            parent = parent.parent\n        directories.add(parent)\n    for directory in sorted(directories):\n        info = directory.lstat()\n        mode = info.st_mode\n        if not stat.S_ISDIR(mode) or directory.resolve() != directory:\n            raise ValueError('\"'\"'Unsafe validation report directory: '\"'\"' + str(directory))\n        access = (mode >> 3 if info.st_gid in [gid, *groups] else mode) & 0o3\n        if (info.st_uid == 0 and info.st_dev == root.stat().st_dev and access != 0o3\n                and mode & 0o300 == 0o300 and not mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)):\n            # No recursive chown, no mode change and no takeover of files.\n            os.chown(directory, uid, -1, follow_symlinks=False)\n    os.setgroups(groups)\n    os.setgid(gid)\n    os.setuid(uid)\n    for directory in sorted(directories):\n        with tempfile.TemporaryFile(dir=directory):\n            pass\n    for path in sorted(existing):\n        if not os.access(path, os.W_OK):\n            raise PermissionError('\"'\"'Validation report is not writable by '\"'\"' + identity + '\"'\"': '\"'\"' + str(path))\n\nimport os, json\n_prepare_report_paths(os.environ[\"REA_VALIDATION_USER\"], json.loads(os.environ[\"REA_VALIDATION_REPORTS\"]))'",
+        "cwd": ".",
+        "env": {
+          "REA_VALIDATION_REPORTS": "[\".coverage\", \"coverage.xml\"]",
+          "REA_VALIDATION_USER": "1000"
+        }
+      },
+      {
+        "id": "verify-validation-user-cache",
+        "command": "/usr/local/bin/python -I -c 'def _prepare_user_cache(identity, configured_home, configured_cache):\n    \"\"\"Run in the image, after all root preparation, before starting validation.\"\"\"\n    import grp\n    import os\n    import pwd\n    import stat\n    import tempfile\n    from pathlib import Path\n\n    user, _, group = identity.partition('\"'\"':'\"'\"')\n    try:\n        account = pwd.getpwuid(int(user)) if user.isdecimal() else pwd.getpwnam(user)\n    except KeyError:\n        if not user.isdecimal():\n            raise ValueError('\"'\"'Unknown validation user: '\"'\"' + user) from None\n        account = None  # Docker also supports a numeric UID without a passwd entry.\n    uid = account.pw_uid if account else int(user)\n    if uid == 0:\n        return\n    home = Path(configured_home or (account.pw_dir if account else '\"'\"''\"'\"'))\n    account_home = bool(account and home == Path(account.pw_dir))\n    # Only manage a personal home. In particular, a service directory, shared\n    # checkout, /root or a symlink is not a private tree to hand to this UID.\n    if not home.is_absolute() or home != home.resolve() or home == Path('\"'\"'/'\"'\"'):\n        return\n    conventional = home.parent == Path('\"'\"'/home'\"'\"')\n    if not conventional and not (account_home and home.is_dir() and home.stat().st_uid == uid):\n        return\n    gid = account.pw_gid if account else 0\n    if group:\n        gid = int(group) if group.isdecimal() else grp.getgrnam(group).gr_gid\n    if not home.exists() and conventional:\n        home.mkdir(mode=0o700)\n        os.chown(home, uid, gid)\n    elif conventional and home.stat().st_uid == 0 and account_home:\n        os.chown(home, uid, gid)\n\n    cache = Path(configured_cache) if configured_cache and Path(configured_cache).is_absolute() else home / '\"'\"'.cache'\"'\"'\n    in_home = home in cache.parents and '\"'\"'..'\"'\"' not in cache.parts\n    if in_home and home.stat().st_uid == uid and cache == cache.resolve() and cache.is_dir():\n        # Preserve modes and other users'\"'\"' files. Never follow symlinks or\n        # change a hard-linked file that may belong to an installed environment.\n        home_device = home.stat().st_dev\n        def handoff(path):\n            info = path.lstat()\n            if info.st_dev == home_device and info.st_uid == 0 and (\n                    stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink == 1):\n                os.chown(path, uid, gid, follow_symlinks=False)\n\n        if cache.stat().st_dev == home_device:\n            handoff(cache)\n            for directory, dirs, files in os.walk(cache, followlinks=False):\n                dirs[:] = [name for name in dirs if Path(directory, name).lstat().st_dev == home_device]\n                for name in dirs + files:\n                    handoff(Path(directory, name))\n\n    os.setgroups(os.getgrouplist(account.pw_name, gid) if account and not group else [])\n    os.setgid(gid)\n    os.setuid(uid)\n    # Probe the actual access under Docker'\"'\"'s test identity; root'\"'\"'s access()\n    # would accept a root-owned 0700 cache. External cache policies stay explicit.\n    with tempfile.TemporaryFile(dir=home):\n        pass\n    if in_home:\n        cache.mkdir(parents=True, exist_ok=True)\n        with tempfile.TemporaryFile(dir=cache):\n            pass\n\nimport os\n_prepare_user_cache(os.environ[\"REA_VALIDATION_USER\"], os.environ[\"REA_VALIDATION_HOME\"], os.environ[\"REA_VALIDATION_CACHE\"])'",
+        "cwd": ".",
+        "env": {
+          "REA_VALIDATION_CACHE": "",
+          "REA_VALIDATION_HOME": "",
+          "REA_VALIDATION_USER": "1000"
+        }
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runtime_user": "1000",
+      "runner": "command",
+      "command": "pytest --cov=./ --cov-report=xml",
+      "per_test_timeout": 300,
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "REQUESTS_CA_BUNDLE": "/opt/env-agent-service-config/tls/client-ca-bundle.crt",
+        "SSL_CERT_FILE": "/opt/env-agent-service-config/tls/client-ca-bundle.crt"
+      },
+      "service_network": "dns",
+      "services": [
+        {
+          "name": "httpbun",
+          "image": "sharat87/httpbun",
+          "env": {
+            "HTTPBUN_ALLOWED_REDIRECT_DOMAINS": "example.org httpbun.com example.com",
+            "HTTPBUN_BIND": "0.0.0.0:80"
+          },
+          "command": [],
+          "ready": [],
+          "timeout": 600,
+          "aliases": [],
+          "ready_ports": [
+            80
+          ],
+          "ports": [
+            {
+              "listen": 80,
+              "target": 80
+            }
+          ]
+        },
+        {
+          "name": "nginx-gateway",
+          "image": "nginx:1.27-alpine",
+          "env": {},
+          "command": [],
+          "ready": [],
+          "timeout": 600,
+          "depends_on": {
+            "httpbun": "service_healthy"
+          },
+          "aliases": [
+            "sitemaps.org",
+            "www.sitemaps.org",
+            "httpbun.com",
+            "example.org"
+          ],
+          "ready_ports": [
+            443
+          ],
+          "entrypoint": [
+            "nginx",
+            "-g",
+            "daemon off;"
+          ],
+          "ports": [
+            {
+              "listen": 443,
+              "target": 443
+            }
+          ],
+          "prepared_files": [
+            {
+              "source": "/opt/env-agent-service-config/tls/server.crt",
+              "target": "/run/service-tls/server.crt"
+            },
+            {
+              "source": "/opt/env-agent-service-config/tls/server.key",
+              "target": "/run/service-tls/server.key"
+            },
+            {
+              "source": "/opt/env-agent-service-config/nginx/default.conf",
+              "target": "/etc/nginx/conf.d/default.conf"
+            },
+            {
+              "snapshot_url": "https://www.sitemaps.org/sitemap.xml",
+              "sha256": "5be36d03d5aaeb4f498144c8d319bc651b3063b94f5012bfb554090dfcea2e55",
+              "target": "/srv/public/sitemaps.org/sitemap.xml"
+            },
+            {
+              "snapshot_url": "https://www.sitemaps.org/",
+              "sha256": "6eb940eac95e543f821b9716ee56cbfde53bcb9f741e43b0d691f08c1323216f",
+              "target": "/srv/public/sitemaps.org/index.html"
+            },
+            {
+              "source": "/opt/env-agent-service-config/static/example.org/index.html",
+              "target": "/srv/public/example.org/index.html"
+            }
+          ]
+        }
+      ]
+    },
+    "warnings": [
+      "Undefined CI matrix reference matrix.env.MINIMAL; available matrix keys: os, python-version. Evaluated as an empty string; no other matrix key is substituted.",
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/tests.yml: pytest --cov=./ --cov-report=xml",
+      "Uses self-hosted external test services in the isolated Docker network: httpbun, nginx-gateway."
+    ]
+  },
+  "review": {
+    "review_id": "26ef53e60ad0d2d9aef93116f586ec2f2f4296dde90e9d71c8420ad9e7b00544",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.service_hypotheses[0].reason",
+      "proposal.service_hypotheses[1].reason",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction",
+      "proposal.behavior_reviews[1].hypothesis",
+      "proposal.behavior_reviews[1].prediction"
+    ],
+    "reviewed_actions": [
+      "step:prepare-service-tls",
+      "step:prepare-nginx-config",
+      "step:prepare-static-content",
+      "step:prepare-certifi-trust",
+      "step_order",
+      "configuration:test"
+    ],
+    "experiment": {
+      "prediction": "nginx-gateway serves the pinned sitemap.xml (sha256 5be36d03…) at https://sitemaps.org/sitemap.xml via its DNS alias, producing a 200 XML response that trafilatura's sitemap parser accepts, yielding 84 URL entries whose last line ends with https://www.sitemaps.org/zh_TW/terms.html. Self-hosted httpbun with HTTPBUN_ALLOWED_REDIRECT_DOMAINS including example.org returns 307 Location: https://example.org to probe_alternative_homepage, which resolves to the nginx-gateway example.org server block, yielding base_url='https://example.org'. Remaining uncertainty: whether nginx's default MIME mapping for .xml satisfies trafilatura's content-type check, whether the certifi.where() modification is sufficient for urllib3's explicit ca_certs path in all code branches (HEAD probe, GET), and whether httpbun's 307 preserves the absolute URL format expected by the assertion.",
+      "validation": "original_full_suite"
+    },
+    "issues": [
+      {
+        "claim": "proposal.behavior_reviews[0].prediction",
+        "quote": "trafilatura parses the 84 URL entries and print_unvisited_urls() outputs them in order",
+        "action": "configuration:test",
+        "reason": "The prediction assumes nginx serves sitemap.xml with a content-type accepted by trafilatura's parser, but the nginx config has no explicit default_type or types directive for .xml; the actual MIME response is an untested runtime outcome."
+      },
+      {
+        "claim": "proposal.behavior_reviews[1].prediction",
+        "quote": "urllib3 follows the redirect to our nginx-gateway example.org server",
+        "action": "configuration:test",
+        "reason": "The prediction assumes urllib3 follows the 307 to https://example.org via the nginx-gateway alias and certifi trust chain, but the test's fetch_response uses explicit ca_certs=certifi.where() while the 307 response's Location target must be re-fetched through the same modified bundle; this interaction has not been observed."
+      }
+    ],
+    "causal_assessment": {
+      "providers": [],
+      "branches": [
+        {
+          "record_id": "faf75d462fcba3c16102d7d5e9f082921b9ef04d20bc27b3682a722b6c652507",
+          "action": "retained:resolve-downgrade-3b114b6e0ecb",
+          "disposition": "addressed",
+          "reason": "The historical e80658cf branch had lxml-related failures (test_extract discarding, test_external tree length, test_table_processing NoneType) fixed by the retained lxml==5.3.0 + lxml-html-clean==0.4.4 pins, and external service failures (test_cli_pipeline sitemap, test_redirections httpbun) now addressed by the proposed service configuration. test_sysoutput is resolved by the retained runtime_user=1000 configuration. The current candidate confirms 86/88 pass with only service failures remaining.",
+          "evidence": [
+            {
+              "evidence_id": "test-change:269729b1d0f4469c5a554b896c6646b23998907582ceff02e2cbd0ff675531d8",
+              "quote": "\"after\": \"passed\", \"before\": \"failed\", \"nodeid\": \"tests/unit_tests.py::test_external\", \"python\": \"/opt/venv/bin/python\""
+            },
+            {
+              "evidence_id": "retained:resolve-downgrade-3b114b6e0ecb",
+              "quote": "\"retained_unchanged\": true, \"step\": {\"command\": \"/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e \\\".\\\" justext==3.0.1 lxml-html-clean==0.4.4 lxml==5.3.0\""
+            }
+          ]
+        },
+        {
+          "record_id": "1fb3e8c8040b8d8867b1ea04a568cf878a597d1ce22115ae9ca16aa3b3862ade",
+          "action": "retained:repair-dependencies-a829d42965fb",
+          "disposition": "addressed",
+          "reason": "The e70ff20e branch's dependency failures (test_extract, test_external, test_table_processing) are resolved by the retained justext==3.0.1 + lxml-html-clean==0.4.4 + lxml==5.3.0 pins confirmed in the current candidate (86 passed). The remaining service failures (test_cli_pipeline, test_redirections) share the same external-endpoint root cause as the current branch and are addressed by the proposed nginx-gateway and httpbun configuration.",
+          "evidence": [
+            {
+              "evidence_id": "retained:resolve-downgrade-3b114b6e0ecb",
+              "quote": "\"retained_unchanged\": true, \"step\": {\"command\": \"/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e \\\".\\\" justext==3.0.1 lxml-html-clean==0.4.4 lxml==5.3.0\""
+            },
+            {
+              "evidence_id": "test-change:269729b1d0f4469c5a554b896c6646b23998907582ceff02e2cbd0ff675531d8",
+              "quote": "\"after\": \"passed\", \"before\": \"failed\", \"nodeid\": \"tests/unit_tests.py::test_table_processing\", \"python\": \"/opt/venv/bin/python\""
+            }
+          ]
+        },
+        {
+          "record_id": "4e35813e1f58e9bbc7389166b9108d8bad069b87dcbf37f381381dfe4f1a1aad",
+          "action": "configuration:test",
+          "disposition": "addressed",
+          "reason": "The current candidate's two remaining failures are external HTTP service issues: (1) sitemaps.org's Kestrel server 301-redirects /sitemap.xml to www.sitemaps.org/ discarding the path, returning HTML that the XML parser rejects (observed via http-13,301→http-14,307→http-15,200 HTML); (2) httpbun.com returns 403 for redirects to example.org absent from its allowlist (observed via http-1,403). The proposed nginx-gateway serves the pinned sitemap.xml snapshot directly at /sitemap.xml on both host aliases, and self-hosted httpbun with HTTPBUN_ALLOWED_REDIRECT_DOMAINS including example.org returns the expected 307. The certifi-trust step modifies the bundle that trafilatura's urllib3 explicitly passes as ca_certs.",
+          "evidence": [
+            {
+              "evidence_id": "d664a08b74ccd132948cddb4cfe2be07919c1ccd1e859009acaa245e816c75ba",
+              "quote": "assert f.getvalue().strip().endswith(\"https://www.sitemaps.org/zh_TW/terms.html\")"
+            },
+            {
+              "evidence_id": "d071bdb3eca0bc023c2ad906ad1f567db2d5440ccc4c228c25805a4128d15397",
+              "quote": "\"package\": \"pytest\", \"release\": {\"development_release\": false, \"prerelease\": false, \"requires_python\": [\">=3.8\"], \"reviewed_python_candidates\": [\"3.8\"], \"uploaded\": \"2024-06-04T13:38:05.285139Z\", \"version\": \"8.2.2\"}"
+            }
+          ]
+        }
+      ]
+    },
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "configuration:test",
+      "failure_ref": "run:0",
+      "evidence_quote": "not a valid XML sitemap: https://sitemaps.org/sitemap.xml",
+      "mechanism": "The nginx-gateway service declares aliases [sitemaps.org, www.sitemaps.org, httpbun.com, example.org] on the DNS network. Its prepared_files mount the pinned sitemap.xml (sha256 5be36d03…) at /srv/public/sitemaps.org/sitemap.xml, and the nginx config's server block for sitemaps.org uses root /srv/public/sitemaps.org with try_files $uri, so GET /sitemap.xml returns the static XML file at 200 without any redirect chain. trafilatura's sitemaps.py fetches the response and passes it to the XML parser, which will succeed on valid urlset XML content.",
+      "prediction": "The unchanged test_cli_pipeline assertion at line 371 will observe non-empty stdout ending with https://www.sitemaps.org/zh_TW/terms.html because the sitemap parser extracts all 84 URL entries from the correctly served XML file."
+    },
+    "configuration_verification": [
+      {
+        "action": "configuration:test",
+        "unavailable": "REQUESTS_CA_BUNDLE and SSL_CERT_FILE are environment variables consumed by Python's ssl module and the requests library; trafilatura's urllib3 client explicitly passes ca_certs=certifi.where() rather than reading these env vars, so no application-level typed reader exists for them in this codebase."
+      },
+      {
+        "action": "step:prepare-nginx-config",
+        "unavailable": "The nginx default.conf is consumed by the nginx-gateway Docker service process, not by any Python application loader or class in the repository. No public Python reader exists for an nginx configuration file."
+      }
+    ]
+  },
+  "review_id": "26ef53e60ad0d2d9aef93116f586ec2f2f4296dde90e9d71c8420ad9e7b00544",
+  "correction": {
+    "path": "/causal_assessment/branches/0/action",
+    "failure": "invalid_action",
+    "message": "requires an actual changed action",
+    "allowed_actions": [
+      "configuration:test",
+      "step:prepare-certifi-trust",
+      "step:prepare-nginx-config",
+      "step:prepare-service-tls",
+      "step:prepare-static-content",
+      "step_order"
+    ],
+    "retained_actions": [
+      "retained:bootstrap-pip",
+      "retained:ci-test-prereq-01",
+      "retained:ci-test-prereq-02",
+      "retained:ci-test-prereq-03",
+      "retained:ci-test-prereq-04",
+      "retained:configure-debian-https",
+      "retained:controller-artifact-tools",
+      "retained:controller-ensure-pytest",
+      "retained:controller-verify-python",
+      "retained:create-project-env",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-build-wheels",
+      "retained:prepare-native-build-prerequisites",
+      "retained:repair-dependencies-a829d42965fb",
+      "retained:repair-dependencies-f84c01a338c1",
+      "retained:resolve-downgrade-3b114b6e0ecb"
+    ],
+    "errors": [
+      {
+        "path": "/causal_assessment/branches/0/action",
+        "failure": "invalid_action",
+        "message": "requires an actual changed action",
+        "allowed_actions": [
+          "configuration:test",
+          "step:prepare-certifi-trust",
+          "step:prepare-nginx-config",
+          "step:prepare-service-tls",
+          "step:prepare-static-content",
+          "step_order"
+        ],
+        "retained_actions": [
+          "retained:bootstrap-pip",
+          "retained:ci-test-prereq-01",
+          "retained:ci-test-prereq-02",
+          "retained:ci-test-prereq-03",
+          "retained:ci-test-prereq-04",
+          "retained:configure-debian-https",
+          "retained:controller-artifact-tools",
+          "retained:controller-ensure-pytest",
+          "retained:controller-verify-python",
+          "retained:create-project-env",
+          "retained:prepare-build-wheel-directory",
+          "retained:prepare-build-wheels",
+          "retained:prepare-native-build-prerequisites",
+          "retained:repair-dependencies-a829d42965fb",
+          "retained:repair-dependencies-f84c01a338c1",
+          "retained:resolve-downgrade-3b114b6e0ecb"
+        ]
+      },
+      {
+        "path": "/causal_assessment/branches/0/evidence",
+        "failure": "missing_required_evidence_role",
+        "message": "requires exact owner-bound provider evidence",
+        "environment": "/opt/venv/bin/python",
+        "missing_roles": [
+          "provider"
+        ],
+        "allowed_roles": [
+          "intervention",
+          "provider"
+        ],
+        "required_roles": [
+          "provider"
+        ],
+        "min_citations": 1,
+        "max_citations": 4,
+        "instruction": "Each quote must match an allowed role in the owning interpreter. The list must include at least one valid quote for each required role. Failure receipts explain the trigger; they do not establish provider behavior. Additional trigger citations do not invalidate supported source citations."
+      },
+      {
+        "path": "/causal_assessment/branches/1/action",
+        "failure": "invalid_action",
+        "message": "requires an actual changed action",
+        "allowed_actions": [
+          "configuration:test",
+          "step:prepare-certifi-trust",
+          "step:prepare-nginx-config",
+          "step:prepare-service-tls",
+          "step:prepare-static-content",
+          "step_order"
+        ],
+        "retained_actions": [
+          "retained:bootstrap-pip",
+          "retained:ci-test-prereq-01",
+          "retained:ci-test-prereq-02",
+          "retained:ci-test-prereq-03",
+          "retained:ci-test-prereq-04",
+          "retained:configure-debian-https",
+          "retained:controller-artifact-tools",
+          "retained:controller-ensure-pytest",
+          "retained:controller-verify-python",
+          "retained:create-project-env",
+          "retained:prepare-build-wheel-directory",
+          "retained:prepare-build-wheels",
+          "retained:prepare-native-build-prerequisites",
+          "retained:repair-dependencies-a829d42965fb",
+          "retained:repair-dependencies-f84c01a338c1",
+          "retained:resolve-downgrade-3b114b6e0ecb"
+        ]
+      },
+      {
+        "path": "/causal_assessment/branches/1/evidence",
+        "failure": "missing_required_evidence_role",
+        "message": "requires exact owner-bound provider evidence",
+        "environment": "/opt/venv/bin/python",
+        "missing_roles": [
+          "provider"
+        ],
+        "allowed_roles": [
+          "intervention",
+          "provider"
+        ],
+        "required_roles": [
+          "provider"
+        ],
+        "min_citations": 1,
+        "max_citations": 4,
+        "instruction": "Each quote must match an allowed role in the owning interpreter. The list must include at least one valid quote for each required role. Failure receipts explain the trigger; they do not establish provider behavior. Additional trigger citations do not invalidate supported source citations."
+      },
+      {
+        "path": "/configuration_intervention/evidence_quote",
+        "failure": "non_exact_failure_quote",
+        "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+        "failure_ref": "run:0",
+        "exact_texts": [
+          "tests/cli_tests.py:371: in test_cli_pipeline",
+          "assert f.getvalue().strip().endswith(\"https://www.sitemaps.org/zh_TW/terms.html\")",
+          "E   AssertionError: assert False"
+        ]
+      }
+    ],
+    "review_id": "26ef53e60ad0d2d9aef93116f586ec2f2f4296dde90e9d71c8420ad9e7b00544",
+    "required_provider_obligation_ids": [],
+    "required_branch_record_ids": [
+      "faf75d462fcba3c16102d7d5e9f082921b9ef04d20bc27b3682a722b6c652507",
+      "1fb3e8c8040b8d8867b1ea04a568cf878a597d1ce22115ae9ca16aa3b3862ade",
+      "4e35813e1f58e9bbc7389166b9108d8bad069b87dcbf37f381381dfe4f1a1aad"
+    ],
+    "allowed_changed_actions": [
+      "configuration:test",
+      "step:prepare-certifi-trust",
+      "step:prepare-nginx-config",
+      "step:prepare-service-tls",
+      "step:prepare-static-content",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:bootstrap-pip",
+      "retained:ci-test-prereq-01",
+      "retained:ci-test-prereq-02",
+      "retained:ci-test-prereq-03",
+      "retained:ci-test-prereq-04",
+      "retained:configure-debian-https",
+      "retained:controller-artifact-tools",
+      "retained:controller-ensure-pytest",
+      "retained:controller-verify-python",
+      "retained:create-project-env",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-build-wheels",
+      "retained:prepare-native-build-prerequisites",
+      "retained:repair-dependencies-a829d42965fb",
+      "retained:repair-dependencies-f84c01a338c1",
+      "retained:resolve-downgrade-3b114b6e0ecb"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "427b448f50f36d61baff7df77406951063b043028fe8823a8f6d6927321ec568",
+      "candidate_plan_sha256": "6efafa99d082a637c7befd9ca3a075bec74f902d2dd2613ad97be34254f97735",
+      "proposal_sha256": "fc7a9dac23d968242407650a165d5b15a76a574c78968aea8d925e8ef9120ab5"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "26ef53e60ad0d2d9aef93116f586ec2f2f4296dde90e9d71c8420ad9e7b00544",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.service_hypotheses[0].reason",
+        "proposal.service_hypotheses[1].reason",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction",
+        "proposal.behavior_reviews[1].hypothesis",
+        "proposal.behavior_reviews[1].prediction"
+      ],
+      "reviewed_actions": [
+        "step:prepare-service-tls",
+        "step:prepare-nginx-config",
+        "step:prepare-static-content",
+        "step:prepare-certifi-trust",
+        "step_order",
+        "configuration:test"
+      ],
+      "experiment": {
+        "prediction": "nginx-gateway serves the pinned sitemap.xml (sha256 5be36d03…) at https://sitemaps.org/sitemap.xml via its DNS alias, producing a 200 XML response that trafilatura's sitemap parser accepts, yielding 84 URL entries whose last line ends with https://www.sitemaps.org/zh_TW/terms.html. Self-hosted httpbun with HTTPBUN_ALLOWED_REDIRECT_DOMAINS including example.org returns 307 Location: https://example.org to probe_alternative_homepage, which resolves to the nginx-gateway example.org server block, yielding base_url='https://example.org'. Remaining uncertainty: whether nginx's default MIME mapping for .xml satisfies trafilatura's content-type check, whether the certifi.where() modification is sufficient for urllib3's explicit ca_certs path in all code branches (HEAD probe, GET), and whether httpbun's 307 preserves the absolute URL format expected by the assertion.",
+        "validation": "original_full_suite"
+      },
+      "issues": [
+        {
+          "claim": "proposal.behavior_reviews[0].prediction",
+          "quote": "trafilatura parses the 84 URL entries and print_unvisited_urls() outputs them in order",
+          "action": "configuration:test",
+          "reason": "The prediction assumes nginx serves sitemap.xml with a content-type accepted by trafilatura's parser, but the nginx config has no explicit default_type or types directive for .xml; the actual MIME response is an untested runtime outcome."
+        },
+        {
+          "claim": "proposal.behavior_reviews[1].prediction",
+          "quote": "urllib3 follows the redirect to our nginx-gateway example.org server",
+          "action": "configuration:test",
+          "reason": "The prediction assumes urllib3 follows the 307 to https://example.org via the nginx-gateway alias and certifi trust chain, but the test's fetch_response uses explicit ca_certs=certifi.where() while the 307 response's Location target must be re-fetched through the same modified bundle; this interaction has not been observed."
+        }
+      ],
+      "causal_assessment": {
+        "providers": [],
+        "branches": [
+          {
+            "record_id": "faf75d462fcba3c16102d7d5e9f082921b9ef04d20bc27b3682a722b6c652507",
+            "action": "retained:resolve-downgrade-3b114b6e0ecb",
+            "disposition": "addressed",
+            "reason": "The historical e80658cf branch had lxml-related failures (test_extract discarding, test_external tree length, test_table_processing NoneType) fixed by the retained lxml==5.3.0 + lxml-html-clean==0.4.4 pins, and external service failures (test_cli_pipeline sitemap, test_redirections httpbun) now addressed by the proposed service configuration. test_sysoutput is resolved by the retained runtime_user=1000 configuration. The current candidate confirms 86/88 pass with only service failures remaining.",
+            "evidence": [
+              {
+                "evidence_id": "test-change:269729b1d0f4469c5a554b896c6646b23998907582ceff02e2cbd0ff675531d8",
+                "quote": "\"after\": \"passed\", \"before\": \"failed\", \"nodeid\": \"tests/unit_tests.py::test_external\", \"python\": \"/opt/venv/bin/python\""
+              },
+              {
+                "evidence_id": "retained:resolve-downgrade-3b114b6e0ecb",
+                "quote": "\"retained_unchanged\": true, \"step\": {\"command\": \"/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e \\\".\\\" justext==3.0.1 lxml-html-clean==0.4.4 lxml==5.3.0\""
+              }
+            ]
+          },
+          {
+            "record_id": "1fb3e8c8040b8d8867b1ea04a568cf878a597d1ce22115ae9ca16aa3b3862ade",
+            "action": "retained:repair-dependencies-a829d42965fb",
+            "disposition": "addressed",
+            "reason": "The e70ff20e branch's dependency failures (test_extract, test_external, test_table_processing) are resolved by the retained justext==3.0.1 + lxml-html-clean==0.4.4 + lxml==5.3.0 pins confirmed in the current candidate (86 passed). The remaining service failures (test_cli_pipeline, test_redirections) share the same external-endpoint root cause as the current branch and are addressed by the proposed nginx-gateway and httpbun configuration.",
+            "evidence": [
+              {
+                "evidence_id": "retained:resolve-downgrade-3b114b6e0ecb",
+                "quote": "\"retained_unchanged\": true, \"step\": {\"command\": \"/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e \\\".\\\" justext==3.0.1 lxml-html-clean==0.4.4 lxml==5.3.0\""
+              },
+              {
+                "evidence_id": "test-change:269729b1d0f4469c5a554b896c6646b23998907582ceff02e2cbd0ff675531d8",
+                "quote": "\"after\": \"passed\", \"before\": \"failed\", \"nodeid\": \"tests/unit_tests.py::test_table_processing\", \"python\": \"/opt/venv/bin/python\""
+              }
+            ]
+          },
+          {
+            "record_id": "4e35813e1f58e9bbc7389166b9108d8bad069b87dcbf37f381381dfe4f1a1aad",
+            "action": "configuration:test",
+            "disposition": "addressed",
+            "reason": "The current candidate's two remaining failures are external HTTP service issues: (1) sitemaps.org's Kestrel server 301-redirects /sitemap.xml to www.sitemaps.org/ discarding the path, returning HTML that the XML parser rejects (observed via http-13,301→http-14,307→http-15,200 HTML); (2) httpbun.com returns 403 for redirects to example.org absent from its allowlist (observed via http-1,403). The proposed nginx-gateway serves the pinned sitemap.xml snapshot directly at /sitemap.xml on both host aliases, and self-hosted httpbun with HTTPBUN_ALLOWED_REDIRECT_DOMAINS including example.org returns the expected 307. The certifi-trust step modifies the bundle that trafilatura's urllib3 explicitly passes as ca_certs.",
+            "evidence": [
+              {
+                "evidence_id": "d664a08b74ccd132948cddb4cfe2be07919c1ccd1e859009acaa245e816c75ba",
+                "quote": "assert f.getvalue().strip().endswith(\"https://www.sitemaps.org/zh_TW/terms.html\")"
+              },
+              {
+                "evidence_id": "d071bdb3eca0bc023c2ad906ad1f567db2d5440ccc4c228c25805a4128d15397",
+                "quote": "\"package\": \"pytest\", \"release\": {\"development_release\": false, \"prerelease\": false, \"requires_python\": [\">=3.8\"], \"reviewed_python_candidates\": [\"3.8\"], \"uploaded\": \"2024-06-04T13:38:05.285139Z\", \"version\": \"8.2.2\"}"
+              }
+            ]
+          }
+        ]
+      },
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "configuration:test",
+        "failure_ref": "run:0",
+        "evidence_quote": "not a valid XML sitemap: https://sitemaps.org/sitemap.xml",
+        "mechanism": "The nginx-gateway service declares aliases [sitemaps.org, www.sitemaps.org, httpbun.com, example.org] on the DNS network. Its prepared_files mount the pinned sitemap.xml (sha256 5be36d03…) at /srv/public/sitemaps.org/sitemap.xml, and the nginx config's server block for sitemaps.org uses root /srv/public/sitemaps.org with try_files $uri, so GET /sitemap.xml returns the static XML file at 200 without any redirect chain. trafilatura's sitemaps.py fetches the response and passes it to the XML parser, which will succeed on valid urlset XML content.",
+        "prediction": "The unchanged test_cli_pipeline assertion at line 371 will observe non-empty stdout ending with https://www.sitemaps.org/zh_TW/terms.html because the sitemap parser extracts all 84 URL entries from the correctly served XML file."
+      },
+      "configuration_verification": [
+        {
+          "action": "configuration:test",
+          "unavailable": "REQUESTS_CA_BUNDLE and SSL_CERT_FILE are environment variables consumed by Python's ssl module and the requests library; trafilatura's urllib3 client explicitly passes ca_certs=certifi.where() rather than reading these env vars, so no application-level typed reader exists for them in this codebase."
+        },
+        {
+          "action": "step:prepare-nginx-config",
+          "unavailable": "The nginx default.conf is consumed by the nginx-gateway Docker service process, not by any Python application loader or class in the repository. No public Python reader exists for an nginx configuration file."
+        }
+      ]
+    },
+    "correction": {
+      "path": "/causal_assessment/branches/0/action",
+      "failure": "invalid_action",
+      "message": "requires an actual changed action",
+      "allowed_actions": [
+        "configuration:test",
+        "step:prepare-certifi-trust",
+        "step:prepare-nginx-config",
+        "step:prepare-service-tls",
+        "step:prepare-static-content",
+        "step_order"
+      ],
+      "retained_actions": [
+        "retained:bootstrap-pip",
+        "retained:ci-test-prereq-01",
+        "retained:ci-test-prereq-02",
+        "retained:ci-test-prereq-03",
+        "retained:ci-test-prereq-04",
+        "retained:configure-debian-https",
+        "retained:controller-artifact-tools",
+        "retained:controller-ensure-pytest",
+        "retained:controller-verify-python",
+        "retained:create-project-env",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-build-wheels",
+        "retained:prepare-native-build-prerequisites",
+        "retained:repair-dependencies-a829d42965fb",
+        "retained:repair-dependencies-f84c01a338c1",
+        "retained:resolve-downgrade-3b114b6e0ecb"
+      ],
+      "errors": [
+        {
+          "path": "/causal_assessment/branches/0/action",
+          "failure": "invalid_action",
+          "message": "requires an actual changed action",
+          "allowed_actions": [
+            "configuration:test",
+            "step:prepare-certifi-trust",
+            "step:prepare-nginx-config",
+            "step:prepare-service-tls",
+            "step:prepare-static-content",
+            "step_order"
+          ],
+          "retained_actions": [
+            "retained:bootstrap-pip",
+            "retained:ci-test-prereq-01",
+            "retained:ci-test-prereq-02",
+            "retained:ci-test-prereq-03",
+            "retained:ci-test-prereq-04",
+            "retained:configure-debian-https",
+            "retained:controller-artifact-tools",
+            "retained:controller-ensure-pytest",
+            "retained:controller-verify-python",
+            "retained:create-project-env",
+            "retained:prepare-build-wheel-directory",
+            "retained:prepare-build-wheels",
+            "retained:prepare-native-build-prerequisites",
+            "retained:repair-dependencies-a829d42965fb",
+            "retained:repair-dependencies-f84c01a338c1",
+            "retained:resolve-downgrade-3b114b6e0ecb"
+          ]
+        },
+        {
+          "path": "/causal_assessment/branches/0/evidence",
+          "failure": "missing_required_evidence_role",
+          "message": "requires exact owner-bound provider evidence",
+          "environment": "/opt/venv/bin/python",
+          "missing_roles": [
+            "provider"
+          ],
+          "allowed_roles": [
+            "intervention",
+            "provider"
+          ],
+          "required_roles": [
+            "provider"
+          ],
+          "min_citations": 1,
+          "max_citations": 4,
+          "instruction": "Each quote must match an allowed role in the owning interpreter. The list must include at least one valid quote for each required role. Failure receipts explain the trigger; they do not establish provider behavior. Additional trigger citations do not invalidate supported source citations."
+        },
+        {
+          "path": "/causal_assessment/branches/1/action",
+          "failure": "invalid_action",
+          "message": "requires an actual changed action",
+          "allowed_actions": [
+            "configuration:test",
+            "step:prepare-certifi-trust",
+            "step:prepare-nginx-config",
+            "step:prepare-service-tls",
+            "step:prepare-static-content",
+            "step_order"
+          ],
+          "retained_actions": [
+            "retained:bootstrap-pip",
+            "retained:ci-test-prereq-01",
+            "retained:ci-test-prereq-02",
+            "retained:ci-test-prereq-03",
+            "retained:ci-test-prereq-04",
+            "retained:configure-debian-https",
+            "retained:controller-artifact-tools",
+            "retained:controller-ensure-pytest",
+            "retained:controller-verify-python",
+            "retained:create-project-env",
+            "retained:prepare-build-wheel-directory",
+            "retained:prepare-build-wheels",
+            "retained:prepare-native-build-prerequisites",
+            "retained:repair-dependencies-a829d42965fb",
+            "retained:repair-dependencies-f84c01a338c1",
+            "retained:resolve-downgrade-3b114b6e0ecb"
+          ]
+        },
+        {
+          "path": "/causal_assessment/branches/1/evidence",
+          "failure": "missing_required_evidence_role",
+          "message": "requires exact owner-bound provider evidence",
+          "environment": "/opt/venv/bin/python",
+          "missing_roles": [
+            "provider"
+          ],
+          "allowed_roles": [
+            "intervention",
+            "provider"
+          ],
+          "required_roles": [
+            "provider"
+          ],
+          "min_citations": 1,
+          "max_citations": 4,
+          "instruction": "Each quote must match an allowed role in the owning interpreter. The list must include at least one valid quote for each required role. Failure receipts explain the trigger; they do not establish provider behavior. Additional trigger citations do not invalidate supported source citations."
+        },
+        {
+          "path": "/configuration_intervention/evidence_quote",
+          "failure": "non_exact_failure_quote",
+          "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+          "failure_ref": "run:0",
+          "exact_texts": [
+            "tests/cli_tests.py:371: in test_cli_pipeline",
+            "assert f.getvalue().strip().endswith(\"https://www.sitemaps.org/zh_TW/terms.html\")",
+            "E   AssertionError: assert False"
+          ]
+        }
+      ],
+      "review_id": "26ef53e60ad0d2d9aef93116f586ec2f2f4296dde90e9d71c8420ad9e7b00544",
+      "required_provider_obligation_ids": [],
+      "required_branch_record_ids": [
+        "faf75d462fcba3c16102d7d5e9f082921b9ef04d20bc27b3682a722b6c652507",
+        "1fb3e8c8040b8d8867b1ea04a568cf878a597d1ce22115ae9ca16aa3b3862ade",
+        "4e35813e1f58e9bbc7389166b9108d8bad069b87dcbf37f381381dfe4f1a1aad"
+      ],
+      "allowed_changed_actions": [
+        "configuration:test",
+        "step:prepare-certifi-trust",
+        "step:prepare-nginx-config",
+        "step:prepare-service-tls",
+        "step:prepare-static-content",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:bootstrap-pip",
+        "retained:ci-test-prereq-01",
+        "retained:ci-test-prereq-02",
+        "retained:ci-test-prereq-03",
+        "retained:ci-test-prereq-04",
+        "retained:configure-debian-https",
+        "retained:controller-artifact-tools",
+        "retained:controller-ensure-pytest",
+        "retained:controller-verify-python",
+        "retained:create-project-env",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-build-wheels",
+        "retained:prepare-native-build-prerequisites",
+        "retained:repair-dependencies-a829d42965fb",
+        "retained:repair-dependencies-f84c01a338c1",
+        "retained:resolve-downgrade-3b114b6e0ecb"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "causal_assessment: requires an actual changed action (5 errors; correct all listed paths)",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "26ef53e60ad0d2d9aef93116f586ec2f2f4296dde90e9d71c8420ad9e7b00544",
+        "error": "causal_assessment: requires an actual changed action (5 errors; correct all listed paths)",
+        "paths": [
+          "/causal_assessment/branches/0/action",
+          "/causal_assessment/branches/0/evidence",
+          "/causal_assessment/branches/1/action",
+          "/causal_assessment/branches/1/evidence",
+          "/configuration_intervention/evidence_quote"
+        ]
+      }
+    ],
+    "review_id": "26ef53e60ad0d2d9aef93116f586ec2f2f4296dde90e9d71c8420ad9e7b00544",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}

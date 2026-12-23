@@ -1,0 +1,960 @@
+{
+  "lanes": [
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:certifi",
+      "kind": "single_provider",
+      "packages": [
+        "certifi"
+      ]
+    },
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:lxml",
+      "kind": "single_provider",
+      "packages": [
+        "lxml"
+      ]
+    },
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:urllib3",
+      "kind": "single_provider",
+      "packages": [
+        "urllib3"
+      ]
+    },
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:courlan",
+      "kind": "single_provider",
+      "packages": [
+        "courlan"
+      ]
+    },
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:charset-normalizer",
+      "kind": "single_provider",
+      "packages": [
+        "charset-normalizer"
+      ]
+    },
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:justext",
+      "kind": "single_provider",
+      "packages": [
+        "justext"
+      ]
+    },
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:pytest",
+      "kind": "single_provider",
+      "packages": [
+        "pytest"
+      ]
+    },
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:coupled",
+      "kind": "coupled_providers",
+      "packages": [
+        "babel",
+        "backports-zoneinfo",
+        "certifi",
+        "charset-normalizer",
+        "courlan",
+        "coverage",
+        "dateparser",
+        "exceptiongroup",
+        "htmldate",
+        "iniconfig",
+        "justext",
+        "lxml",
+        "lxml-html-clean",
+        "packaging",
+        "pluggy",
+        "pytest",
+        "pytest-cov",
+        "python-dateutil",
+        "pytz",
+        "regex",
+        "six",
+        "tld",
+        "tomli",
+        "typing-extensions",
+        "tzdata",
+        "tzlocal",
+        "urllib3"
+      ],
+      "focus_packages": [
+        "certifi",
+        "lxml",
+        "urllib3",
+        "courlan",
+        "charset-normalizer",
+        "justext",
+        "pytest"
+      ]
+    }
+  ],
+  "diagnosis": {
+    "groups": [
+      {
+        "behavior_id": "behavior:a15fd3bfb3fb9762",
+        "intentional_error_input": "cli_utils.check_outputdir_status('/root/forbidden/') is called to verify the function rejects an inaccessible directory. Expected: returns False (non-root user cannot access /root). Actual: returns True. No child subprocess; parent (pytest) reports the assertion.",
+        "causal_chain": "tests/cli_tests.py:199 calls check_outputdir_status('/root/forbidden/') → the function checks os.access or tries mkdir → container runs as root (uid 0) → /root is always accessible → function returns True → test asserts False → AssertionError. The Namespace shows output_dir='/root/forbidden/'. This is an environment privilege configuration issue independent of dependency versions.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:lxml",
+            "supports": "n/a - unrelated to lxml",
+            "against_or_unknown": "No dependency version affects filesystem permissions when running as root. This is a container user configuration gap."
+          },
+          {
+            "lane_id": "owner-0:pytest",
+            "supports": "pytest runs tests in the same process as root",
+            "against_or_unknown": "pytest version 8.3.5 does not alter OS-level permission checks. This is not a pytest behavior issue."
+          }
+        ]
+      },
+      {
+        "behavior_id": "behavior:638fa6025627abd9",
+        "intentional_error_input": "test_cli_pipeline calls cli.process_args with --sitemap https://sitemaps.org/sitemap.xml --list --parallel 1. Expected: stdout ends with 'https://www.sitemaps.org/zh_TW/terms.html' (from sitemap URL listing). Actual: stdout is empty string. In-process HTTP via urllib3 (no child subprocess).",
+        "causal_chain": "trafilatura/cli.py process_args → trafilatura/cli_utils.py:231 download_queue_processing → trafilatura/downloads.py fetch → urllib3 GET https://sitemaps.org/sitemap.xml → 301→307→200 HTML (sitemaps.org home page, NOT XML sitemap) → courlan.UrlStore processes response → no sitemap URLs extracted → empty output → assertion fails. The redirect chain (http-13→http-14→http-15 per evidence) delivers text/html content-type, not application/xml. courlan 1.3.2 (observed) vs 1.2.0 (checkout-era) may affect sitemap parsing, but the primary cause is the external endpoint returning HTML instead of XML for sitemap.xml.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:courlan",
+            "supports": "courlan handles sitemap URL extraction (UrlStore used in cli_utils.py:371, downloads.py:274). Version 1.3.2 released 2024-10-29 (after checkout). The dependency_artifact check found UrlStore exists in 1.2.0 at urlstore.py:74. A behavior change in sitemap parsing between 1.2.0 and 1.3.2 is possible but the input is HTML not XML, so any sitemap parser would produce empty results.",
+            "against_or_unknown": "The external response is definitively HTML (captured stdout shows Wayback Machine HTML and sitemaps.org home page). No XML content was returned. This is an external endpoint behavior change, not a parser version issue. The assertion failure is caused by empty input to the parser, not parser misbehavior on valid input."
+          },
+          {
+            "lane_id": "owner-0:urllib3",
+            "supports": "urllib3 2.2.3 handles the redirect chain. Could version affect redirect handling?",
+            "against_or_unknown": "The redirect chain completed (301→307→200 per HTTP evidence). urllib3 correctly followed redirects. The 200 response is HTML regardless of urllib3 version. This is not a urllib3 issue."
+          }
+        ]
+      },
+      {
+        "behavior_id": "behavior:d03d85539cf7737b",
+        "intentional_error_input": "test_extract[False-True] fetches external WordPress URL and asserts extracted text contains specific phrases. Expected: non-None string result. Actual: None → TypeError on 'in' operator. In-process download via urllib3.",
+        "causal_chain": "tests/realworld_tests.py:200 test_extract → functools.partial at line 203 calls fetch_url → downloads external URL → trafilatura.bare_extraction processes → core.py:240 'discarding data: <URL>' → result None → assertion TypeError. External content changed or URL no longer accessible. The 'discarding data' log indicates trafilatura's quality filters rejected the response (could be too-small content, encoding issue, or structural problem). No child subprocess.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:lxml",
+            "supports": "lxml 6.2.1 may affect HTML tree parsing quality, potentially causing 'discarding data' if the tree appears malformed",
+            "against_or_unknown": "The discarding happens at core.py:240 AFTER extraction, not during lxml parsing. The log shows the URL was discarded, suggesting the fetched content itself was insufficient (external page change or network issue). No TypeError from lxml on this path."
+          },
+          {
+            "lane_id": "owner-0:justext",
+            "supports": "justext 3.0.1 compare_extraction might affect quality scoring leading to discard",
+            "against_or_unknown": "The 'discarding data' at core.py:240 is trafilatura's own size/quality check, not justext comparison."
+          }
+        ]
+      },
+      {
+        "behavior_id": "behavior:8fcfa40d1285b832",
+        "intentional_error_input": "test_redirections calls spider.probe_alternative_homepage('https://httpbun.com/redirect-to?url=https://example.org'). Expected: follows redirect → returns 'https://example.org'. Actual: returns '' because httpbun.com returns HTTP 403. In-process HTTP, no child subprocess.",
+        "causal_chain": "tests/spider_tests.py:27 → trafilatura/spider.py:63 probe_alternative_homepage → downloads._send_urllib_request → urllib3 GET → httpbun.com responds 403 'Forbidden redirect URL' → download error caught → probe returns empty string → assertion '' == 'https://example.org' fails. The NameResolutionError for 'xyz' (first assertion) is expected and handled. The httpbun.com 403 is an external service policy change blocking arbitrary redirect targets.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:urllib3",
+            "supports": "urllib3 Retry strategy (downloads.py:126) and PoolManager (downloads.py:142,148) handle the request",
+            "against_or_unknown": "The 403 response is from httpbun.com's server-side policy, not a client-side error. urllib3 correctly received and reported 403. No version change would cause a server to deny a request."
+          },
+          {
+            "lane_id": "owner-0:certifi",
+            "supports": "certifi 2026.11.20 provides CA bundle for HTTPS",
+            "against_or_unknown": "TLS handshake succeeded (server responded with HTTP 403). Certificate validation passed. Not a certifi issue."
+          }
+        ]
+      },
+      {
+        "intentional_error_input": "test_external feeds HTML content into trafilatura.compare_extraction which calls load_html→lxml.html.fromstring; test_table_processing feeds a parsed tree into handle_table expecting a valid XML Element with cell children. Both tests use deterministic in-process input (fixture/mocked pages). Expected: fromstring returns a multi-node tree, handle_table returns a non-None Element. Actual: fromstring returns a single-node tree (length 1) treated as invalid HTML → load_html returns None → bare_extraction returns None (run:4); handle_table receives None tree → processed_table is None (run:5).",
+        "causal_chain": "trafilatura/utils.py:236 (lxml.html.fromstring) → utils.py:249 validates tree length → returns None → core.py:132 logs 'empty HTML tree: None' → core.py:240 'discarding data: None' → test asserts on None. For run:5: core.py:177 etree.XPath prune_unwanted_nodes → main_extractor.py:347 handle_table on empty/None tree → processed_table=None → AttributeError at unit_tests.py:880. Provider: lxml 6.2.1 installed (observed in failure environments for both runs). Repository constraint lxml>=5.2.2 (non-Darwin, python>=3.8) is satisfied by 6.2.1 but the checkout-era release was 5.2.2 (uploaded 2024-05-13, before checkout 2024-06-19). justext==3.0.1 pin (applied in current candidate plan e80658cf) requires lxml[html_clean]>=4.4.2, pulling lxml-html-clean 0.4.7 but not constraining lxml itself below 6.x. Parent trafilatura 1.10.0 setup.py declares lxml>=5.2.2 without upper bound. No child subprocess; all processing is in-process in /opt/venv/bin/python. Pytest reports assertion/attribute errors directly. The shared mechanism is lxml.html.fromstring behavior change between 5.x and 6.x causing parse output length-1 for the same input content.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:lxml",
+            "supports": "lxml is the direct provider of fromstring (utils.py:236) and XPath (core.py:177). Version 6.2.1 is a major bump from checkout-era 5.2.2. The error 'parsed tree length: 1' points to fromstring returning unexpected structure. The dependency_artifact search of lxml 5.2.2 found lxml/__init__.py has no html export at module level (submodule import), and implementation_query for lxml 6.2.1 is not yet executed but the version jump is the primary discriminator.",
+            "against_or_unknown": "No executed test with lxml 5.2.2 confirms the pass; the 'length 1' behavior could also be caused by the specific input content being empty/malformed regardless of lxml version. The fixture at tests/realworld_tests.py:146 load_mock_page and test_external content are deterministic in source, so external data change is not a factor for run:4. However, whether lxml 6.x truly changes fromstring for the exact input bytes remains an unverified hypothesis pending execution."
+          },
+          {
+            "lane_id": "owner-0:justext",
+            "supports": "justext was downgraded from 5.1.0 to 3.0.1 in the current plan. justext 3.0.1 defines define_stoplist and has different html_to_dom/decode_html signatures vs 5.1.0. compare_extraction calls into trafilatura.external.sanitize_tree which could interact differently.",
+            "against_or_unknown": "The traceback for run:4 goes through load_html→lxml.html.fromstring, NOT through justext code. The justext import is resolved and no justext-related error appears. justext 3.0.1 requires lxml[html_clean]>=4.4.2 which is satisfied by both 5.x and 6.x, so it does not constrain lxml's behavior."
+          },
+          {
+            "lane_id": "owner-0:coupled",
+            "supports": "lxml version interacts with lxml-html-clean (0.4.7 observed) which justext pulls as extra. htmldate 1.9.4 requires lxml>=5.3.0 (non-Darwin) and lxml-html-clean requires lxml>=6.1.1. Downgrading lxml to 5.2.2 would conflict with lxml-html-clean's requirement if justext[html_clean] is installed. This creates a coordinated tuple constraint.",
+            "against_or_unknown": "lxml-html-clean 0.4.7 requires lxml>=6.1.1. If lxml is pinned to 5.2.2, lxml-html-clean cannot be installed, and justext 3.0.1's [html_clean] extra becomes unsatisfiable. This requires either dropping the html_clean extra or using a justext version without that requirement, or finding a compatible lxml 5.x that also satisfies lxml-html-clean (likely impossible since lxml-html-clean needs 6.1.1+). A coordinated change involving justext (removing html_clean extra) plus lxml downgrade may be needed."
+          }
+        ],
+        "behavior_id": "behavior:99207c43f30ffca7"
+      },
+      {
+        "intentional_error_input": "test_external feeds HTML content into trafilatura.compare_extraction which calls load_html→lxml.html.fromstring; test_table_processing feeds a parsed tree into handle_table expecting a valid XML Element with cell children. Both tests use deterministic in-process input (fixture/mocked pages). Expected: fromstring returns a multi-node tree, handle_table returns a non-None Element. Actual: fromstring returns a single-node tree (length 1) treated as invalid HTML → load_html returns None → bare_extraction returns None (run:4); handle_table receives None tree → processed_table is None (run:5).",
+        "causal_chain": "trafilatura/utils.py:236 (lxml.html.fromstring) → utils.py:249 validates tree length → returns None → core.py:132 logs 'empty HTML tree: None' → core.py:240 'discarding data: None' → test asserts on None. For run:5: core.py:177 etree.XPath prune_unwanted_nodes → main_extractor.py:347 handle_table on empty/None tree → processed_table=None → AttributeError at unit_tests.py:880. Provider: lxml 6.2.1 installed (observed in failure environments for both runs). Repository constraint lxml>=5.2.2 (non-Darwin, python>=3.8) is satisfied by 6.2.1 but the checkout-era release was 5.2.2 (uploaded 2024-05-13, before checkout 2024-06-19). justext==3.0.1 pin (applied in current candidate plan e80658cf) requires lxml[html_clean]>=4.4.2, pulling lxml-html-clean 0.4.7 but not constraining lxml itself below 6.x. Parent trafilatura 1.10.0 setup.py declares lxml>=5.2.2 without upper bound. No child subprocess; all processing is in-process in /opt/venv/bin/python. Pytest reports assertion/attribute errors directly. The shared mechanism is lxml.html.fromstring behavior change between 5.x and 6.x causing parse output length-1 for the same input content.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:lxml",
+            "supports": "lxml is the direct provider of fromstring (utils.py:236) and XPath (core.py:177). Version 6.2.1 is a major bump from checkout-era 5.2.2. The error 'parsed tree length: 1' points to fromstring returning unexpected structure. The dependency_artifact search of lxml 5.2.2 found lxml/__init__.py has no html export at module level (submodule import), and implementation_query for lxml 6.2.1 is not yet executed but the version jump is the primary discriminator.",
+            "against_or_unknown": "No executed test with lxml 5.2.2 confirms the pass; the 'length 1' behavior could also be caused by the specific input content being empty/malformed regardless of lxml version. The fixture at tests/realworld_tests.py:146 load_mock_page and test_external content are deterministic in source, so external data change is not a factor for run:4. However, whether lxml 6.x truly changes fromstring for the exact input bytes remains an unverified hypothesis pending execution."
+          },
+          {
+            "lane_id": "owner-0:justext",
+            "supports": "justext was downgraded from 5.1.0 to 3.0.1 in the current plan. justext 3.0.1 defines define_stoplist and has different html_to_dom/decode_html signatures vs 5.1.0. compare_extraction calls into trafilatura.external.sanitize_tree which could interact differently.",
+            "against_or_unknown": "The traceback for run:4 goes through load_html→lxml.html.fromstring, NOT through justext code. The justext import is resolved and no justext-related error appears. justext 3.0.1 requires lxml[html_clean]>=4.4.2 which is satisfied by both 5.x and 6.x, so it does not constrain lxml's behavior."
+          },
+          {
+            "lane_id": "owner-0:coupled",
+            "supports": "lxml version interacts with lxml-html-clean (0.4.7 observed) which justext pulls as extra. htmldate 1.9.4 requires lxml>=5.3.0 (non-Darwin) and lxml-html-clean requires lxml>=6.1.1. Downgrading lxml to 5.2.2 would conflict with lxml-html-clean's requirement if justext[html_clean] is installed. This creates a coordinated tuple constraint.",
+            "against_or_unknown": "lxml-html-clean 0.4.7 requires lxml>=6.1.1. If lxml is pinned to 5.2.2, lxml-html-clean cannot be installed, and justext 3.0.1's [html_clean] extra becomes unsatisfiable. This requires either dropping the html_clean extra or using a justext version without that requirement, or finding a compatible lxml 5.x that also satisfies lxml-html-clean (likely impossible since lxml-html-clean needs 6.1.1+). A coordinated change involving justext (removing html_clean extra) plus lxml downgrade may be needed."
+          }
+        ],
+        "behavior_id": "behavior:7a5f8f69c37a6f5d"
+      }
+    ]
+  },
+  "candidates": [
+    {
+      "lane_id": "owner-0:certifi",
+      "id": "owner-0:certifi",
+      "status": "invalid",
+      "reason": "missing or duplicate candidate",
+      "omitted": true
+    },
+    {
+      "lane_id": "owner-0:urllib3",
+      "id": "owner-0:urllib3",
+      "status": "invalid",
+      "reason": "missing or duplicate candidate",
+      "omitted": true
+    },
+    {
+      "lane_id": "owner-0:courlan",
+      "id": "owner-0:courlan",
+      "status": "invalid",
+      "reason": "missing or duplicate candidate",
+      "omitted": true
+    },
+    {
+      "lane_id": "owner-0:charset-normalizer",
+      "id": "owner-0:charset-normalizer",
+      "status": "invalid",
+      "reason": "missing or duplicate candidate",
+      "omitted": true
+    },
+    {
+      "lane_id": "owner-0:justext",
+      "id": "owner-0:justext",
+      "status": "invalid",
+      "reason": "missing or duplicate candidate",
+      "omitted": true
+    },
+    {
+      "lane_id": "owner-0:pytest",
+      "id": "owner-0:pytest",
+      "status": "invalid",
+      "reason": "missing or duplicate candidate",
+      "omitted": true
+    },
+    {
+      "lane_id": "owner-0:coupled",
+      "id": "owner-0:coupled",
+      "status": "deferred",
+      "reason": "The coupled lane would jointly pin lxml with lxml-html-clean to resolve the >=6.1.1 conflict if lxml<6.1 is needed. Without evidence of an lxml-html-clean release accepting lxml<6.1.1, and given htmldate 1.9.4 requires lxml>=5.3.0 (ruling out 5.2.2 without also addressing htmldate), the joint tuple cannot be constructed from available evidence. A publisher query for lxml-html-clean releases below 0.4.7 would be needed before proposing this lane.",
+      "proposal": {
+        "lane_id": "owner-0:coupled",
+        "status": "deferred",
+        "addresses": [],
+        "reason": "The coupled lane would jointly pin lxml with lxml-html-clean to resolve the >=6.1.1 conflict if lxml<6.1 is needed. Without evidence of an lxml-html-clean release accepting lxml<6.1.1, and given htmldate 1.9.4 requires lxml>=5.3.0 (ruling out 5.2.2 without also addressing htmldate), the joint tuple cannot be constructed from available evidence. A publisher query for lxml-html-clean releases below 0.4.7 would be needed before proposing this lane.",
+        "dependency_updates": [],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "failure_refs": [
+              "run:2",
+              "run:4",
+              "run:5"
+            ],
+            "status": "deferred",
+            "hypothesis": "A working lxml downgrade to the 5.x family requires an lxml-html-clean version compatible with lxml<6.1.1 and lxml>=5.3.0 (for htmldate). Evidence for compatible lxml-html-clean releases is unavailable.",
+            "prediction": "Concrete missing fact: lxml-html-clean release catalog below 0.4.7 and its lxml version bounds.",
+            "target_python": "/opt/venv/bin/python"
+          },
+          {
+            "failure_refs": [
+              "run:0"
+            ],
+            "status": "deferred",
+            "hypothesis": "Root privilege issue, not dependency-related.",
+            "prediction": "No coupled dependency tuple resolves os.access() under UID 0.",
+            "target_python": "/opt/venv/bin/python"
+          },
+          {
+            "failure_refs": [
+              "run:1"
+            ],
+            "status": "deferred",
+            "hypothesis": "External redirect returns HTML not XML; no client-side library controls this.",
+            "prediction": "Deferral as above.",
+            "target_python": "/opt/venv/bin/python"
+          },
+          {
+            "failure_refs": [
+              "run:3"
+            ],
+            "status": "deferred",
+            "hypothesis": "httpbun returns 403 for arbitrary redirect URLs; server-side policy.",
+            "prediction": "Deferral as above.",
+            "target_python": "/opt/venv/bin/python"
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:lxml",
+      "id": "owner-0:lxml",
+      "status": "invalid",
+      "reason": "Reference-bound behavior reviews require current failure_refs",
+      "proposal": {
+        "lane_id": "owner-0:lxml",
+        "status": "proposed",
+        "addresses": [
+          "diagnosis:27e02099324bd634",
+          "diagnosis:c008074afb5937f3",
+          "diagnosis:508594df856cc6cf",
+          "diagnosis:e0ef6142904fa0a5"
+        ],
+        "reason": "lxml 6.2.1 may regress HTML tree parsing for tests/unit_tests.py::test_external (run:4) and tests/unit_tests.py::test_table_processing (run:5), and tests/realworld_tests.py::test_extract (run:2). All three flow through trafilatura.utils.load_html→lxml.html.fromstring and trafilatura.core→lxml.etree.XPath. The checkout-era release lxml 5.2.2 (2024-05-13) predates the installed 6.2.1 and is the version referenced by the repository constraint floor. htmldate 1.9.4 declares lxml>=5.3.0 on non-Darwin Python 3.8, and lxml-html-clean 0.4.7 declares lxml>=6.1.1; the pip resolver may downgrade those parents during this pin, or the install will fail, producing informative negative evidence about the tuple rather than the parsing hypothesis. The experiment isolates the lxml provider without modifying trafilatura source or test scope.",
+        "dependency_updates": [
+          {
+            "python": "/opt/venv/bin/python",
+            "requirements": [
+              "lxml==5.2.2"
+            ]
+          }
+        ],
+        "resolver_updates": [],
+        "behavior_reviews": {
+          "reviews": [
+            {
+              "failure_refs": [
+                "diagnosis:27e02099324bd634",
+                "diagnosis:c008074afb5937f3",
+                "diagnosis:508594df856cc6cf"
+              ],
+              "hypothesis": "lxml 6.2.1 introduces a behavioral change in html.fromstring or etree.XPath that causes trafilatura to produce an empty or None tree where 5.2.2 produced a parseable one, leading to the TypeError/AttributeError in test_external and test_table_processing. The log for run:4 shows 'parsed tree length: 1, wrong data type or not valid HTML' followed by 'empty HTML tree: None', indicating the parser rejects or collapses input that the prior version accepted.",
+              "prediction": "If lxml 5.2.2 successfully installs, test_external (run:4) and test_table_processing (run:5) should pass or at least no longer report a None tree, confirming the version boundary.",
+              "target_python": "/opt/venv/bin/python"
+            },
+            {
+              "failure_refs": [
+                "diagnosis:e0ef6142904fa0a5"
+              ],
+              "hypothesis": "run:2 (test_extract) follows the same lxml parsing pipeline (load_html→fromstring). The log shows 'discarding data: <wordpress-url>' which may stem from tree-length==1 after parsing, an lxml-version-sensitive threshold.",
+              "prediction": "If the lxml boundary hypothesis is correct, test_extract may also pass or produce a non-None extraction result.",
+              "target_python": "/opt/venv/bin/python"
+            },
+            {
+              "failure_refs": [
+                "diagnosis:420a8052031a8a50",
+                "diagnosis:c3b279cb2a8fcf7d"
+              ],
+              "hypothesis": "run:0 (test_sysoutput) asserts check_outputdir_status('/root/forbidden/') is False, which requires the container to run as a non-root user. This is a runtime privilege mismatch, not an lxml parsing concern.",
+              "prediction": "No observable change from the lxml pin; deferred because no dependency modification addresses the root-privilege condition.",
+              "target_python": "/opt/venv/bin/python"
+            },
+            {
+              "failure_refs": [
+                "diagnosis:c008074afb5937f3",
+                "diagnosis:b4122620e87e1536",
+                "diagnosis:a09e4410cf890df5",
+                "diagnosis:6aabf29580a54926"
+              ],
+              "hypothesis": "run:1 (test_cli_pipeline sitemap section) and run:3 (test_redirections) depend on external HTTP responses (sitemaps.org returns HTML instead of XML; httpbun.com returns 403). These are external service content changes, not lxml parsing regressions.",
+              "prediction": "No observable change from the lxml pin; deferred because the root cause is external endpoint behavior outside any installed package's control.",
+              "target_python": "/opt/venv/bin/python"
+            }
+          ],
+          "defer_remaining": {
+            "hypothesis": "run:0 is a privilege/container-config issue; run:1 and run:3 are external HTTP endpoint changes. Neither is mediated by the installed lxml version.",
+            "prediction": "These groups will remain in the same failure state regardless of the lxml pin and require independent interventions (non-root user or HTTP service replay) that fall outside the single_provider lxml lane."
+          }
+        }
+      }
+    }
+  ],
+  "selection": null,
+  "version_boundaries": [
+    {
+      "python": "/opt/venv/bin/python",
+      "package": "justext",
+      "evidence": [
+        {
+          "package": "justext",
+          "python": "/opt/venv/bin/python",
+          "module": "justext.core",
+          "before": [
+            {
+              "version": "3.0.1",
+              "source_sha256": "b870b975ed98629ec7d310d364ca99a886e9a942ab66c19de5f8e22ca1a64724",
+              "artifact_sha256": "e0fb882dd7285415709f4b7466aed23d6b98b7b89404c36e8a2e730facfed02b",
+              "definitions": {
+                "available": true,
+                "definitions": [
+                  {
+                    "name": "html_to_dom",
+                    "signature": "html_to_dom(html, default_encoding=DEFAULT_ENCODING, encoding=None, errors=DEFAULT_ENC_ERRORS)",
+                    "start_line": 57,
+                    "end_line": 74,
+                    "implementation_sha256": "cf4ef86dedca014cb80204cfd9e39a9c27d66720f50a42d37a9a956e0c8ca503"
+                  },
+                  {
+                    "name": "decode_html",
+                    "signature": "decode_html(html, default_encoding=DEFAULT_ENCODING, encoding=None, errors=DEFAULT_ENC_ERRORS)",
+                    "start_line": 77,
+                    "end_line": 104,
+                    "implementation_sha256": "e9b26f2cd6dac8189c73b25f87ea03d991f9ca2ed41cb624466db9e0a223b170"
+                  },
+                  {
+                    "name": "preprocessor",
+                    "signature": "preprocessor(dom)",
+                    "start_line": 107,
+                    "end_line": 128,
+                    "implementation_sha256": "d4c1c141fda72ed245155d720c6b76c8d059a7c4f0b9eddb7bdd5291733d250b"
+                  },
+                  {
+                    "name": "ParagraphMaker.make_paragraphs",
+                    "signature": "make_paragraphs(cls, root)",
+                    "start_line": 140,
+                    "end_line": 144,
+                    "implementation_sha256": "e3bbc8e1452ddd4c785303827d64492646b9a92607e4174d94635126ef260292"
+                  },
+                  {
+                    "name": "ParagraphMaker.__init__",
+                    "signature": "__init__(self)",
+                    "start_line": 146,
+                    "end_line": 152,
+                    "implementation_sha256": "07e5aa0c2300d9160007bd3c90069b8de15404141f46dcfeb4505b629759cb63"
+                  },
+                  {
+                    "name": "ParagraphMaker._start_new_pragraph",
+                    "signature": "_start_new_pragraph(self)",
+                    "start_line": 154,
+                    "end_line": 158,
+                    "implementation_sha256": "bab481fd6084ac9538720e80c43eeb90ca88b94da6797a584cd831ebc789a78e"
+                  },
+                  {
+                    "name": "ParagraphMaker.startElementNS",
+                    "signature": "startElementNS(self, name, qname, attrs)",
+                    "start_line": 160,
+                    "end_line": 177,
+                    "implementation_sha256": "aa26bf66fefab42fe8feeab658cc11bc89440842e92a42a127d50adb919f1b17"
+                  },
+                  {
+                    "name": "ParagraphMaker.endElementNS",
+                    "signature": "endElementNS(self, name, qname)",
+                    "start_line": 179,
+                    "end_line": 186,
+                    "implementation_sha256": "58cffb3df8dbb2e9c900280b14307fc44142b58aab794eff969ae715040b875f"
+                  },
+                  {
+                    "name": "ParagraphMaker.endDocument",
+                    "signature": "endDocument(self)",
+                    "start_line": 188,
+                    "end_line": 189,
+                    "implementation_sha256": "a47273a9dec90bf3d634d982966a0b61f5597bc7ea0e11275747ccaee24d435f"
+                  },
+                  {
+                    "name": "ParagraphMaker.characters",
+                    "signature": "characters(self, content)",
+                    "start_line": 191,
+                    "end_line": 199,
+                    "implementation_sha256": "5bbd775386a7518c2fc8d404de49b5dd2b2215797e3bfcdb607cd4e843051848"
+                  },
+                  {
+                    "name": "PathInfo.__init__",
+                    "signature": "__init__(self)",
+                    "start_line": 203,
+                    "end_line": 205,
+                    "implementation_sha256": "6020343b55927f2881c7915ab7d8f5810029c7f570db7e1ee9338863bf06d2af"
+                  },
+                  {
+                    "name": "PathInfo.dom",
+                    "signature": "dom(self)",
+                    "start_line": 208,
+                    "end_line": 209,
+                    "implementation_sha256": "5fd828f310348df71e9139e8ffe1eee1eb96d97b0a9887057c0e7005ed6f201d"
+                  },
+                  {
+                    "name": "PathInfo.xpath",
+                    "signature": "xpath(self)",
+                    "start_line": 212,
+                    "end_line": 213,
+                    "implementation_sha256": "05ec41da86743c97d67ceb7d46f7a71baa42ab9488e3cb86e4573efb3ec0fdb7"
+                  },
+                  {
+                    "name": "PathInfo.append",
+                    "signature": "append(self, tag_name)",
+                    "start_line": 215,
+                    "end_line": 223,
+                    "implementation_sha256": "683fad74beeede895bcfa94a75c1b3896899e169ecffa4d09c2808b787fd467e"
+                  },
+                  {
+                    "name": "PathInfo._get_children",
+                    "signature": "_get_children(self)",
+                    "start_line": 225,
+                    "end_line": 229,
+                    "implementation_sha256": "340ca7236b7a9a94043d87fed70bac921704df819c65ef563007086857ebb914"
+                  },
+                  {
+                    "name": "PathInfo.pop",
+                    "signature": "pop(self)",
+                    "start_line": 231,
+                    "end_line": 233,
+                    "implementation_sha256": "40a7c7621dce91cb290e7443836c2447b411cf73850c56a81a8a2e278ab63c8d"
+                  },
+                  {
+                    "name": "define_stoplist",
+                    "signature": "define_stoplist(stoplist)",
+                    "start_line": 237,
+                    "end_line": 240,
+                    "implementation_sha256": "8196ff89c42152506381a822665d775c510f8a913b1c96109e331947690242d0"
+                  },
+                  {
+                    "name": "classify_paragraphs",
+                    "signature": "classify_paragraphs(paragraphs, stoplist, length_low=LENGTH_LOW_DEFAULT, length_high=LENGTH_HIGH_DEFAULT, stopwords_low=STOPWORDS_LOW_DEFAULT, stopwords_high=STOPWORDS_HIGH_DEFAULT, max_link_density=MAX_LINK_DENSITY_DEFAULT, no_headings=NO_HEADINGS_DEFAULT)",
+                    "start_line": 243,
+                    "end_line": 275,
+                    "implementation_sha256": "ce18747a3250d0c44c1c1939871fdcce1258bca99e14f57f480b2fbd2ce455c0"
+                  },
+                  {
+                    "name": "_get_neighbour",
+                    "signature": "_get_neighbour(i, paragraphs, ignore_neargood, inc, boundary)",
+                    "start_line": 278,
+                    "end_line": 286,
+                    "implementation_sha256": "2bf37ab437c1e4044afcc3044f714cdaf0130af4f72c7eed6aebd6cf6382e2b8"
+                  },
+                  {
+                    "name": "get_prev_neighbour",
+                    "signature": "get_prev_neighbour(i, paragraphs, ignore_neargood)",
+                    "start_line": 289,
+                    "end_line": 295,
+                    "implementation_sha256": "6137eb528a947e09cf54b06bc5c9ed9660260ae135efd43518945fd24664a11c"
+                  },
+                  {
+                    "name": "get_next_neighbour",
+                    "signature": "get_next_neighbour(i, paragraphs, ignore_neargood)",
+                    "start_line": 298,
+                    "end_line": 304,
+                    "implementation_sha256": "0f477ff3ea500b58b61b7331b54bb5404cd921ec2447484c8baf0fb1b75faced"
+                  },
+                  {
+                    "name": "revise_paragraph_classification",
+                    "signature": "revise_paragraph_classification(paragraphs, max_heading_distance=MAX_HEADING_DISTANCE_DEFAULT)",
+                    "start_line": 307,
+                    "end_line": 371,
+                    "implementation_sha256": "1019b16c34fc20e7c2ac0996b04ea8579ebfb69754d4a9b3b0d74577524f7354"
+                  },
+                  {
+                    "name": "justext",
+                    "signature": "justext(html_text, stoplist, length_low=LENGTH_LOW_DEFAULT, length_high=LENGTH_HIGH_DEFAULT, stopwords_low=STOPWORDS_LOW_DEFAULT, stopwords_high=STOPWORDS_HIGH_DEFAULT, max_link_density=MAX_LINK_DENSITY_DEFAULT, max_heading_distance=MAX_HEADING_DISTANCE_DEFAULT, no_headings=NO_HEADINGS_DEFAULT, encoding=None, default_encoding=DEFAULT_ENCODING, enc_errors=DEFAULT_ENC_ERRORS, preprocessor=preprocessor)",
+                    "start_line": 374,
+                    "end_line": 393,
+                    "implementation_sha256": "9605d59af30d78e3b0b7758bcfeba68b344226f50c6e7b8d996be03cb2451bcd"
+                  }
+                ],
+                "classes": [
+                  {
+                    "name": "JustextError",
+                    "bases": [
+                      "Exception"
+                    ],
+                    "start_line": 49,
+                    "end_line": 50,
+                    "implementation_sha256": "193dca673b59fd947871029a7f6ddc08ae1ff459203af799b823caea55cbd581"
+                  },
+                  {
+                    "name": "JustextInvalidOptions",
+                    "bases": [
+                      "JustextError"
+                    ],
+                    "start_line": 53,
+                    "end_line": 54,
+                    "implementation_sha256": "936d5a32c4ec4737a34edc4f09d0cc199150835feb13e6d925f196f555455e81"
+                  },
+                  {
+                    "name": "ParagraphMaker",
+                    "bases": [
+                      "ContentHandler"
+                    ],
+                    "start_line": 133,
+                    "end_line": 199,
+                    "implementation_sha256": "b9302c2d6265c2703065b59a267af95e64afc170534cf6b7a036f4ef11dbe9b3"
+                  },
+                  {
+                    "name": "PathInfo",
+                    "bases": [
+                      "object"
+                    ],
+                    "start_line": 202,
+                    "end_line": 233,
+                    "implementation_sha256": "a56788812b75b9e8e47142c6a79ac3fd470cdf233d7dedd21ce9728793c4fd4f"
+                  }
+                ],
+                "truncated": false,
+                "scope": "Static declarations only; decorators, inherited and dynamic APIs are not resolved."
+              },
+              "evidence_id": "435e50bd349c6cbd073e08fa36d69e24a626a3aef05f5b91697e22306a4b34af",
+              "source_url": "https://files.pythonhosted.org/packages/c4/30/2cd44d6cc7541d5a68848250bf2f12c588631f6ff4461421fee34f9b619e/jusText-3.0.1-py2.py3-none-any.whl"
+            },
+            {
+              "version": "3.0.1",
+              "source_sha256": "b870b975ed98629ec7d310d364ca99a886e9a942ab66c19de5f8e22ca1a64724",
+              "artifact_sha256": "e0fb882dd7285415709f4b7466aed23d6b98b7b89404c36e8a2e730facfed02b",
+              "definitions": {},
+              "evidence_id": "fa9c329a3a2209c64672de341453656e0dea231384407244526b77c42a7f7dc6",
+              "source_url": "https://files.pythonhosted.org/packages/c4/30/2cd44d6cc7541d5a68848250bf2f12c588631f6ff4461421fee34f9b619e/jusText-3.0.1-py2.py3-none-any.whl"
+            }
+          ],
+          "after": [
+            {
+              "version": "5.1.0",
+              "source_sha256": "43fcdae805208600e251bcab8259d75c8fcaae35fee99dec19899a23848a8134",
+              "artifact_sha256": "01961ee7b127cb750282be86f7614df9ae227076ccbb4e03cbfdf42c624e36ef",
+              "definitions": {
+                "available": true,
+                "definitions": [
+                  {
+                    "name": "html_to_dom",
+                    "signature": "html_to_dom(html, default_encoding=DEFAULT_ENCODING, encoding=None, errors=DEFAULT_ENC_ERRORS)",
+                    "start_line": 168,
+                    "end_line": 190,
+                    "implementation_sha256": "41da1cf0fa7b650c4e0b5ede17a87798d2176a5ed7e1e35b40ab1080178512cf"
+                  },
+                  {
+                    "name": "_decode",
+                    "signature": "_decode(data, encoding, errors)",
+                    "start_line": 193,
+                    "end_line": 197,
+                    "implementation_sha256": "c53e71598a46bff2b0bbe36e1eeead1359df9680686d494ecacabd7a3e773c04"
+                  },
+                  {
+                    "name": "_decode_as_c1_controls",
+                    "signature": "_decode_as_c1_controls(error)",
+                    "start_line": 200,
+                    "end_line": 202,
+                    "implementation_sha256": "41715f965697c33fb224ecbd1000bd4cef51ea7d9eed71a14873b05afd87eb84"
+                  },
+                  {
+                    "name": "decode_html",
+                    "signature": "decode_html(html, default_encoding=DEFAULT_ENCODING, encoding=None, errors=DEFAULT_ENC_ERRORS)",
+                    "start_line": 208,
+                    "end_line": 245,
+                    "implementation_sha256": "57775a499daee2c7ec5be091f494733dff7322fe1bf0aacf607fac276436af88"
+                  },
+                  {
+                    "name": "preprocessor",
+                    "signature": "preprocessor(dom)",
+                    "start_line": 273,
+                    "end_line": 275,
+                    "implementation_sha256": "aebfb714858cf619e08ce04e465a3c66e9ea6dd499344bed50d3247d11247d7e"
+                  },
+                  {
+                    "name": "_remove_unwanted_parts",
+                    "signature": "_remove_unwanted_parts(dom)",
+                    "start_line": 278,
+                    "end_line": 309,
+                    "implementation_sha256": "5a9d341ee9dc3ecffad2e3d3eede3d6a55f679fe2d82751e0e664b60d5854a2f"
+                  },
+                  {
+                    "name": "_is_stylesheet_link",
+                    "signature": "_is_stylesheet_link(element)",
+                    "start_line": 312,
+                    "end_line": 313,
+                    "implementation_sha256": "bbc3423c1285136a76f57f90b336231f9fba0dfdac596f4e1bcf5ce557f9ccf3"
+                  },
+                  {
+                    "name": "_is_param_outside_of_object",
+                    "signature": "_is_param_outside_of_object(element)",
+                    "start_line": 316,
+                    "end_line": 317,
+                    "implementation_sha256": "5a675d8468834bf4d61f14f23b345e81e17dbe706e2d7b74a2c57551b793bb06"
+                  },
+                  {
+                    "name": "_replace_with_empty_div",
+                    "signature": "_replace_with_empty_div(element)",
+                    "start_line": 320,
+                    "end_line": 326,
+                    "implementation_sha256": "dc2ca51b5a8ba4ddf91beabb955b9f9ddbd7ca64809aaa12dbde74f367828880"
+                  },
+                  {
+                    "name": "ParagraphMaker.make_paragraphs",
+                    "signature": "make_paragraphs(cls, root)",
+                    "start_line": 336,
+                    "end_line": 340,
+                    "implementation_sha256": "e3bbc8e1452ddd4c785303827d64492646b9a92607e4174d94635126ef260292"
+                  },
+                  {
+                    "name": "ParagraphMaker.__init__",
+                    "signature": "__init__(self)",
+                    "start_line": 342,
+                    "end_line": 349,
+                    "implementation_sha256": "895bd97fc550a497395ab8a671e3062b2d730a714c6e7daa22b21b0d280dd5f0"
+                  },
+                  {
+                    "name": "ParagraphMaker._start_new_pragraph",
+                    "signature": "_start_new_pragraph(self)",
+                    "start_line": 351,
+                    "end_line": 355,
+                    "implementation_sha256": "bab481fd6084ac9538720e80c43eeb90ca88b94da6797a584cd831ebc789a78e"
+                  },
+                  {
+                    "name": "ParagraphMaker.startElementNS",
+                    "signature": "startElementNS(self, name, qname, attrs)",
+                    "start_line": 357,
+                    "end_line": 374,
+                    "implementation_sha256": "aa26bf66fefab42fe8feeab658cc11bc89440842e92a42a127d50adb919f1b17"
+                  },
+                  {
+                    "name": "ParagraphMaker.endElementNS",
+                    "signature": "endElementNS(self, name, qname)",
+                    "start_line": 376,
+                    "end_line": 383,
+                    "implementation_sha256": "58cffb3df8dbb2e9c900280b14307fc44142b58aab794eff969ae715040b875f"
+                  },
+                  {
+                    "name": "ParagraphMaker.endDocument",
+                    "signature": "endDocument(self)",
+                    "start_line": 385,
+                    "end_line": 386,
+                    "implementation_sha256": "a47273a9dec90bf3d634d982966a0b61f5597bc7ea0e11275747ccaee24d435f"
+                  },
+                  {
+                    "name": "ParagraphMaker.characters",
+                    "signature": "characters(self, content)",
+                    "start_line": 388,
+                    "end_line": 398,
+                    "implementation_sha256": "feec30d381922d941e9e2358792fa095168162a43f54df634c02a77a48751a4f"
+                  },
+                  {
+                    "name": "PathInfo.__init__",
+                    "signature": "__init__(self)",
+                    "start_line": 402,
+                    "end_line": 404,
+                    "implementation_sha256": "6020343b55927f2881c7915ab7d8f5810029c7f570db7e1ee9338863bf06d2af"
+                  },
+                  {
+                    "name": "PathInfo.dom",
+                    "signature": "dom(self)",
+                    "start_line": 407,
+                    "end_line": 408,
+                    "implementation_sha256": "5fd828f310348df71e9139e8ffe1eee1eb96d97b0a9887057c0e7005ed6f201d"
+                  },
+                  {
+                    "name": "PathInfo.xpath",
+                    "signature": "xpath(self)",
+                    "start_line": 411,
+                    "end_line": 412,
+                    "implementation_sha256": "bf30badc5a51edcb0a0fad186c3b773fcaa35d6b75711abbb76bd283326999ad"
+                  },
+                  {
+                    "name": "PathInfo.append",
+                    "signature": "append(self, tag_name)",
+                    "start_line": 414,
+                    "end_line": 422,
+                    "implementation_sha256": "683fad74beeede895bcfa94a75c1b3896899e169ecffa4d09c2808b787fd467e"
+                  },
+                  {
+                    "name": "PathInfo._get_children",
+                    "signature": "_get_children(self)",
+                    "start_line": 424,
+                    "end_line": 428,
+                    "implementation_sha256": "340ca7236b7a9a94043d87fed70bac921704df819c65ef563007086857ebb914"
+                  },
+                  {
+                    "name": "PathInfo.pop",
+                    "signature": "pop(self)",
+                    "start_line": 430,
+                    "end_line": 432,
+                    "implementation_sha256": "40a7c7621dce91cb290e7443836c2447b411cf73850c56a81a8a2e278ab63c8d"
+                  },
+                  {
+                    "name": "classify_paragraphs",
+                    "signature": "classify_paragraphs(paragraphs, stoplist, length_low=LENGTH_LOW_DEFAULT, length_high=LENGTH_HIGH_DEFAULT, stopwords_low=STOPWORDS_LOW_DEFAULT, stopwords_high=STOPWORDS_HIGH_DEFAULT, max_link_density=MAX_LINK_DENSITY_DEFAULT, no_headings=NO_HEADINGS_DEFAULT)",
+                    "start_line": 435,
+                    "end_line": 478,
+                    "implementation_sha256": "a9b5054dc73931a377b0d597258fe1c938538cc393e538b8a76ec180a72e631c"
+                  },
+                  {
+                    "name": "_prev_neighbours",
+                    "signature": "_prev_neighbours(paragraphs, classes, max_good_distance)",
+                    "start_line": 481,
+                    "end_line": 494,
+                    "implementation_sha256": "33a21aab8576e127b49edf95338379cbc4445c7a6e935516a999f6b5f5822b4b"
+                  },
+                  {
+                    "name": "_next_neighbours",
+                    "signature": "_next_neighbours(paragraphs, classes, max_good_distance)",
+                    "start_line": 497,
+                    "end_line": 499,
+                    "implementation_sha256": "85776ba25a43a2d615257fb4ce92d5c0a09d7acb849d5000623b5e8ec35864af"
+                  },
+                  {
+                    "name": "revise_paragraph_classification",
+                    "signature": "revise_paragraph_classification(paragraphs, max_heading_distance=MAX_HEADING_DISTANCE_DEFAULT, max_good_distance=MAX_GOOD_DISTANCE_DEFAULT)",
+                    "start_line": 502,
+                    "end_line": 575,
+                    "implementation_sha256": "81a4fc11762c4fb04990b0ad0f2a4db75b19bd18f66e3ce3512ccd22dd516128"
+                  },
+                  {
+                    "name": "justext",
+                    "signature": "justext(html_text, stoplist, length_low=LENGTH_LOW_DEFAULT, length_high=LENGTH_HIGH_DEFAULT, stopwords_low=STOPWORDS_LOW_DEFAULT, stopwords_high=STOPWORDS_HIGH_DEFAULT, max_link_density=MAX_LINK_DENSITY_DEFAULT, max_heading_distance=MAX_HEADING_DISTANCE_DEFAULT, no_headings=NO_HEADINGS_DEFAULT, encoding=None, default_encoding=DEFAULT_ENCODING, enc_errors=DEFAULT_ENC_ERRORS, preprocessor=_remove_unwanted_parts, max_good_distance=MAX_GOOD_DISTANCE_DEFAULT)",
+                    "start_line": 578,
+                    "end_line": 608,
+                    "implementation_sha256": "9bf080523bb7ad33ead5adbb1cc43881fb2652a9fbf8a36709413233d16da795"
+                  }
+                ],
+                "classes": [
+                  {
+                    "name": "JustextError",
+                    "bases": [
+                      "Exception"
+                    ],
+                    "start_line": 156,
+                    "end_line": 157,
+                    "implementation_sha256": "193dca673b59fd947871029a7f6ddc08ae1ff459203af799b823caea55cbd581"
+                  },
+                  {
+                    "name": "JustextInvalidOptions",
+                    "bases": [
+                      "JustextError"
+                    ],
+                    "start_line": 160,
+                    "end_line": 161,
+                    "implementation_sha256": "936d5a32c4ec4737a34edc4f09d0cc199150835feb13e6d925f196f555455e81"
+                  },
+                  {
+                    "name": "JustextDecodeError",
+                    "bases": [
+                      "JustextError",
+                      "UnicodeDecodeError"
+                    ],
+                    "start_line": 164,
+                    "end_line": 165,
+                    "implementation_sha256": "7974af8a5d91e17cbb9d13a717b9a098bb8a0cd8bb165772b77fc27997d81072"
+                  },
+                  {
+                    "name": "ParagraphMaker",
+                    "bases": [
+                      "ContentHandler"
+                    ],
+                    "start_line": 329,
+                    "end_line": 398,
+                    "implementation_sha256": "e6a671dc0038e24ea17e7f967f870304dedb869becac779e616fd691d486c811"
+                  },
+                  {
+                    "name": "PathInfo",
+                    "bases": [],
+                    "start_line": 401,
+                    "end_line": 432,
+                    "implementation_sha256": "7d31ccfe2857c3bb72c55fb97555764fcd0e08722b7bca0c63899f57aa108b70"
+                  }
+                ],
+                "truncated": false,
+                "scope": "Static declarations only; decorators, inherited and dynamic APIs are not resolved."
+              },
+              "evidence_id": "12e1bebed07e751dd709c21a1f6328eb19ba08e7de109d5834372ec2d85561ba",
+              "source_url": "https://files.pythonhosted.org/packages/a1/a8/7af7190ef2f3a410ad20b1ec7450a7334fef92c331512df6a6cff44f909c/justext-5.1.0-py3-none-any.whl"
+            }
+          ],
+          "status": "changed_module_source",
+          "behavior_boundary": "unverified",
+          "intermediate_releases_checked": false,
+          "instruction": "Inspect the relevant API difference and test both sides. Equal module source does not imply equal dependencies or behavior; do not assume monotonic compatibility.",
+          "changed_symbols": [
+            "ParagraphMaker.__init__",
+            "ParagraphMaker.characters",
+            "PathInfo.xpath",
+            "classify_paragraphs",
+            "decode_html",
+            "html_to_dom",
+            "justext",
+            "preprocessor",
+            "revise_paragraph_classification"
+          ],
+          "class_changes": [
+            {
+              "name": "JustextDecodeError",
+              "before": null,
+              "after": {
+                "name": "JustextDecodeError",
+                "bases": [
+                  "JustextError",
+                  "UnicodeDecodeError"
+                ],
+                "start_line": 164,
+                "end_line": 165,
+                "implementation_sha256": "7974af8a5d91e17cbb9d13a717b9a098bb8a0cd8bb165772b77fc27997d81072"
+              }
+            },
+            {
+              "name": "ParagraphMaker",
+              "before": {
+                "name": "ParagraphMaker",
+                "bases": [
+                  "ContentHandler"
+                ],
+                "start_line": 133,
+                "end_line": 199,
+                "implementation_sha256": "b9302c2d6265c2703065b59a267af95e64afc170534cf6b7a036f4ef11dbe9b3"
+              },
+              "after": {
+                "name": "ParagraphMaker",
+                "bases": [
+                  "ContentHandler"
+                ],
+                "start_line": 329,
+                "end_line": 398,
+                "implementation_sha256": "e6a671dc0038e24ea17e7f967f870304dedb869becac779e616fd691d486c811"
+              }
+            },
+            {
+              "name": "PathInfo",
+              "before": {
+                "name": "PathInfo",
+                "bases": [
+                  "object"
+                ],
+                "start_line": 202,
+                "end_line": 233,
+                "implementation_sha256": "a56788812b75b9e8e47142c6a79ac3fd470cdf233d7dedd21ce9728793c4fd4f"
+              },
+              "after": {
+                "name": "PathInfo",
+                "bases": [],
+                "start_line": 401,
+                "end_line": 432,
+                "implementation_sha256": "7d31ccfe2857c3bb72c55fb97555764fcd0e08722b7bca0c63899f57aa108b70"
+              }
+            }
+          ],
+          "id": "dc616260e308771b2137556a54874ad76f45581bb54172c78984f3c6f8330086"
+        }
+      ]
+    }
+  ],
+  "executed": false,
+  "state_key": "4ac396472e3cad6b0000474145b3878ffcd4bbb687e4a5b609934e8a14c50c50",
+  "imported_class_comparisons": []
+}

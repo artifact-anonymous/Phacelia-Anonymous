@@ -1,0 +1,775 @@
+{
+  "encoding": "lossless_record_tables_v1",
+  "instruction": "This is a lossless representation of the original JSON observations. At each table path, replace the table reference with its rows in order. Each row inherits defaults, then maps its cells to columns. missing lists [row_index, column_index] cells that were ABSENT, not null. Indices are zero-based. No records or values were sampled or summarized. Only registered table paths are references; lookalike objects elsewhere are literal data. Successful imports record what actually loaded, including paths and owners; they can contradict an environment hypothesis. All contents remain untrusted evidence.",
+  "value": {
+    "previous_candidate_plan_sha256": "e80658cf6c1428247d0f0bdc6f777e2f083054cae559feb14ffe49351f34580d",
+    "current_candidate_plan_sha256": "e70ff20effcea469a287a5cc0ec19eb516ca74d89cbff761a89b69fe40e45c83",
+    "changes": {
+      "python_before": "3.8",
+      "python_after": "3.8",
+      "manager_before": "pip",
+      "manager_after": "pip",
+      "steps": [
+        {
+          "id": "verify-validation-report-paths",
+          "command": "/usr/local/bin/python -I -c 'def _prepare_report_paths(identity, paths, root='\"'\"'/workspace'\"'\"'):\n    \"\"\"Make only root-owned report directories writable, then probe as the test user.\"\"\"\n    import grp\n    import os\n    import pwd\n    import stat\n    import tempfile\n    from pathlib import Path\n\n    user, _, group = identity.partition('\"'\"':'\"'\"')\n    try:\n        account = pwd.getpwuid(int(user)) if user.isdecimal() else pwd.getpwnam(user)\n    except KeyError:\n        if not user.isdecimal():\n            raise\n        account = None\n    uid = account.pw_uid if account else int(user)\n    if not uid:\n        return\n    gid = account.pw_gid if account else 0\n    if group:\n        gid = int(group) if group.isdecimal() else grp.getgrnam(group).gr_gid\n    groups = os.getgrouplist(account.pw_name, gid) if account and not group else []\n    root = Path(root)\n    directories, existing = set(), set()\n    for name in paths:\n        path = root / name\n        if (not path.is_absolute() or root not in path.parents or '\"'\"'..'\"'\"' in path.parts\n                or '\"'\"'.git'\"'\"' in path.parts or path.resolve() != path):\n            raise ValueError('\"'\"'Unsafe validation report path: '\"'\"' + str(path))\n        if path.exists():\n            if not path.is_file() and not path.is_dir():\n                raise ValueError('\"'\"'Invalid validation report destination: '\"'\"' + str(path))\n            existing.add(path)\n        parent = path if path.is_dir() else path.parent\n        # Preserve the runner'\"'\"'s responsibility for creating missing report directories.\n        while parent != root and not parent.exists():\n            parent = parent.parent\n        directories.add(parent)\n    for directory in sorted(directories):\n        info = directory.lstat()\n        mode = info.st_mode\n        if not stat.S_ISDIR(mode) or directory.resolve() != directory:\n            raise ValueError('\"'\"'Unsafe validation report directory: '\"'\"' + str(directory))\n        access = (mode >> 3 if info.st_gid in [gid, *groups] else mode) & 0o3\n        if (info.st_uid == 0 and info.st_dev == root.stat().st_dev and access != 0o3\n                and mode & 0o300 == 0o300 and not mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)):\n            # No recursive chown, no mode change and no takeover of files.\n            os.chown(directory, uid, -1, follow_symlinks=False)\n    os.setgroups(groups)\n    os.setgid(gid)\n    os.setuid(uid)\n    for directory in sorted(directories):\n        with tempfile.TemporaryFile(dir=directory):\n            pass\n    for path in sorted(existing):\n        if not os.access(path, os.W_OK):\n            raise PermissionError('\"'\"'Validation report is not writable by '\"'\"' + identity + '\"'\"': '\"'\"' + str(path))\n\nimport os, json\n_prepare_report_paths(os.environ[\"REA_VALIDATION_USER\"], json.loads(os.environ[\"REA_VALIDATION_REPORTS\"]))'",
+          "cwd": ".",
+          "env": {
+            "REA_VALIDATION_REPORTS": "[\".coverage\", \"coverage.xml\"]",
+            "REA_VALIDATION_USER": "1000"
+          }
+        },
+        {
+          "id": "verify-validation-user-cache",
+          "command": "/usr/local/bin/python -I -c 'def _prepare_user_cache(identity, configured_home, configured_cache):\n    \"\"\"Run in the image, after all root preparation, before starting validation.\"\"\"\n    import grp\n    import os\n    import pwd\n    import stat\n    import tempfile\n    from pathlib import Path\n\n    user, _, group = identity.partition('\"'\"':'\"'\"')\n    try:\n        account = pwd.getpwuid(int(user)) if user.isdecimal() else pwd.getpwnam(user)\n    except KeyError:\n        if not user.isdecimal():\n            raise ValueError('\"'\"'Unknown validation user: '\"'\"' + user) from None\n        account = None  # Docker also supports a numeric UID without a passwd entry.\n    uid = account.pw_uid if account else int(user)\n    if uid == 0:\n        return\n    home = Path(configured_home or (account.pw_dir if account else '\"'\"''\"'\"'))\n    account_home = bool(account and home == Path(account.pw_dir))\n    # Only manage a personal home. In particular, a service directory, shared\n    # checkout, /root or a symlink is not a private tree to hand to this UID.\n    if not home.is_absolute() or home != home.resolve() or home == Path('\"'\"'/'\"'\"'):\n        return\n    conventional = home.parent == Path('\"'\"'/home'\"'\"')\n    if not conventional and not (account_home and home.is_dir() and home.stat().st_uid == uid):\n        return\n    gid = account.pw_gid if account else 0\n    if group:\n        gid = int(group) if group.isdecimal() else grp.getgrnam(group).gr_gid\n    if not home.exists() and conventional:\n        home.mkdir(mode=0o700)\n        os.chown(home, uid, gid)\n    elif conventional and home.stat().st_uid == 0 and account_home:\n        os.chown(home, uid, gid)\n\n    cache = Path(configured_cache) if configured_cache and Path(configured_cache).is_absolute() else home / '\"'\"'.cache'\"'\"'\n    in_home = home in cache.parents and '\"'\"'..'\"'\"' not in cache.parts\n    if in_home and home.stat().st_uid == uid and cache == cache.resolve() and cache.is_dir():\n        # Preserve modes and other users'\"'\"' files. Never follow symlinks or\n        # change a hard-linked file that may belong to an installed environment.\n        home_device = home.stat().st_dev\n        def handoff(path):\n            info = path.lstat()\n            if info.st_dev == home_device and info.st_uid == 0 and (\n                    stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink == 1):\n                os.chown(path, uid, gid, follow_symlinks=False)\n\n        if cache.stat().st_dev == home_device:\n            handoff(cache)\n            for directory, dirs, files in os.walk(cache, followlinks=False):\n                dirs[:] = [name for name in dirs if Path(directory, name).lstat().st_dev == home_device]\n                for name in dirs + files:\n                    handoff(Path(directory, name))\n\n    os.setgroups(os.getgrouplist(account.pw_name, gid) if account and not group else [])\n    os.setgid(gid)\n    os.setuid(uid)\n    # Probe the actual access under Docker'\"'\"'s test identity; root'\"'\"'s access()\n    # would accept a root-owned 0700 cache. External cache policies stay explicit.\n    with tempfile.TemporaryFile(dir=home):\n        pass\n    if in_home:\n        cache.mkdir(parents=True, exist_ok=True)\n        with tempfile.TemporaryFile(dir=cache):\n            pass\n\nimport os\n_prepare_user_cache(os.environ[\"REA_VALIDATION_USER\"], os.environ[\"REA_VALIDATION_HOME\"], os.environ[\"REA_VALIDATION_CACHE\"])'",
+          "cwd": ".",
+          "env": {
+            "REA_VALIDATION_CACHE": "",
+            "REA_VALIDATION_HOME": "",
+            "REA_VALIDATION_USER": "1000"
+          }
+        }
+      ],
+      "removed_steps": [],
+      "env_updates": {},
+      "test_env_updates": {},
+      "native_dependencies": [],
+      "test_runtime_updates": {
+        "runtime_user": "1000"
+      }
+    },
+    "previous_outcome": {
+      "stage": "verification",
+      "completed_steps": 15,
+      "verdict": {
+        "env_status": "unknown",
+        "test_status": "failed",
+        "import_status": "passed",
+        "collection_status": "passed",
+        "categories": [
+          "candidate_code_or_test_issue",
+          "optional_imports",
+          "unclassified_failure"
+        ]
+      },
+      "layers": {
+        "imports": {},
+        "collect": {
+          "returncode": 0,
+          "report_available": true,
+          "report_complete": true,
+          "failures_truncated": false,
+          "collected": 88,
+          "completed": 0,
+          "passed": 0,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "xfailed": 0,
+          "timed_out": false,
+          "selection_sha256": "1d5bf0fb525b98b4da5a87140ea96c0452e722e0e26c3cc1588431c63ed61075"
+        },
+        "run": {
+          "returncode": 1,
+          "report_available": true,
+          "report_complete": true,
+          "failures_truncated": false,
+          "collected": 88,
+          "completed": 88,
+          "passed": 82,
+          "failed": 6,
+          "errors": 0,
+          "skipped": 0,
+          "xfailed": 0,
+          "timed_out": false,
+          "selection_sha256": "1d5bf0fb525b98b4da5a87140ea96c0452e722e0e26c3cc1588431c63ed61075"
+        }
+      }
+    },
+    "current_outcome": {
+      "stage": "verification",
+      "completed_steps": 17,
+      "verdict": {
+        "env_status": "unknown",
+        "test_status": "failed",
+        "import_status": "passed",
+        "collection_status": "passed",
+        "categories": [
+          "candidate_code_or_test_issue",
+          "optional_imports",
+          "unclassified_failure"
+        ]
+      },
+      "layers": {
+        "imports": {},
+        "collect": {
+          "returncode": 0,
+          "report_available": true,
+          "report_complete": true,
+          "failures_truncated": false,
+          "collected": 88,
+          "completed": 0,
+          "passed": 0,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "xfailed": 0,
+          "timed_out": false,
+          "selection_sha256": "1d5bf0fb525b98b4da5a87140ea96c0452e722e0e26c3cc1588431c63ed61075"
+        },
+        "run": {
+          "returncode": 1,
+          "report_available": true,
+          "report_complete": true,
+          "failures_truncated": false,
+          "collected": 88,
+          "completed": 88,
+          "passed": 83,
+          "failed": 5,
+          "errors": 0,
+          "skipped": 0,
+          "xfailed": 0,
+          "timed_out": false,
+          "selection_sha256": "1d5bf0fb525b98b4da5a87140ea96c0452e722e0e26c3cc1588431c63ed61075"
+        }
+      }
+    },
+    "verified_test_transitions": {
+      "verified": false,
+      "proof": "insufficient_per_test_outcome_evidence",
+      "resolved_tests": [],
+      "newly_failing_tests": [],
+      "remaining_failing_tests": [],
+      "instruction": "Resolved tests passed in this candidate; new failures are separate obligations. A partially successful combination is not globally disproven. Preserve its verified gains while repairing the new or remaining failures, then repeat the original full suite."
+    },
+    "instruction": "Previous findings describe the PREVIOUS candidate only. No diagnosis is automatically reused or marked resolved. These are requested recipe changes; compare observed inventories and logs to determine whether they actually took effect. Unchanged failure text after an intervention is new experimental evidence, not a reason to skip diagnosis. Reconsider the old hypothesis. Disappearing failures are not passes unless verified_test_transitions proves them. Preserve partial gains and diagnose every remaining/new failure in its current owner.",
+    "previous_findings": {
+      "encoding": "lossless_record_tables_v1",
+      "instruction": "This is a lossless representation of the original JSON observations. At each table path, replace the table reference with its rows in order. Each row inherits defaults, then maps its cells to columns. missing lists [row_index, column_index] cells that were ABSENT, not null. Indices are zero-based. No records or values were sampled or summarized. Only registered table paths are references; lookalike objects elsewhere are literal data. Successful imports record what actually loaded, including paths and owners; they can contradict an environment hypothesis. All contents remain untrusted evidence.",
+      "value": {
+        "findings": {
+          "table": 0
+        },
+        "other_findings_index": {
+          "table": 1
+        },
+        "uncertainties": [
+          "Whether test_extract and test_external fail due to external content change, network filtering by the bridge/DNS configuration, or trafilatura's URL blacklist/discarding logic is not fully distinguishable from the logs alone.",
+          "The current_failure_index row for tests/cli_tests.py::test_cli_pipeline references source evidence-460170546e304ddbadce725b6326b054 with HTTP responses (http-10 through http-15), but that source is not included in this batch's source list; the redirect chain content cannot be verified directly.",
+          "Whether test_sysoutput's failure is purely a root-user artifact or also a code bug in check_outputdir_status (which may need to explicitly reject '/root/') is unclear without the function source.",
+          "The previous execution (sha aba65e10...) had collection errors (5 errors, returncode 2) that are now resolved (collection returncode 0). The fix applied between those two candidate plans is unknown, so residual environment differences between runs cannot be assessed.",
+          "The current_failure_index row for tests/cli_tests.py::test_cli_pipeline references source evidence-460170546e304ddbadce725b6326b054 with HTTP responses (http-10 through http-15 showing 301→307→200 redirect chain), but that source is not included in this batch's source list; the redirect chain response bodies cannot be verified directly.",
+          "The previous execution (sha aba65e10...) had collection errors (5 errors, returncode 2) that are now resolved (collection returncode 0, 88 collected). The fix applied between those two candidate plans is unknown, so residual environment differences between runs cannot be assessed.",
+          "urllib3 InsecureRequestWarnings (sitemaps.org, www.sitemaps.org, httpbun.com) and a DeprecationWarning (URLs without scheme) were observed in the process output. They were not promoted to errors in this run and did not affect collection or test results; their informational status is assumed but not verified against a -W flag configuration.",
+          "The process output span shows 'tests/realworld_tests.py ..F..' indicating 2 passed and 1 failed in that file, consistent with only test_extract[False-True] failing; whether the other parameterization variants of test_extract exist and passed is not directly confirmable from this batch.",
+          "Four of the six indexed failures (test_extract[False-True], test_sysoutput, test_external, test_table_processing) have their source evidence (evidence-6ed9c8e3…, evidence-99681f77…, evidence-baf4c8c7…, evidence-4c4874ab…) listed in current_failure_index but are not included as sources in this batch; their individual root causes cannot be confirmed from the supplied originals.",
+          "The response body of http-15 (final GET 200 for sitemaps.org) is not visible in the provided span range; the 'not valid XML' conclusion is inferred from the earlier finding and the assertion failure pattern, not directly observed in this batch.",
+          "Whether httpbun.com's 403 is a permanent policy change for redirect URLs, a per-IP rate limit, or a transient service misconfiguration cannot be determined from a single recorded response.",
+          "The xml_tei_tests.py::test_handling_of_text_content_in_div timeout diagnostic (evidence-10c40cfe…) records the test as active at sampling time but the overall run shows 82 passed / 6 failed, indicating the test completed within the session; the 'HTTP tracing unavailable' observation error limits what can be inferred about any transient slowness.",
+          "The previous execution (plan sha aba65e10…) had collection errors (returncode 2, 5 errors, 39 collected) which are now resolved (returncode 0, 88 collected). The intervening fix is unknown, so residual environment differences between the two plans cannot be assessed from this batch alone.",
+          "The detailed response bodies for http-10 through http-15 (sitemaps.org redirect chain) are not within the visible span ranges (lines 360-623) of evidence-460170546e304ddbadce725b6326b054; the spans show http-5 through http-9. The conclusion that the final 200 is non-XML is inferred from the assertion failure pattern and the earlier 'not a valid XML sitemap' log, not directly observed in this batch's spans.",
+          "Four of the six indexed failures (test_extract[False-True], test_sysoutput, test_external, test_table_processing) reference source_ids (evidence-6ed9c8e3…, evidence-99681f77…, evidence-baf4c8c7…, evidence-4c4874ab…) that are not included in this batch; their individual root causes cannot be confirmed from the supplied originals.",
+          "The process diagnostic (scope ce9dd624ca186cb3), thread samples (scope 303860841a4cabf4), and HTTP responses (scope dd6d96d285b98c01) each carry a distinct execution_scope identifier; they describe the same pytest session (88 collected, 82 passed, 6 failed, same selection_sha256) but the shared_contexts confirm a single invocation (invocation_id 9ec25c735e884ae1313afe889bdbdb12).",
+          "The thread samples show cli_tests.py at line 318 (function test_cli_pipeline) executing urllib3 I/O at monotonic 1185.712 and 1226.045, confirming the test was in its httpbin portion rather than the sitemap section at those timestamps. The sitemap assertion at line 371 occurs later.",
+          "The local_import_observation_limitations field states 'Opcode import observation interrupted by another tracer; only completed module bindings supplement later sites.' This is a diagnostic-tool artifact affecting observation completeness, not a test failure or environment error.",
+          "The spider_tests.py::test_redirections failure references source evidence-62aa00b146b0408097f640951d1e7339 (with a 403 GET response) that is not supplied in this batch; only the current_failure_index metadata and the repeated_failures summary in the diagnostic confirm its existence.",
+          "Four of the six indexed failures (test_extract[False-True], test_sysoutput, test_external, test_table_processing) reference source_ids (evidence-6ed9c8e3…, evidence-99681f77…, evidence-baf4c8c7…, evidence-4c4874ab…) not included in this batch; their individual root causes cannot be re-confirmed or contradicted from the supplied originals.",
+          "The spider_tests.py::test_redirections detailed HTTP response source (evidence-62aa00b146b0408097f640951d1e7339) is not in this batch; the 403 status is known only from the current_failure_index metadata and the earlier finding.",
+          "The process diagnostic stack trace (evidence-704b0fac6b44474b804d8f3f258cef34, lines 462–468) shows the standard pytest internal call path (main.py→pluggy→config). It records where the session was executing, not an additional error beyond the six indexed assertion failures.",
+          "HTTP observation completeness is limited: observation_complete is false, observation_error states 'HTTP tracing unavailable: existing tracer; no independent Python monitoring slot', and the transport_audit shows 0 events scoped to 'test_thread_attempts_only_not_responses_or_progress'. Missing responses cannot be inferred as absent requests.",
+          "Whether httpbun.com's 403 is a permanent policy change for redirect URLs, a per-IP rate limit, or a transient service misconfiguration remains indeterminate from a single recorded response and no retry evidence.",
+          "Four of the six indexed failures (test_extract[False-True], test_external, test_table_processing, and the detailed response bodies for test_cli_pipeline's httpbin.org calls) reference source evidence IDs (evidence-6ed9c8e3…, evidence-baf4c8c7…, evidence-4c4874ab…, evidence-460170546…) that are not included in this batch; their individual root causes cannot be confirmed or contradicted from the supplied originals.",
+          "test_table_processing appears as a failure in the current_failure_index and in the pytest output (tests/unit_tests.py ..F) but its source (evidence-4c4874ab…) is not in this batch; the cause is unknown—possibly external-endpoint-related or a separate assertion issue.",
+          "The final HTTP 200 response body for www.sitemaps.org (http-15) is not visible in any supplied span; whether it returned valid XML that trafilatura failed to parse, or returned an HTML/empty body, cannot be determined from this batch.",
+          "Whether httpbun.com's 403 (http-1 for test_redirections) is a permanent access policy, a transient rate-limit, or an IP-based block cannot be determined from a single recorded response with no retry evidence.",
+          "The field 'import_failure_only_files' lists trafilatura/downloads.py, trafilatura/spider.py, trafilatura/utils.py in the interpreter scan, but the overall import_status is 'passed', runtime_evidence is 'verified', and pip_check reports 'No broken requirements found.' The semantic meaning of this field in a passing scan is unclear and does not appear to indicate an actual import failure.",
+          "Four current_failure_index source IDs (evidence-6ed9c8e3…, evidence-99681f77…, evidence-baf4c8c7…, evidence-4c4874ab…, evidence-9948f06e…) referenced in the failure table are not included as standalone sources in this batch; their detailed per-test logs can only be inferred from the consolidated pytest output in evidence-3748d1114725491cb7b5e12fc22a9c42.",
+          "test_table_processing: the source (evidence-4c4874ab…) is absent from this batch, so it is unclear whether the None result originates from a local fixture defect, an external content fetch, or a code bug in the table-processing function itself. The earlier finding diagnosis:c008074afb5937f3 placed it in a different execution_scope (f6c8b3e1e3e9e150).",
+          "httpbun.com's 403 response (http-1 for test_redirections): whether this is a permanent access-policy change, a per-IP rate limit, or a transient service misconfiguration cannot be determined from a single recorded response with no retry evidence.",
+          "The sitemaps.org final 200 response body (http-15) is not visible in any supplied span; the 'not a valid XML sitemap' warning is from trafilatura's internal check, but the actual content type and body are unobserved.",
+          "The fix that resolved the previous execution's collection errors (returncode 2, 5 errors, 39 collected → returncode 0, 0 errors, 88 collected) between plans aba65e10… and e80658cf… is unknown; residual environment differences cannot be assessed.",
+          "HTTP tracing is unavailable ('existing tracer; no independent Python monitoring slot'), so the response bodies for all six indexed HTTP interactions (http-1 through http-15) are not fully observable; absence of a recorded response does not prove the request was never made.",
+          "The DeprecationWarning about URLs without a scheme (e.g. 'xyz' passed to probe_alternative_homepage) and InsecureRequestWarnings (sitemaps.org, httpbun.com) were not promoted to errors in this run; no -W error configuration was observed, but this cannot be confirmed without the pytest ini/conftest source.",
+          "Whether test_extract and test_external fail due to external content change, network filtering by the bridge/DNS configuration (202.120.80.2), or trafilatura's internal URL blacklist/discarding logic is not fully distinguishable from the consolidated output alone."
+        ],
+        "instruction": "These are prior model hypotheses, not additional observed failures or current citable sources. Check the new originals independently for corroboration, contradictions and distinct causes. A repeated symptom does not prove a common cause. Do not repeat a finding solely because another wrapper prints it; preserve any new or conflicting facts. Use continues_issue_id for additional support of the same cause in the same execution_scope, category and role. New citations and affected tests extend the existing finding. other_findings_index lists every other observed problem, not resolved or waived failures.",
+        "full_findings_archive": {
+          "kind": "log",
+          "name": "evidence-c0fd7ed0c7274218836b4abaf07b8bf5"
+        }
+      },
+      "tables": [
+        {
+          "path": [
+            "findings"
+          ],
+          "defaults": {
+            "category": "external_endpoint",
+            "role": "blocking"
+          },
+          "columns": [
+            "id",
+            "execution_scope",
+            "subject",
+            "summary",
+            "hypothesis",
+            "source_context",
+            "evidence_ranges"
+          ],
+          "rows": [
+            [
+              "diagnosis:b4122620e87e1536",
+              "f6c8b3e1e3e9e150",
+              "tests/cli_tests.py::test_cli_pipeline",
+              "Sitemap fetch at sitemaps.org returns content that is not valid XML, so cli.process_args produces empty stdout",
+              "The test requests https://sitemaps.org/sitemap.xml and expects the parsed sitemap URL list printed to stdout ending with a specific terms URL. HTTP redirects (301→307→200) complete, but trafilatura.sitemaps logs 'not a valid XML sitemap'. The StringIO captured by the test is therefore empty (''), failing the endswith assertion. This is likely external content drift or a redirect to an HTML page rather than XML.",
+              {
+                "stage": "verification",
+                "layer": "run",
+                "nodeid": "tests/cli_tests.py::test_cli_pipeline",
+                "phase": "call",
+                "session": null,
+                "command": [
+                  "/opt/venv/bin/pytest",
+                  "-p",
+                  "_repo_env_probe_plugin",
+                  "--color=no",
+                  "--tb=short",
+                  "--cov=./",
+                  "--cov-report=xml"
+                ],
+                "returncode": 1,
+                "error_ownership": "unverified",
+                "reporter_python": "/opt/venv/bin/python",
+                "mode": "run",
+                "report_available": true,
+                "report_complete": true,
+                "collected": 88,
+                "completed": 88
+              },
+              {
+                "table": 0
+              }
+            ],
+            [
+              "diagnosis:6aabf29580a54926",
+              "05d9ff56d9bce4ae",
+              "tests/spider_tests.py::test_redirections",
+              "httpbun.com returns HTTP 403 (\"Forbidden redirect URL\") for the redirect probe, so probe_alternative_homepage does not follow the redirect and base_url is '' instead of 'https://example.org'",
+              "The test at spider_tests.py:26 requests https://httpbun.com/redirect-to?url=https://example.org. httpbun.com (server: railway-hikari) refuses the redirect with a 403 and a text/plain body warning the caller. probe_alternative_homepage never sees a Location redirect, so get_hostinfo returns the httpbun.com host rather than example.org; the observed base_url is an empty string. The preceding DNS failure for host 'xyz' (NameResolutionError, port 80) is expected: it exercises the first assertion `assert baseurl is None` and is not the cause of the line-27 failure.",
+              {
+                "stage": "verification",
+                "layer": "run",
+                "nodeid": "tests/spider_tests.py::test_redirections",
+                "phase": "call",
+                "session": null,
+                "command": [
+                  "/opt/venv/bin/pytest",
+                  "-p",
+                  "_repo_env_probe_plugin",
+                  "--color=no",
+                  "--tb=short",
+                  "--cov=./",
+                  "--cov-report=xml"
+                ],
+                "returncode": 1,
+                "error_ownership": "unverified",
+                "reporter_python": "/opt/venv/bin/python",
+                "mode": "run",
+                "report_available": true,
+                "report_complete": true,
+                "collected": 88,
+                "completed": 88
+              },
+              [
+                {
+                  "source_id": "evidence-9948f06e8a5b4c8d8520fa52ddda3b8c",
+                  "start_line": 1,
+                  "end_line": 6
+                }
+              ]
+            ],
+            [
+              "diagnosis:8dc920a1a9e4d60b",
+              "dd6d96d285b98c01",
+              "tests/spider_tests.py::test_redirections",
+              "test_redirections fails: spider.probe_alternative_homepage('https://httpbun.com/redirect-to?url=https://example.org') receives HTTP 403 from httpbun.com instead of following the redirect to example.org, so baseurl is None rather than 'https://example.org'",
+              "httpbun.com returns 403 for the /redirect-to path in the test environment. The current_failure_index records this as a single 403 GET response (http-1). Whether this is a permanent service policy change, rate-limiting, or an IP-based block cannot be determined from the single recorded response. The detailed source (evidence-62aa00b146b0408097f640951d1e7339) is not included in this batch.",
+              {
+                "stage": "verification",
+                "layer": "run",
+                "phase": "call",
+                "python": "/opt/venv/bin/python",
+                "environment": "/opt/venv",
+                "session": null,
+                "fixture_evidence_kind": "http-responses",
+                "command": [
+                  "/opt/venv/bin/pytest",
+                  "-p",
+                  "_repo_env_probe_plugin",
+                  "--color=no",
+                  "--tb=short",
+                  "--cov=./",
+                  "--cov-report=xml"
+                ],
+                "returncode": 1,
+                "mode": "run",
+                "report_available": true,
+                "report_complete": true,
+                "collected": 88,
+                "completed": 88,
+                "observation_complete": false,
+                "observation_instruction": "Missing HTTP observations are unknown, not an absent request or a network failure. A recorded envelope is complete source text; rereading it cannot recover traffic the tracer did not observe."
+              },
+              [
+                {
+                  "source_id": "evidence-62aa00b146b0408097f640951d1e7339",
+                  "start_line": 1,
+                  "end_line": 53
+                },
+                {
+                  "source_id": "evidence-460170546e304ddbadce725b6326b054",
+                  "start_line": 1217,
+                  "end_line": 1245
+                }
+              ]
+            ],
+            [
+              "diagnosis:a09e4410cf890df5",
+              "dd6d96d285b98c01",
+              "tests/cli_tests.py::test_cli_pipeline",
+              "test_cli_pipeline sitemap assertion fails: GET https://sitemaps.org/sitemap.xml follows 301→307→200 redirects but the final 200 body is the sitemaps.org HTML home page, not an XML sitemap, so cli.process_args emits no URL list and the endswith assertion at line 371 fails",
+              "External content drift: sitemaps.org no longer serves an XML sitemap at /sitemap.xml; the redirect chain terminates at the XHTML home page (confirmed by body_excerpt at line 1167 starting with <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"). trafilatura.sitemaps rejects the response as non-XML, producing empty stdout in the StringIO capture.",
+              {
+                "stage": "verification",
+                "layer": "run",
+                "nodeid": "tests/cli_tests.py::test_cli_pipeline",
+                "phase": "call",
+                "python": "/opt/venv/bin/python",
+                "environment": "/opt/venv",
+                "session": null,
+                "fixture_evidence_kind": "http-responses",
+                "command": [
+                  "/opt/venv/bin/pytest",
+                  "-p",
+                  "_repo_env_probe_plugin",
+                  "--color=no",
+                  "--tb=short",
+                  "--cov=./",
+                  "--cov-report=xml"
+                ],
+                "returncode": 1,
+                "mode": "run",
+                "report_available": true,
+                "report_complete": true,
+                "collected": 88,
+                "completed": 88,
+                "observation_complete": false,
+                "observation_instruction": "Missing HTTP observations are unknown, not an absent request or a network failure. A recorded envelope is complete source text; rereading it cannot recover traffic the tracer did not observe."
+              },
+              {
+                "table": 1
+              }
+            ],
+            [
+              "diagnosis:c585d5a06e524fde",
+              "dd6d96d285b98c01",
+              "tests/cli_tests.py::test_cli_pipeline",
+              "Sitemap assertion at cli_tests.py:371 fails: after httpbin portions (http-5 through http-9) complete successfully, the sitemaps.org redirect chain (http-10 HEAD 301→http-11 HEAD 307→http-12 HEAD 200; http-13 GET 301→http-14 GET 307→http-15 GET 200) completes, yet captured stdout does not end with the expected terms URL",
+              "The final 200 response body from sitemaps.org is likely HTML (Wayback Machine interstitial or login page) rather than valid XML sitemap content, causing trafilatura.sitemaps to emit 'not a valid XML sitemap' and produce empty list output. The HTTP responses source in this batch (span lines 360-623) shows http-5 through http-9 (httpbin.org and web.archive.org) were successfully consumed, confirming the test reached the sitemap section at line 351+. The failure_site references http-10 through http-15 in recent_responses but their detailed body content falls outside the visible span range. External content drift or a redirect landing on a non-XML page is the most probable explanation for the assertion failure at line 371.",
+              {
+                "stage": "verification",
+                "layer": "run",
+                "nodeid": "tests/cli_tests.py::test_cli_pipeline",
+                "phase": "call",
+                "python": "/opt/venv/bin/python",
+                "environment": "/opt/venv",
+                "session": null,
+                "fixture_evidence_kind": "http-responses",
+                "command": [
+                  "/opt/venv/bin/pytest",
+                  "-p",
+                  "_repo_env_probe_plugin",
+                  "--color=no",
+                  "--tb=short",
+                  "--cov=./",
+                  "--cov-report=xml"
+                ],
+                "returncode": 1,
+                "mode": "run",
+                "report_available": true,
+                "report_complete": true,
+                "collected": 88,
+                "completed": 88,
+                "observation_complete": false,
+                "observation_instruction": "Missing HTTP observations are unknown, not an absent request or a network failure. A recorded envelope is complete source text; rereading it cannot recover traffic the tracer did not observe."
+              },
+              {
+                "table": 2
+              }
+            ],
+            [
+              "diagnosis:e1e33b67e3d2f491",
+              "ce9dd624ca186cb3",
+              "tests/cli_tests.py::test_cli_pipeline",
+              "Sitemap assertion at cli_tests.py:371 fails: after httpbin portions (http-5 through http-9) complete successfully, the sitemaps.org redirect chain (http-10 HEAD 301→http-11 HEAD 307→http-12 HEAD 200; http-13 GET 301→http-14 GET 307→http-15 GET 200) completes, yet captured stdout does not end with the expected terms URL",
+              "The final 200 response body from sitemaps.org is likely HTML (Wayback Machine interstitial or login page) rather than valid XML sitemap content, causing trafilatura.sitemaps to emit 'not a valid XML sitemap' and produce empty list output. The HTTP responses source in this batch (span lines 360-623) shows http-5 through http-9 (httpbin.org and web.archive.org) were successfully consumed, confirming the test reached the sitemap section at line 351+. The failure_site references http-10 through http-15 in recent_responses but their detailed body content falls outside the visible span range. External content drift or a redirect landing on a non-XML page is the most probable explanation for the assertion failure at line 371.",
+              {
+                "stage": "verification",
+                "layer": "run",
+                "nodeid": "<process-diagnostic>",
+                "phase": "process",
+                "session": null,
+                "command": [
+                  "pytest",
+                  "-p",
+                  "_repo_env_probe_plugin",
+                  "--color=no",
+                  "--tb=short",
+                  "--cov=./",
+                  "--cov-report=xml"
+                ],
+                "returncode": 1,
+                "timed_out": false,
+                "error_ownership": "unverified",
+                "reporter_python": null,
+                "mode": "run",
+                "report_available": true,
+                "report_complete": true,
+                "collected": 88,
+                "completed": 88,
+                "invocation": 0,
+                "invocation_id": "9ec25c735e884ae1313afe889bdbdb12",
+                "capture_scope": "process_diagnostic_snapshot"
+              },
+              [
+                {
+                  "source_id": "evidence-99ab0e3097b34177a84460fa3d28b6fe",
+                  "start_line": 4,
+                  "end_line": 4
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "path": [
+            "other_findings_index"
+          ],
+          "defaults": {
+            "role": "blocking"
+          },
+          "columns": [
+            "id",
+            "execution_scope",
+            "category",
+            "subject"
+          ],
+          "rows": [
+            [
+              "diagnosis:e0ef6142904fa0a5",
+              "de4e0be90dd52257",
+              "external_endpoint",
+              "tests/realworld_tests.py::test_extract[False-True], tests/unit_tests.py::test_external"
+            ],
+            [
+              "diagnosis:27e02099324bd634",
+              "138b21c4d148b9ba",
+              "external_endpoint",
+              "tests/realworld_tests.py::test_extract[False-True], tests/unit_tests.py::test_external"
+            ],
+            [
+              "diagnosis:9a67fbf7419c5ea8",
+              "a0ab075979e38416",
+              "external_endpoint",
+              "tests/spider_tests.py::test_redirections"
+            ],
+            [
+              "diagnosis:420a8052031a8a50",
+              "40d5a6976cc97473",
+              "source_configuration_mismatch",
+              "tests/cli_tests.py::test_sysoutput"
+            ],
+            [
+              "diagnosis:346aae63c814db53",
+              "6e01743652e6b532",
+              "source_configuration_mismatch",
+              "tests/cli_tests.py::test_sysoutput"
+            ],
+            [
+              "diagnosis:c008074afb5937f3",
+              "40d5a6976cc97473",
+              "assertion_failure",
+              "tests/unit_tests.py::test_table_processing"
+            ],
+            [
+              "diagnosis:cbf05c8833fa1218",
+              "a0ab075979e38416",
+              "external_endpoint",
+              "tests/cli_tests.py::test_cli_pipeline"
+            ],
+            [
+              "diagnosis:4f866ba6bc96b996",
+              "a0ab075979e38416",
+              "source_configuration_mismatch",
+              "tests/cli_tests.py::test_sysoutput"
+            ],
+            [
+              "diagnosis:6c4405cd99f3c1c2",
+              "beb57ad3c336824e",
+              "external_endpoint",
+              "trafilatura/trafilatura-dependent tests consuming live web content: test_extract[False-True], test_external, test_cli_pipeline (sitemap section), test_redirections (httpbun.com)"
+            ],
+            [
+              "diagnosis:b40f9b9fa6b2834a",
+              "33aa8d64511364c9",
+              "external_endpoint",
+              "tests/cli_tests.py::test_cli_pipeline, tests/spider_tests.py::test_redirections, tests/realworld_tests.py::test_extract[False-True], tests/unit_tests.py::test_external"
+            ],
+            [
+              "diagnosis:c3b279cb2a8fcf7d",
+              "beb57ad3c336824e",
+              "source_configuration_mismatch",
+              "tests/cli_tests.py::test_sysoutput (check_outputdir_status for '/root/forbidden/')"
+            ],
+            [
+              "diagnosis:508594df856cc6cf",
+              "beb57ad3c336824e",
+              "assertion_failure",
+              "tests/unit_tests.py::test_table_processing (line 880)"
+            ]
+          ]
+        }
+      ]
+    },
+    "previous_failures": {
+      "table": 3
+    },
+    "previous_failures_other_index": [
+      {
+        "failure_ref": "run:0",
+        "nodeid": "tests/cli_tests.py::test_sysoutput"
+      },
+      {
+        "failure_ref": "run:2",
+        "nodeid": "tests/realworld_tests.py::test_extract[False-True]"
+      },
+      {
+        "failure_ref": "run:4",
+        "nodeid": "tests/unit_tests.py::test_external"
+      },
+      {
+        "failure_ref": "run:5",
+        "nodeid": "tests/unit_tests.py::test_table_processing"
+      }
+    ],
+    "current_failures": {
+      "table": 4
+    },
+    "current_failures_other_index": [
+      {
+        "failure_ref": "run:1",
+        "nodeid": "tests/realworld_tests.py::test_extract[False-True]"
+      },
+      {
+        "failure_ref": "run:3",
+        "nodeid": "tests/unit_tests.py::test_external"
+      },
+      {
+        "failure_ref": "run:4",
+        "nodeid": "tests/unit_tests.py::test_table_processing"
+      }
+    ]
+  },
+  "tables": [
+    {
+      "path": [
+        "previous_findings",
+        "tables",
+        0,
+        "rows",
+        0,
+        6
+      ],
+      "defaults": {
+        "source_id": "evidence-8a54bb40ff7a4e1db05d603870523396"
+      },
+      "columns": [
+        "start_line",
+        "end_line"
+      ],
+      "rows": [
+        [
+          11,
+          40
+        ],
+        [
+          42,
+          55
+        ],
+        [
+          57,
+          57
+        ]
+      ]
+    },
+    {
+      "path": [
+        "previous_findings",
+        "tables",
+        0,
+        "rows",
+        3,
+        6
+      ],
+      "defaults": {
+        "source_id": "evidence-460170546e304ddbadce725b6326b054"
+      },
+      "columns": [
+        "start_line",
+        "end_line"
+      ],
+      "rows": [
+        [
+          1,
+          44
+        ],
+        [
+          1167,
+          1167
+        ],
+        [
+          1017,
+          1080
+        ],
+        [
+          834,
+          895
+        ],
+        [
+          1168,
+          1181
+        ]
+      ]
+    },
+    {
+      "path": [
+        "previous_findings",
+        "tables",
+        0,
+        "rows",
+        4,
+        6
+      ],
+      "defaults": {
+        "source_id": "evidence-460170546e304ddbadce725b6326b054"
+      },
+      "columns": [
+        "start_line",
+        "end_line"
+      ],
+      "rows": [
+        [
+          360,
+          407
+        ],
+        [
+          408,
+          463
+        ],
+        [
+          464,
+          524
+        ]
+      ]
+    },
+    {
+      "path": [
+        "previous_failures"
+      ],
+      "defaults": {
+        "layer": "run",
+        "phase": "call",
+        "python": "/opt/venv/bin/python",
+        "python_executable": "/opt/venv/bin/python",
+        "python_version": "3.8.20",
+        "environment": "/opt/venv",
+        "session": null,
+        "command": [
+          "/opt/venv/bin/pytest",
+          "-p",
+          "_repo_env_probe_plugin",
+          "--color=no",
+          "--tb=short",
+          "--cov=./",
+          "--cov-report=xml"
+        ],
+        "outcome": "failed"
+      },
+      "columns": [
+        "failure_ref",
+        "nodeid",
+        "observation_sha256",
+        "diagnostic_id"
+      ],
+      "rows": [
+        [
+          "run:1",
+          "tests/cli_tests.py::test_cli_pipeline",
+          "911e1c4d69624e80141c1e27819460167af3cbaaaf9afc46461c41bed1b5790f",
+          "bc71b941788c3ef1215d321ef56e516e845af5b2d519b62abe7a5779ebfe3a6a"
+        ],
+        [
+          "run:3",
+          "tests/spider_tests.py::test_redirections",
+          "2e08cc55da15f2edfc98e3504c374a124b7a18e51d4b7f0da6719299b97e6be2",
+          "edc92f6efa0a8f016bee930243eaf1c45d7734c6818d52d93de2569c93228acc"
+        ]
+      ]
+    },
+    {
+      "path": [
+        "current_failures"
+      ],
+      "defaults": {
+        "layer": "run",
+        "phase": "call",
+        "python": "/opt/venv/bin/python",
+        "python_executable": "/opt/venv/bin/python",
+        "python_version": "3.8.20",
+        "environment": "/opt/venv",
+        "session": null,
+        "command": [
+          "/opt/venv/bin/pytest",
+          "-p",
+          "_repo_env_probe_plugin",
+          "--color=no",
+          "--tb=short",
+          "--cov=./",
+          "--cov-report=xml"
+        ],
+        "outcome": "failed"
+      },
+      "columns": [
+        "failure_ref",
+        "nodeid",
+        "observation_sha256",
+        "diagnostic_id"
+      ],
+      "rows": [
+        [
+          "run:0",
+          "tests/cli_tests.py::test_cli_pipeline",
+          "5d7d8a396974934aeefbfd4fc8a63b0c72a7000135fe378be606a9d3783730f2",
+          "b2f3fb40869e318827c8cd4201bedb239a00e50b9dbdcd578731abbca3facf58"
+        ],
+        [
+          "run:2",
+          "tests/spider_tests.py::test_redirections",
+          "519c4777d1e0167b91169468d91d83fb6a62c5a05cd981022e05370e2cbce40d",
+          "64b4eb3174411226df088724dfc7c4d3945a5577311d73d9e17fae38ca081166"
+        ]
+      ]
+    }
+  ]
+}
