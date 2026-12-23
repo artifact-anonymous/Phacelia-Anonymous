@@ -1,0 +1,401 @@
+{
+  "proposal": {
+    "python_version": "3.11",
+    "manager": "pip",
+    "rationale": "All 41 failures are AttributeError on nested-class instance attributes (env, cxns, _expected_gw, defaults, attrs) set by nose-style setup() methods. pytest 8.0 removed nose compatibility layer so setup() is never called; pytest-relaxed 2.0.1 and 2.0.2 share identical _getobj code (sha256 09c436c1...) confirming no version of pytest-relaxed bridges this. Downgrading pytest to 7.4.4 restores nose-style setup()/teardown() calling. Repository setup.py requires pytest>=7 and dev-requirements.txt has no upper bound, so 7.4.4 is fully compliant. Keep invoke==2.2.0 (avoids invoke 3.x make_context API change in fabric/executor.py).",
+    "warnings": [],
+    "env": {},
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "resolve-downgrade-d992d6818fd2",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r dev-requirements.txt -e '.[testing]' invoke==2.2.0 pytest==7.4.4",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r dev-requirements.txt -e '.[testing]'",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '11']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "repair-dependencies-7f2c1e9a4b83",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --editable /workspace invoke==2.2.0 pytest==7.4.4",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "pytest",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "tool_versions": {
+      "pip": "25.1.1",
+      "pytest": "8.3.5"
+    }
+  },
+  "candidate": {
+    "python_version": "3.11",
+    "manager": "pip",
+    "rationale": "All 41 failures are AttributeError on nested-class instance attributes (env, cxns, _expected_gw, defaults, attrs) set by nose-style setup() methods. pytest 8.0 removed nose compatibility layer so setup() is never called; pytest-relaxed 2.0.1 and 2.0.2 share identical _getobj code (sha256 09c436c1...) confirming no version of pytest-relaxed bridges this. Downgrading pytest to 7.4.4 restores nose-style setup()/teardown() calling. Repository setup.py requires pytest>=7 and dev-requirements.txt has no upper bound, so 7.4.4 is fully compliant. Keep invoke==2.2.0 (avoids invoke 3.x make_context API change in fabric/executor.py).",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "pytest": "8.3.5"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "SHELL": "/bin/bash"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "resolve-downgrade-d992d6818fd2",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r dev-requirements.txt -e '.[testing]' invoke==2.2.0 pytest==7.4.4",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r dev-requirements.txt -e '.[testing]'",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '11']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "repair-dependencies-7f2c1e9a4b83",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --editable /workspace invoke==2.2.0 pytest==7.4.4",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "pytest",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": []
+  },
+  "review": {
+    "review_id": "68770ee9f65ad45cd81aa9d24f704015acb052f02e380f0bbe2cc84f4c29d347",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale"
+    ],
+    "reviewed_actions": [
+      "step:resolve-downgrade-d992d6818fd2",
+      "step:repair-dependencies-7f2c1e9a4b83",
+      "step:repair-dependencies-7f2c1e9a4b83",
+      "step:repair-dependencies-5a2645722ca0",
+      "step_order",
+      "configuration:env",
+      "configuration:tool_versions"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.rationale",
+        "quote": "pytest 8.0 removed nose compatibility layer so setup() is never called",
+        "action": "step:resolve-downgrade-d992d6818fd2",
+        "reason": "The pytest-relaxed changelog confirms pytest 8 removed nose setup()/teardown() support. Downgrading to 7.4.4 restores this mechanism, but full behavioral compatibility of pytest 7.4.4 with pytest-relaxed 2.0.2, paramiko 5.1.0, and the complete 401-test suite remains untested."
+      }
+    ],
+    "experiment": {
+      "prediction": "pytest 7.4.4 in /opt/venv/bin/python will restore nose-style setup() calling, causing the 41 AttributeError failures on nested-class attributes (env, cxns, _expected_gw, defaults, attrs) to resolve. Remaining uncertainty: whether any of the 353 currently-passing tests regress under pytest 7.4.4's different hook/API surface, or whether invoke 2.2.0 + paramiko 5.1.0 + pytest 7.4.4 introduces new collection or runner incompatibilities.",
+      "validation": "original_full_suite"
+    },
+    "causal_assessment": {
+      "providers": [],
+      "branches": [
+        {
+          "record_id": "4c89bcca9a1aa0dbc8e6b5e2dd52ed91ec3b81c11a6d06089b23264db30cd53c",
+          "action": "step:resolve-downgrade-d992d6818fd2",
+          "disposition": "addressed",
+          "reason": "Historical branch had both nose setup() failures and invoke 3.x TypeError. The current proposal pins invoke==2.2.0 (avoiding the make_context core_parse_result TypeError) and downgrades pytest to 7.4.4 (restoring nose compatibility). Both mechanisms are addressed by the combined action delta.",
+          "evidence": [
+            {
+              "evidence_id": "bc9d86fa573487952d0957062008de2ca6b27d0febd7113ff3c596e027754731",
+              "quote": "{\"authority\": \"unverified_research_lead\", \"end_of_file\": true, \"fetched_text_complete\": true, \"final_url\": \"https://raw.githubusercontent.com/bitprophet/pytest-relaxed/main/docs/changelog.rst\", \"next_start_column\": null, \"next_start_line\": null, \"scope\": \"publisher_declaration_not_installed_state_or_verified_authority\", \"sha256\": \"4c38295bca95fcee0505c439b490280821de5eb95450bbc9ef9eda40ced43506\", \"source_url\": \"https://github.com/bitprophet/pytest-relaxed/blob/main/docs/changelog.rst\", \"start_column\": 1, \"start_line\": 3, \"truncated\": false}\n=========\n\n- :release:`2.0.2 <2024-03-29>`\n- :bug:`32` Fix dangling compatibility issues with pytest version 8.x. Thanks\n  to Alex Gaynor for the patch!\n- :release:`2.0.1 <2023-05-22>`\n- :bug:`9` Don't try loading Pytest fixture functions as if they were test\n  functions. Classifying this as a bug even though it's a moderately sized\n  change in behavior; it's vanishingly unlikely anybody was relying on this\n  somehow! Thanks to ``@cajopa`` for the report.\n- :release:`2.0.0 <2022-12-31>`\n- :bug:`- major` Prior to version 2, we failed to correctly support true Pytest\n  setup/teardown methods (i.e. ``setup_method`` and ``teardown_method``) and\n  these would not get copied to inner class scopes. This has been fixed. We\n  still support old nose-style ``setup``/``teardown`` for now, despite them\n  going away in Pytest 8.\n- :support:`-` Modernize codebase/project a bunch:\n\n  - Dropped support for Python <3.6 (including 2.7)\n  - Pytest support upgraded to support, **and require**, Pytest >=7.\n\n    - This plugin never worked on Pytests 5 and 6 anyways, and supporting 5-7\n      appears to require a lot more effort than just 7.\n\n  - Behavioral changes in Pytest internals have fixed a handful of sorta-bugs\n    present in pytest-relaxed under Pytest versions 3 and 4:\n\n    - The order of nested test display may change slightly, typically for the\n      better; eg under older versions, tests defined on a class might have been\n      displayed after subclasses/nested tests - now they're more likely to be\n      listed first, which was the original intent.\n    - These bugs sometimes enabled \"state bleed\", such as outer scopes\n      appearing to grant inner ones attributes set at runtime (eg by the outer\n      scope's ``setup``, even when the inner scope redefined ``setup``).\n\n      - If you encounter odd bugs after upgrading, please take a close look at\n        your code and make sure you weren't accidentally using such a\n        \"feature\". One good way to test for this is to run the \"newly failing\"\n        tests by themselves on the old dependencies -- they will likely also\n        fail there.\n\n- :release:`1.1.5 <2019-06-14>`\n- :bug:`2` Fix compatibility with pytest versions 3.3 and above.\n- :release:`1.1.4 <2018-07-24>`\n- :release:`1.0.2 <2018-07-24>`\n- :support:`- backported` Add missing universal wheel indicator in setup\n  metadata.\n- :release:`1.1.3 <2018-07-24>`\n- :release:`1.0.1 <2018-07-24>`\n- :bug:`-` Fix the ``@raises``"
+            },
+            {
+              "evidence_id": "b49dbe5b7cd751503572d570238dc5e04c5cec0a7c717511ab0cd6403bd7036a",
+              "quote": "{\"artifact_scope\": \"selected_wheel_only\", \"artifact_selection\": \"observed_target_tags\", \"artifact_url\": \"https://files.pythonhosted.org/packages/5a/de/bbc12563bbf979618d17625a4e753ff7a078523e28d870d3626daa97261a/invoke-3.0.3-py3-none-any.whl\", \"available\": true, \"compatibility_proven\": false, \"environment\": \"/opt/venv\", \"executed\": false, \"file_list_complete\": true, \"filename\": \"invoke-3.0.3-py3-none-any.whl\", \"hash_verified\": true, \"identity_verified\": true, \"metadata_sha256\": \"3aa7e6bc583c04b62f77455f519b49be6529bf8ef165eb52022b0da7fac9d4ab\", \"module\": \"invoke.executor\", \"module_files\": [{\"archive_path\": \"invoke/executor.py\", \"installed_path\": \"invoke/executor.py\"}], \"module_presence\": \"present\", \"package\": \"invoke\", \"receiver_construction_query\": {\"environment\": \"/opt/venv/bin/python\", \"filename\": \"invoke-3.0.3-py3-none-any.whl\", \"include_source\": true, \"kind\": \"dependency_artifact\", \"module\": \"invoke.executor\", \"name\": \"invoke\", \"search\": \"Executor\", \"search_scope\": \"artifact\", \"symbol\": \"Executor\", \"version\": \"3.0.3\"}, \"requires_dist\": [], \"requires_python\": \">=3.9\", \"sha256\": \"f11327165e5cbb89b2ad1d88d3292b5113332c43b8553b494da435d6ec6f5053\", \"source\": {\"archive_path\": \"invoke/executor.py\", \"available\": true, \"bytes\": 9045, \"definition_index\": {\"available\": true, \"classes\": [{\"bases\": [], \"end_line\": 232, \"implementation_sha256\": \"49750de8d314cbdb04910770dbf04db1fb7221641c181c17507e7214c6adc942\", \"name\": \"Executor\", \"start_line\": 13}], \"definitions\": [{\"end_line\": 50, \"implementation_sha256\": \"4ec09b2f2f9a473774b2e99a0a6f441e2f92b49e9e17f3c2c5c8964964730889\", \"name\": \"Executor.__init__\", \"signature\": \"__init__(self, collection: 'Collection', config: Optional['Config']=None, core: Optional['ParseResult']=None)\", \"start_line\": 23}, {\"end_line\": 149, \"implementation_sha256\": \"61491e52db032d95764dc6f093b89e3d32f4e916dd0b15fe347b2413fc5405aa\", \"name\": \"Executor.execute\", \"signature\": \"execute(self, *tasks: Union[str, Tuple[str, Dict[str, Any]], ParserContext])\", \"start_line\": 52}, {\"end_line\": 179, \"implementation_sha256\": \"380eb8c2a2c37db76002f02bdbd11627a095a5444ca63c41be9ad3dbc20b091b\", \"name\": \"Executor.normalize\", \"signature\": \"normalize(self, tasks: Tuple[Union[str, Tuple[str, Dict[str, Any]], ParserContext], ...])\", \"start_line\": 151}, {\"end_line\": 199, \"implementation_sha256\": \"56208d390059f2d77b17db1c2eb024d70122fcb8a6bde8b27a7508891f8aa2a6\", \"name\": \"Executor.dedupe\", \"signature\": \"dedupe(self, calls: List['Call'])\", \"start_line\": 181}, {\"end_line\": 232, \"implementation_sha256\": \"9c8830f0565aa05ca085154102932e410da33c2cb5b8debf32eeaebbf26fcdaf\", \"name\": \"Executor.expand_calls\", \"signature\": \"expand_calls(self, calls: List['Call'])\", \"start_line\": 201}], \"scope\": \"Static declarations only; decorators, inherited and dynamic APIs are not resolved.\", \"truncated\": false}, \"end_of_file\": false, \"installed_path\": \"invoke/executor.py\", \"match_line\": null, \"next_start_column\": 1, \"next_start_line\": 142, \"search_complete\": null, \"search_found\": "
+            }
+          ]
+        },
+        {
+          "record_id": "bb876b3c493f9b49e7dfe72e0e81fe7dc66952653bc48b024867c1a63a554abf",
+          "action": "step:resolve-downgrade-d992d6818fd2",
+          "disposition": "addressed",
+          "reason": "All 41 current failures are AttributeError on attributes set by nose-style setup() methods in nested test classes. pytest 7.4.4 retains the nose compatibility layer that calls setup()/teardown(). The pytest-relaxed changelog explicitly documents this: nose setup/teardown support persists in 2.0.2 but depends on pytest internals that were removed in pytest 8. The executable action changes the installed pytest version in the failing interpreter /opt/venv/bin/python.",
+          "evidence": [
+            {
+              "evidence_id": "bc9d86fa573487952d0957062008de2ca6b27d0febd7113ff3c596e027754731",
+              "quote": "{\"authority\": \"unverified_research_lead\", \"end_of_file\": true, \"fetched_text_complete\": true, \"final_url\": \"https://raw.githubusercontent.com/bitprophet/pytest-relaxed/main/docs/changelog.rst\", \"next_start_column\": null, \"next_start_line\": null, \"scope\": \"publisher_declaration_not_installed_state_or_verified_authority\", \"sha256\": \"4c38295bca95fcee0505c439b490280821de5eb95450bbc9ef9eda40ced43506\", \"source_url\": \"https://github.com/bitprophet/pytest-relaxed/blob/main/docs/changelog.rst\", \"start_column\": 1, \"start_line\": 3, \"truncated\": false}\n=========\n\n- :release:`2.0.2 <2024-03-29>`\n- :bug:`32` Fix dangling compatibility issues with pytest version 8.x. Thanks\n  to Alex Gaynor for the patch!\n- :release:`2.0.1 <2023-05-22>`\n- :bug:`9` Don't try loading Pytest fixture functions as if they were test\n  functions. Classifying this as a bug even though it's a moderately sized\n  change in behavior; it's vanishingly unlikely anybody was relying on this\n  somehow! Thanks to ``@cajopa`` for the report.\n- :release:`2.0.0 <2022-12-31>`\n- :bug:`- major` Prior to version 2, we failed to correctly support true Pytest\n  setup/teardown methods (i.e. ``setup_method`` and ``teardown_method``) and\n  these would not get copied to inner class scopes. This has been fixed. We\n  still support old nose-style ``setup``/``teardown`` for now, despite them\n  going away in Pytest 8.\n- :support:`-` Modernize codebase/project a bunch:\n\n  - Dropped support for Python <3.6 (including 2.7)\n  - Pytest support upgraded to support, **and require**, Pytest >=7.\n\n    - This plugin never worked on Pytests 5 and 6 anyways, and supporting 5-7\n      appears to require a lot more effort than just 7.\n\n  - Behavioral changes in Pytest internals have fixed a handful of sorta-bugs\n    present in pytest-relaxed under Pytest versions 3 and 4:\n\n    - The order of nested test display may change slightly, typically for the\n      better; eg under older versions, tests defined on a class might have been\n      displayed after subclasses/nested tests - now they're more likely to be\n      listed first, which was the original intent.\n    - These bugs sometimes enabled \"state bleed\", such as outer scopes\n      appearing to grant inner ones attributes set at runtime (eg by the outer\n      scope's ``setup``, even when the inner scope redefined ``setup``).\n\n      - If you encounter odd bugs after upgrading, please take a close look at\n        your code and make sure you weren't accidentally using such a\n        \"feature\". One good way to test for this is to run the \"newly failing\"\n        tests by themselves on the old dependencies -- they will likely also\n        fail there.\n\n- :release:`1.1.5 <2019-06-14>`\n- :bug:`2` Fix compatibility with pytest versions 3.3 and above.\n- :release:`1.1.4 <2018-07-24>`\n- :release:`1.0.2 <2018-07-24>`\n- :support:`- backported` Add missing universal wheel indicator in setup\n  metadata.\n- :release:`1.1.3 <2018-07-24>`\n- :release:`1.0.1 <2018-07-24>`\n- :bug:`-` Fix the ``@raises``"
+            },
+            {
+              "evidence_id": "2ed7699b62fd2e5e7e5631fdd2ecb68a2314cd8a46935fd3445306c96ae6c03e",
+              "quote": "{\"environment\": \"/opt/venv\", \"package\": \"pytest\", \"requires_dist\": [\"iniconfig\", \"packaging\", \"pluggy <2.0,>=0.12\", \"exceptiongroup >=1.0.0rc8 ; python_version < \\\"3.11\\\"\", \"tomli >=1.0.0 ; python_version < \\\"3.11\\\"\", \"importlib-metadata >=0.12 ; python_version < \\\"3.8\\\"\", \"colorama ; sys_platform == \\\"win32\\\"\", \"argcomplete ; extra == 'testing'\", \"attrs >=19.2.0 ; extra == 'testing'\", \"hypothesis >=3.56 ; extra == 'testing'\", \"mock ; extra == 'testing'\", \"nose ; extra == 'testing'\", \"pygments >=2.7.2 ; extra == 'testing'\", \"requests ; extra == 'testing'\", \"setuptools ; extra == 'testing'\", \"xmlschema ; extra == 'testing'\"], \"requires_python\": \">=3.7\", \"scope\": \"publisher_release_requirements_not_installed_or_api_compatibility\", \"source_url\": \"https://pypi.org/pypi/pytest/7.4.4/json\", \"version\": \"7.4.4\"}"
+            }
+          ]
+        }
+      ]
+    },
+    "deferred_imports": []
+  },
+  "review_id": "68770ee9f65ad45cd81aa9d24f704015acb052f02e380f0bbe2cc84f4c29d347",
+  "correction": {
+    "required_fields": [
+      "causal_assessment",
+      "experiment",
+      "issues",
+      "review_id",
+      "reviewed_actions",
+      "reviewed_claims",
+      "status"
+    ],
+    "missing_fields": [],
+    "unexpected_fields": [
+      "deferred_imports"
+    ],
+    "review_id": "68770ee9f65ad45cd81aa9d24f704015acb052f02e380f0bbe2cc84f4c29d347",
+    "instruction": "Patch the complete previous_review only, or return a complete review. After evidence changes the review ID, return a fresh complete review.",
+    "response_error": "Invalid review_patch: path is not an editable review field",
+    "draft_unchanged": true
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "bac2cddaa68f87418b4667d258deb5436d789ebdb4eebd33193246a1bb4609ad",
+      "candidate_plan_sha256": "bc49dd66dc3b292f564a78032f996f32aa37b342a561c28d11a95adc30e30ec0",
+      "proposal_sha256": "687e223e00881836f2c2ceadd0830c4d681e37cfb14762de20414d2ff5db1ad5"
+    },
+    "attempts": 2,
+    "status": "correcting",
+    "draft": {
+      "review_id": "68770ee9f65ad45cd81aa9d24f704015acb052f02e380f0bbe2cc84f4c29d347",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale"
+      ],
+      "reviewed_actions": [
+        "step:resolve-downgrade-d992d6818fd2",
+        "step:repair-dependencies-7f2c1e9a4b83",
+        "step:repair-dependencies-7f2c1e9a4b83",
+        "step:repair-dependencies-5a2645722ca0",
+        "step_order",
+        "configuration:env",
+        "configuration:tool_versions"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.rationale",
+          "quote": "pytest 8.0 removed nose compatibility layer so setup() is never called",
+          "action": "step:resolve-downgrade-d992d6818fd2",
+          "reason": "The pytest-relaxed changelog confirms pytest 8 removed nose setup()/teardown() support. Downgrading to 7.4.4 restores this mechanism, but full behavioral compatibility of pytest 7.4.4 with pytest-relaxed 2.0.2, paramiko 5.1.0, and the complete 401-test suite remains untested."
+        }
+      ],
+      "experiment": {
+        "prediction": "pytest 7.4.4 in /opt/venv/bin/python will restore nose-style setup() calling, causing the 41 AttributeError failures on nested-class attributes (env, cxns, _expected_gw, defaults, attrs) to resolve. Remaining uncertainty: whether any of the 353 currently-passing tests regress under pytest 7.4.4's different hook/API surface, or whether invoke 2.2.0 + paramiko 5.1.0 + pytest 7.4.4 introduces new collection or runner incompatibilities.",
+        "validation": "original_full_suite"
+      },
+      "causal_assessment": {
+        "providers": [],
+        "branches": [
+          {
+            "record_id": "4c89bcca9a1aa0dbc8e6b5e2dd52ed91ec3b81c11a6d06089b23264db30cd53c",
+            "action": "step:resolve-downgrade-d992d6818fd2",
+            "disposition": "addressed",
+            "reason": "Historical branch had both nose setup() failures and invoke 3.x TypeError. The current proposal pins invoke==2.2.0 (avoiding the make_context core_parse_result TypeError) and downgrades pytest to 7.4.4 (restoring nose compatibility). Both mechanisms are addressed by the combined action delta.",
+            "evidence": [
+              {
+                "evidence_id": "bc9d86fa573487952d0957062008de2ca6b27d0febd7113ff3c596e027754731",
+                "quote": "{\"authority\": \"unverified_research_lead\", \"end_of_file\": true, \"fetched_text_complete\": true, \"final_url\": \"https://raw.githubusercontent.com/bitprophet/pytest-relaxed/main/docs/changelog.rst\", \"next_start_column\": null, \"next_start_line\": null, \"scope\": \"publisher_declaration_not_installed_state_or_verified_authority\", \"sha256\": \"4c38295bca95fcee0505c439b490280821de5eb95450bbc9ef9eda40ced43506\", \"source_url\": \"https://github.com/bitprophet/pytest-relaxed/blob/main/docs/changelog.rst\", \"start_column\": 1, \"start_line\": 3, \"truncated\": false}\n=========\n\n- :release:`2.0.2 <2024-03-29>`\n- :bug:`32` Fix dangling compatibility issues with pytest version 8.x. Thanks\n  to Alex Gaynor for the patch!\n- :release:`2.0.1 <2023-05-22>`\n- :bug:`9` Don't try loading Pytest fixture functions as if they were test\n  functions. Classifying this as a bug even though it's a moderately sized\n  change in behavior; it's vanishingly unlikely anybody was relying on this\n  somehow! Thanks to ``@cajopa`` for the report.\n- :release:`2.0.0 <2022-12-31>`\n- :bug:`- major` Prior to version 2, we failed to correctly support true Pytest\n  setup/teardown methods (i.e. ``setup_method`` and ``teardown_method``) and\n  these would not get copied to inner class scopes. This has been fixed. We\n  still support old nose-style ``setup``/``teardown`` for now, despite them\n  going away in Pytest 8.\n- :support:`-` Modernize codebase/project a bunch:\n\n  - Dropped support for Python <3.6 (including 2.7)\n  - Pytest support upgraded to support, **and require**, Pytest >=7.\n\n    - This plugin never worked on Pytests 5 and 6 anyways, and supporting 5-7\n      appears to require a lot more effort than just 7.\n\n  - Behavioral changes in Pytest internals have fixed a handful of sorta-bugs\n    present in pytest-relaxed under Pytest versions 3 and 4:\n\n    - The order of nested test display may change slightly, typically for the\n      better; eg under older versions, tests defined on a class might have been\n      displayed after subclasses/nested tests - now they're more likely to be\n      listed first, which was the original intent.\n    - These bugs sometimes enabled \"state bleed\", such as outer scopes\n      appearing to grant inner ones attributes set at runtime (eg by the outer\n      scope's ``setup``, even when the inner scope redefined ``setup``).\n\n      - If you encounter odd bugs after upgrading, please take a close look at\n        your code and make sure you weren't accidentally using such a\n        \"feature\". One good way to test for this is to run the \"newly failing\"\n        tests by themselves on the old dependencies -- they will likely also\n        fail there.\n\n- :release:`1.1.5 <2019-06-14>`\n- :bug:`2` Fix compatibility with pytest versions 3.3 and above.\n- :release:`1.1.4 <2018-07-24>`\n- :release:`1.0.2 <2018-07-24>`\n- :support:`- backported` Add missing universal wheel indicator in setup\n  metadata.\n- :release:`1.1.3 <2018-07-24>`\n- :release:`1.0.1 <2018-07-24>`\n- :bug:`-` Fix the ``@raises``"
+              },
+              {
+                "evidence_id": "b49dbe5b7cd751503572d570238dc5e04c5cec0a7c717511ab0cd6403bd7036a",
+                "quote": "{\"artifact_scope\": \"selected_wheel_only\", \"artifact_selection\": \"observed_target_tags\", \"artifact_url\": \"https://files.pythonhosted.org/packages/5a/de/bbc12563bbf979618d17625a4e753ff7a078523e28d870d3626daa97261a/invoke-3.0.3-py3-none-any.whl\", \"available\": true, \"compatibility_proven\": false, \"environment\": \"/opt/venv\", \"executed\": false, \"file_list_complete\": true, \"filename\": \"invoke-3.0.3-py3-none-any.whl\", \"hash_verified\": true, \"identity_verified\": true, \"metadata_sha256\": \"3aa7e6bc583c04b62f77455f519b49be6529bf8ef165eb52022b0da7fac9d4ab\", \"module\": \"invoke.executor\", \"module_files\": [{\"archive_path\": \"invoke/executor.py\", \"installed_path\": \"invoke/executor.py\"}], \"module_presence\": \"present\", \"package\": \"invoke\", \"receiver_construction_query\": {\"environment\": \"/opt/venv/bin/python\", \"filename\": \"invoke-3.0.3-py3-none-any.whl\", \"include_source\": true, \"kind\": \"dependency_artifact\", \"module\": \"invoke.executor\", \"name\": \"invoke\", \"search\": \"Executor\", \"search_scope\": \"artifact\", \"symbol\": \"Executor\", \"version\": \"3.0.3\"}, \"requires_dist\": [], \"requires_python\": \">=3.9\", \"sha256\": \"f11327165e5cbb89b2ad1d88d3292b5113332c43b8553b494da435d6ec6f5053\", \"source\": {\"archive_path\": \"invoke/executor.py\", \"available\": true, \"bytes\": 9045, \"definition_index\": {\"available\": true, \"classes\": [{\"bases\": [], \"end_line\": 232, \"implementation_sha256\": \"49750de8d314cbdb04910770dbf04db1fb7221641c181c17507e7214c6adc942\", \"name\": \"Executor\", \"start_line\": 13}], \"definitions\": [{\"end_line\": 50, \"implementation_sha256\": \"4ec09b2f2f9a473774b2e99a0a6f441e2f92b49e9e17f3c2c5c8964964730889\", \"name\": \"Executor.__init__\", \"signature\": \"__init__(self, collection: 'Collection', config: Optional['Config']=None, core: Optional['ParseResult']=None)\", \"start_line\": 23}, {\"end_line\": 149, \"implementation_sha256\": \"61491e52db032d95764dc6f093b89e3d32f4e916dd0b15fe347b2413fc5405aa\", \"name\": \"Executor.execute\", \"signature\": \"execute(self, *tasks: Union[str, Tuple[str, Dict[str, Any]], ParserContext])\", \"start_line\": 52}, {\"end_line\": 179, \"implementation_sha256\": \"380eb8c2a2c37db76002f02bdbd11627a095a5444ca63c41be9ad3dbc20b091b\", \"name\": \"Executor.normalize\", \"signature\": \"normalize(self, tasks: Tuple[Union[str, Tuple[str, Dict[str, Any]], ParserContext], ...])\", \"start_line\": 151}, {\"end_line\": 199, \"implementation_sha256\": \"56208d390059f2d77b17db1c2eb024d70122fcb8a6bde8b27a7508891f8aa2a6\", \"name\": \"Executor.dedupe\", \"signature\": \"dedupe(self, calls: List['Call'])\", \"start_line\": 181}, {\"end_line\": 232, \"implementation_sha256\": \"9c8830f0565aa05ca085154102932e410da33c2cb5b8debf32eeaebbf26fcdaf\", \"name\": \"Executor.expand_calls\", \"signature\": \"expand_calls(self, calls: List['Call'])\", \"start_line\": 201}], \"scope\": \"Static declarations only; decorators, inherited and dynamic APIs are not resolved.\", \"truncated\": false}, \"end_of_file\": false, \"installed_path\": \"invoke/executor.py\", \"match_line\": null, \"next_start_column\": 1, \"next_start_line\": 142, \"search_complete\": null, \"search_found\": "
+              }
+            ]
+          },
+          {
+            "record_id": "bb876b3c493f9b49e7dfe72e0e81fe7dc66952653bc48b024867c1a63a554abf",
+            "action": "step:resolve-downgrade-d992d6818fd2",
+            "disposition": "addressed",
+            "reason": "All 41 current failures are AttributeError on attributes set by nose-style setup() methods in nested test classes. pytest 7.4.4 retains the nose compatibility layer that calls setup()/teardown(). The pytest-relaxed changelog explicitly documents this: nose setup/teardown support persists in 2.0.2 but depends on pytest internals that were removed in pytest 8. The executable action changes the installed pytest version in the failing interpreter /opt/venv/bin/python.",
+            "evidence": [
+              {
+                "evidence_id": "bc9d86fa573487952d0957062008de2ca6b27d0febd7113ff3c596e027754731",
+                "quote": "{\"authority\": \"unverified_research_lead\", \"end_of_file\": true, \"fetched_text_complete\": true, \"final_url\": \"https://raw.githubusercontent.com/bitprophet/pytest-relaxed/main/docs/changelog.rst\", \"next_start_column\": null, \"next_start_line\": null, \"scope\": \"publisher_declaration_not_installed_state_or_verified_authority\", \"sha256\": \"4c38295bca95fcee0505c439b490280821de5eb95450bbc9ef9eda40ced43506\", \"source_url\": \"https://github.com/bitprophet/pytest-relaxed/blob/main/docs/changelog.rst\", \"start_column\": 1, \"start_line\": 3, \"truncated\": false}\n=========\n\n- :release:`2.0.2 <2024-03-29>`\n- :bug:`32` Fix dangling compatibility issues with pytest version 8.x. Thanks\n  to Alex Gaynor for the patch!\n- :release:`2.0.1 <2023-05-22>`\n- :bug:`9` Don't try loading Pytest fixture functions as if they were test\n  functions. Classifying this as a bug even though it's a moderately sized\n  change in behavior; it's vanishingly unlikely anybody was relying on this\n  somehow! Thanks to ``@cajopa`` for the report.\n- :release:`2.0.0 <2022-12-31>`\n- :bug:`- major` Prior to version 2, we failed to correctly support true Pytest\n  setup/teardown methods (i.e. ``setup_method`` and ``teardown_method``) and\n  these would not get copied to inner class scopes. This has been fixed. We\n  still support old nose-style ``setup``/``teardown`` for now, despite them\n  going away in Pytest 8.\n- :support:`-` Modernize codebase/project a bunch:\n\n  - Dropped support for Python <3.6 (including 2.7)\n  - Pytest support upgraded to support, **and require**, Pytest >=7.\n\n    - This plugin never worked on Pytests 5 and 6 anyways, and supporting 5-7\n      appears to require a lot more effort than just 7.\n\n  - Behavioral changes in Pytest internals have fixed a handful of sorta-bugs\n    present in pytest-relaxed under Pytest versions 3 and 4:\n\n    - The order of nested test display may change slightly, typically for the\n      better; eg under older versions, tests defined on a class might have been\n      displayed after subclasses/nested tests - now they're more likely to be\n      listed first, which was the original intent.\n    - These bugs sometimes enabled \"state bleed\", such as outer scopes\n      appearing to grant inner ones attributes set at runtime (eg by the outer\n      scope's ``setup``, even when the inner scope redefined ``setup``).\n\n      - If you encounter odd bugs after upgrading, please take a close look at\n        your code and make sure you weren't accidentally using such a\n        \"feature\". One good way to test for this is to run the \"newly failing\"\n        tests by themselves on the old dependencies -- they will likely also\n        fail there.\n\n- :release:`1.1.5 <2019-06-14>`\n- :bug:`2` Fix compatibility with pytest versions 3.3 and above.\n- :release:`1.1.4 <2018-07-24>`\n- :release:`1.0.2 <2018-07-24>`\n- :support:`- backported` Add missing universal wheel indicator in setup\n  metadata.\n- :release:`1.1.3 <2018-07-24>`\n- :release:`1.0.1 <2018-07-24>`\n- :bug:`-` Fix the ``@raises``"
+              },
+              {
+                "evidence_id": "2ed7699b62fd2e5e7e5631fdd2ecb68a2314cd8a46935fd3445306c96ae6c03e",
+                "quote": "{\"environment\": \"/opt/venv\", \"package\": \"pytest\", \"requires_dist\": [\"iniconfig\", \"packaging\", \"pluggy <2.0,>=0.12\", \"exceptiongroup >=1.0.0rc8 ; python_version < \\\"3.11\\\"\", \"tomli >=1.0.0 ; python_version < \\\"3.11\\\"\", \"importlib-metadata >=0.12 ; python_version < \\\"3.8\\\"\", \"colorama ; sys_platform == \\\"win32\\\"\", \"argcomplete ; extra == 'testing'\", \"attrs >=19.2.0 ; extra == 'testing'\", \"hypothesis >=3.56 ; extra == 'testing'\", \"mock ; extra == 'testing'\", \"nose ; extra == 'testing'\", \"pygments >=2.7.2 ; extra == 'testing'\", \"requests ; extra == 'testing'\", \"setuptools ; extra == 'testing'\", \"xmlschema ; extra == 'testing'\"], \"requires_python\": \">=3.7\", \"scope\": \"publisher_release_requirements_not_installed_or_api_compatibility\", \"source_url\": \"https://pypi.org/pypi/pytest/7.4.4/json\", \"version\": \"7.4.4\"}"
+              }
+            ]
+          }
+        ]
+      },
+      "deferred_imports": []
+    },
+    "correction": {
+      "required_fields": [
+        "causal_assessment",
+        "experiment",
+        "issues",
+        "review_id",
+        "reviewed_actions",
+        "reviewed_claims",
+        "status"
+      ],
+      "missing_fields": [],
+      "unexpected_fields": [
+        "deferred_imports"
+      ],
+      "review_id": "68770ee9f65ad45cd81aa9d24f704015acb052f02e380f0bbe2cc84f4c29d347",
+      "instruction": "Patch the complete previous_review only, or return a complete review. After evidence changes the review ID, return a fresh complete review.",
+      "response_error": "Invalid review_patch: path is not an editable review field",
+      "draft_unchanged": true
+    },
+    "protocol_error": "Invalid review_patch: path is not an editable review field",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "68770ee9f65ad45cd81aa9d24f704015acb052f02e380f0bbe2cc84f4c29d347",
+        "error": "Repair consistency review is invalid or belongs to another proposal",
+        "paths": []
+      },
+      {
+        "attempt": 2,
+        "review_id": "68770ee9f65ad45cd81aa9d24f704015acb052f02e380f0bbe2cc84f4c29d347",
+        "error": "Invalid review_patch: path is not an editable review field",
+        "paths": []
+      }
+    ],
+    "review_id": "68770ee9f65ad45cd81aa9d24f704015acb052f02e380f0bbe2cc84f4c29d347",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}
