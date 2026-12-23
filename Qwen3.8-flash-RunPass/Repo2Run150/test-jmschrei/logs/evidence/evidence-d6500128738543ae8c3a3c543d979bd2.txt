@@ -1,0 +1,36 @@
+{
+  "groups": [
+    {
+      "behavior_ids": ["behavior:2b1ab397ce878495", "behavior:6f72aca0bd6bc2ed", "behavior:891ca2b433abf699", "behavior:dd98ead082f97da2", "behavior:0cdccd94162f7fce"],
+      "intentional_error_input": "Test fixtures (tests/tools/test_fimo.py lines 24–48) create log2-transformed PWM matrices via numpy.exp(r.randn(4,N)) / sum(axis=0) → numpy.log2, producing arrays of shape (4,14), (4,2), (4,50) with deterministic values. These are passed to _pwm_to_mapping (numba @jit, fimo.py line 51) which performs scanning-bin arithmetic. Expected: finite integer scores and -inf for unreachable bins (filtered by ~numpy.isinf before .min()). Actual: NaN replaces -inf in tests 0/2/3/4; test 1 shows a 1-index shift in finite values. The assertion is intentional test verification, not malformed input.",
+      "causal_chain": "tests/tools/test_fimo.py fixtures → numpy.exp/log2 arrays (numpy 2.0.1, same across all 2.0.x) → tangermeme/tools/fimo.py:_pwm_to_mapping line 51 (numba @njit decorator) → numba 0.68.1 LLVM codegen (llvmlite 0.50.0) → floating-point lowering regression producing NaN instead of -inf and index shift → numpy.testing.assert_array_almost_equal (same module source across 1.26.4–2.0.2) detects value mismatch → pytest 9.2.0 reports AssertionError. No child commands, no argument parsing issues, no parent API conversion layer involved.",
+      "alternatives": [
+        {
+          "lane_id": "owner-0:numba",
+          "supports": "All 5 failures trace to the single numba-JIT compiled function _pwm_to_mapping. numba 0.68.1 is the observed version. The two distinct error patterns (NaN-for-inf in 4 tests; 1-index shift in test_short_pwm_to_mapping) are consistent with an LLVM lowering regression in floating-point comparison or loop unrolling introduced in the 0.68.1 patch. numba 0.68.0 exists in the index (requires_python >=3.10, requires_dist numpy<2.6,>=1.22; llvmlite<0.51,>=0.50.0dev0), is not yanked, satisfies the repository bound >=0.55.1 and the observed numpy 2.0.1/llvmlite 0.50.0. The prior experiment:3d6ddf98c45e63b1 targeted numba==0.67.0 which does not exist—this is a provisioning identity failure, not a disproven numba 0.68.x boundary hypothesis.",
+          "against_or_unknown": "No published numba 0.68.1 changelog was observed isolating a specific floating-point lowering change. The numba 0.68.0→0.68.1 patch is a single minor increment; the regression could alternatively involve the llvmlite 0.50.0 interaction with numba 0.68.1 specifically. Isolating numba alone (keeping numpy 2.0.1, llvmlite 0.50.0, all other packages fixed) requires the bounded 0.68.0 installation experiment; without execution the exact mechanism remains a hypothesis."
+        },
+        {
+          "lane_id": "owner-0:numpy",
+          "supports": "The numpy module source changed between 1.26.4→2.0.0 (boundary 582427584432241c5b649eb0db0c8cb8412456ff10072bf821975e910fb9ae33, status changed_module_source). numpy.isinf and numpy.diff were traced in artifacts for 2.0.0, 2.0.1, 2.0.2, 1.26.4.",
+          "against_or_unknown": "numpy.testing._private.utils source is IDENTICAL across 1.26.4, 2.0.0, 2.0.1, 2.0.2 (four consecutive same_module_source boundaries). The failures are in computed array values, not the comparison mechanism. Repository pins numpy<=2.0.1; both 2.0.0 and 2.0.1 have the same module source and same testing source. The 1.26.4 downgrade experiment (9611727e0afff762, 4576357cea3b4f1a) was comparison_rejected as a full coupled change. A numpy-only 2.0.0→2.0.1 difference is not supported by source evidence."
+        },
+        {
+          "lane_id": "owner-0:pytest",
+          "supports": "pytest 9.2.0 collected and ran all 324 tests successfully, reporting the 5 assertion failures correctly.",
+          "against_or_unknown": "The test infrastructure detected the wrong values; it did not produce them. Already deferred in the experiment board with identical reasoning."
+        },
+        {
+          "lane_id": "owner-0:pandas",
+          "supports": "pandas 3.0.6 is imported by tangermeme/tools/fimo.py.",
+          "against_or_unknown": "_pwm_to_mapping operates on raw numpy arrays via numba JIT; no DataFrame/Series construction in the failing computation path. Already deferred."
+        },
+        {
+          "lane_id": "owner-0:torch",
+          "supports": "torch 2.16.0+cpu is imported by fimo.py.",
+          "against_or_unknown": "No torch frames appear in any of the 5 failing tracebacks. _pwm_to_mapping is pure numpy/numba. Already deferred."
+        }
+      ]
+    }
+  ]
+}
