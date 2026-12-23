@@ -1,0 +1,32 @@
+{
+  "review_id": "a841ca1cd6228ad3f4c77cad18b3e1b199636aab81cf4319e33bcd2ee301d04d",
+  "status": "experiment",
+  "reviewed_claims": ["proposal.rationale", "proposal.behavior_reviews[0].hypothesis", "proposal.behavior_reviews[0].prediction"],
+  "reviewed_actions": ["step:precache-easyocr-models", "step_order"],
+  "issues": [
+    {
+      "claim": "proposal.rationale",
+      "quote": "The Docker daemon proxy (http_proxy_configured=true, routing_verified=false) intermittently truncates large downloads through the GitHub→release-assets CDN redirect chain",
+      "action": "step:precache-easyocr-models",
+      "reason": "The precache step uses the same urllib.urlretrieve network path through the same Docker daemon proxy that caused the original truncation. If the proxy intermittently truncates downloads, the preparation download faces identical risk. The proposal does not include retry logic, integrity verification, or an alternative download mechanism distinct from the failing runtime path."
+    },
+    {
+      "claim": "proposal.behavior_reviews[0].prediction",
+      "quote": "During test execution, easyocr will find existing model files and skip the download entirely",
+      "action": "step:precache-easyocr-models",
+      "reason": "The prediction assumes the preparation download completes successfully, but the observed failure is an intermittent truncation affecting the same network route. The controller's network_context confirms routing_verified=false, meaning the proxy behavior during preparation is unproven. This is uncertainty about whether the mechanism addresses the root cause versus merely relocating the same download."
+    }
+  ],
+  "configuration_intervention": {
+    "status": "supported",
+    "action": "step:precache-easyocr-models",
+    "failure_ref": "run:0",
+    "evidence_quote": "urllib.error.ContentTooShortError: <urlopen error retrieval incomplete: got only 12614694 out of 14284936 bytes>",
+    "mechanism": "easyocr.Reader initializes by checking for existing model files in ~/.EasyOCR/model/ before initiating a network download. The precache step invokes easyocr.Reader(['en'], gpu=False, download_enabled=True) with HOME=/root during preparation, which downloads craft_mlt_25k.pth and latin_g2.pth to /root/.EasyOCR/model/. During the actual test, the same Reader initialization finds pre-existing .pth files and skips the urllib.urlretrieve download entirely, eliminating the network-dependent ContentTooShortError path.",
+    "prediction": "If the preparation-phase download of latin_g2.zip (14284936 bytes) completes without truncation, the test_cli_convert assertion result.exit_code == 0 will pass because easyocr.Reader will not invoke the download code path that triggers ContentTooShortError through the proxy."
+  },
+  "experiment": {
+    "prediction": "The precache step will attempt the same GitHub→release-assets CDN download through the Docker proxy. If it completes (14284936 bytes), test_cli_convert will skip the runtime download and pass. If the proxy truncates during preparation as well, the step's assertion 'Expected >= 2 model files' will fail and preparation will not complete, causing all tests to fail differently.",
+    "validation": "original_full_suite"
+  }
+}
