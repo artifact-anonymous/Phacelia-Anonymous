@@ -1,0 +1,607 @@
+{
+  "proposal": {
+    "rationale": "RabbitMQ 4.x rejects transient non-exclusive queue declarations with connection error 541 because the deprecated_features.permit.transient_nonexcl_queues setting defaults to false. All 52 acceptance test failures (44 blocking_adapter_test setup errors and 14 async_adapter_tests call failures) trace to this single broker configuration. The fix mounts a rabbitmq.conf enabling this deprecated feature, which is the supported mechanism per RabbitMQ 4.x documentation for backward compatibility with clients that declare transient queues.",
+    "addresses": [
+      "service_runtime:rabbitmq"
+    ],
+    "append_steps": [
+      {
+        "id": "prepare-rabbitmq-deprecated-feature-config",
+        "command": "mkdir -p /opt/env-agent-service-config && printf 'deprecated_features.permit.transient_nonexcl_queues = true\\n' > /opt/env-agent-service-config/rabbitmq.conf",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "replace_steps": [],
+    "service_updates": [
+      {
+        "name": "rabbitmq",
+        "prepared_files": [
+          {
+            "source": "/opt/env-agent-service-config/rabbitmq.conf",
+            "target": "/etc/rabbitmq/rabbitmq.conf"
+          }
+        ]
+      }
+    ],
+    "test_updates": {},
+    "dependency_updates": [],
+    "resolver_updates": [],
+    "artifact_updates": [],
+    "service_diagnoses": [
+      {
+        "name": "rabbitmq",
+        "evidence_id": "runtime:363e967e601c0cf1",
+        "reason": "RabbitMQ 4.4.2 broker rejects queue.declare for transient non-exclusive queues with ConnectionClosedByBroker error 541: 'Feature transient_nonexcl_queues is deprecated. By default, this feature is not permitted anymore.' The broker is running and accepting connections (guest authenticated successfully), but its configuration disallows the deprecated feature the tests rely on. The log explicitly recommends: deprecated_features.permit.transient_nonexcl_queues = true.",
+        "action": "configure",
+        "requirements": [
+          "Allow transient non-exclusive queue declarations via deprecated_features.permit.transient_nonexcl_queues = true in /etc/rabbitmq/rabbitmq.conf"
+        ]
+      }
+    ],
+    "service_contract_reviews": [
+      {
+        "name": "rabbitmq",
+        "image": "rabbitmq@sha256:adbc4978c0a963c7318bae4ba862473c9ed50d0383c647d27ee22de5af5e13e8",
+        "aspects": {
+          "startup": {
+            "reason": "The docker-entrypoint.sh ends with exec \"$@\" passing control to rabbitmq-server, which in turn calls start_rabbitmq_server containing exec erl -boot ${SASL_BOOT_FILE} … to launch the Erlang VM with the RabbitMQ application. Adding a rabbitmq.conf file at the standard path /etc/rabbitmq/rabbitmq.conf does not alter the entrypoint, command, or startup script; the server still reaches full boot as observed in the runtime log.",
+            "evidence": [
+              {
+                "source_id": "image_file-ecfa5d38dfd67b23",
+                "quote": "exec \"$@\""
+              },
+              {
+                "source_id": "image_file-85393acc1542b991",
+                "quote": "    exec erl \\\n        -pa \"$RABBITMQ_SERVER_CODE_PATH\" \\\n        ${RABBITMQ_START_RABBIT} \\\n        -boot \"${SASL_BOOT_FILE}\" \\"
+              }
+            ]
+          },
+          "user": {
+            "reason": "No user change is required. The image config declares user \"\" (root). The docker-entrypoint.sh demotes to the rabbitmq user via gosu before exec-ing the server script. Mounting a configuration file at /etc/rabbitmq/rabbitmq.conf does not alter the privilege model; the broker still runs as the rabbitmq user internally.",
+            "evidence": [
+              {
+                "source_id": "image_config-8daf506dd42f58b8",
+                "quote": "\"user\": \"\""
+              },
+              {
+                "source_id": "image_file-ecfa5d38dfd67b23",
+                "quote": "exec gosu rabbitmq \"$BASH_SOURCE\" \"$@\""
+              }
+            ]
+          },
+          "readiness": {
+            "reason": "TCP readiness on 5672 and 5671 is unchanged by adding a config file. The runtime log confirms the broker completes startup and binds the AMQP listener: 'started TCP listener on [::]:5672' followed by 'Server startup complete; 3 plugins started.' The image, executable, ports, and readiness probe are identical, so the previously observed readiness is preserved.",
+            "evidence": [
+              {
+                "source_id": "runtime_log-41498032d7691bf4",
+                "quote": "2026-12-15 16:23:08.321000+00:00 [info] <0.862.0> started TCP listener on [::]:5672"
+              },
+              {
+                "source_id": "runtime_log-41498032d7691bf4",
+                "quote": "2026-12-15 16:23:08.386421+00:00 [info] <0.795.0> Server startup complete; 3 plugins started."
+              },
+              {
+                "source_id": "image_file-ecfa5d38dfd67b23",
+                "quote": "exec \"$@\""
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "behavior_reviews": {
+      "reviews": [
+        {
+          "status": "planned",
+          "failure_refs": [
+            "run:0",
+            "run:1",
+            "run:2",
+            "run:3",
+            "run:5",
+            "run:6",
+            "run:7",
+            "run:8",
+            "run:9",
+            "run:11",
+            "run:13",
+            "run:14",
+            "run:15",
+            "run:16",
+            "run:17",
+            "run:18",
+            "run:19",
+            "run:20",
+            "run:21",
+            "run:22",
+            "run:23",
+            "run:25",
+            "run:26",
+            "run:28",
+            "run:29",
+            "run:30",
+            "run:31",
+            "run:33",
+            "run:34",
+            "run:36",
+            "run:37",
+            "run:38",
+            "run:39",
+            "run:40",
+            "run:42",
+            "run:43",
+            "run:44"
+          ],
+          "hypothesis": "All blocking_adapter_test setup-phase failures occur because ch.queue_declare(q_name, auto_delete=True/False) declares a transient non-exclusive queue, which RabbitMQ 4.x rejects with ConnectionClosedByBroker error 541 when deprecated_features.permit.transient_nonexcl_queues is disabled.",
+          "prediction": "Enabling the deprecated feature in rabbitmq.conf allows transient queue declarations, eliminating the 541 rejection at setup.",
+          "target_python": "/opt/venv/bin/python"
+        },
+        {
+          "status": "planned",
+          "failure_refs": [
+            "run:4",
+            "run:10",
+            "run:12",
+            "run:24",
+            "run:27",
+            "run:32",
+            "run:35",
+            "run:41"
+          ],
+          "hypothesis": "These ChannelWrongStateError('Channel is closed.') failures are cascading consequences: the initial queue_declare triggers connection close (541), then subsequent channel operations in the same test encounter the already-closed channel.",
+          "prediction": "Once the connection no longer closes at queue_declare, the channel remains open for subsequent operations.",
+          "target_python": "/opt/venv/bin/python"
+        },
+        {
+          "status": "planned",
+          "failure_refs": [
+            "run:45",
+            "run:46",
+            "run:47",
+            "run:48",
+            "run:49",
+            "run:50",
+            "run:51",
+            "run:52",
+            "run:53",
+            "run:54",
+            "run:55",
+            "run:56",
+            "run:57",
+            "run:58"
+          ],
+          "hypothesis": "async_adapter_tests TestConsumeCancel and TestBlockingNonBlockingBlockingRPCWontStall failures at call phase are caused by the same RabbitMQ 541 transient_nonexcl_queues rejection during queue setup within the async test flow.",
+          "prediction": "The enabled deprecated feature setting prevents the connection close, allowing async tests to complete their queue operations.",
+          "target_python": "/opt/venv/bin/python"
+        }
+      ]
+    },
+    "env_updates": {},
+    "dependency_replacements": [],
+    "tool_dependency_updates": [],
+    "service_hypotheses": []
+  },
+  "candidate": {
+    "python_version": "3.8",
+    "manager": "pip",
+    "rationale": "RabbitMQ 4.x rejects transient non-exclusive queue declarations with connection error 541 because the deprecated_features.permit.transient_nonexcl_queues setting defaults to false. All 52 acceptance test failures (44 blocking_adapter_test setup errors and 14 async_adapter_tests call failures) trace to this single broker configuration. The fix mounts a rabbitmq.conf enabling this deprecated feature, which is the supported mechanism per RabbitMQ 4.x documentation for backward compatibility with clients that declare transient queues.",
+    "tool_versions": {
+      "pip": "25.0.1",
+      "uv": "0.6.17",
+      "poetry": "1.8.5",
+      "pdm": "2.20.1",
+      "pipenv": "2024.4.1",
+      "hatch": "1.13.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.23.2",
+      "nox": "2024.10.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.0.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --upgrade wheel",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r test-requirements.txt",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r test-requirements.txt -e .",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '8']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.7']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=61.2'",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-rabbitmq-deprecated-feature-config",
+        "command": "mkdir -p /opt/env-agent-service-config && printf 'deprecated_features.permit.transient_nonexcl_queues = true\\n' > /opt/env-agent-service-config/rabbitmq.conf",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "nose2 -v",
+      "per_test_timeout": 300,
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true"
+      },
+      "service_network": "forwarded",
+      "services": [
+        {
+          "name": "rabbitmq",
+          "image": "rabbitmq@sha256:adbc4978c0a963c7318bae4ba862473c9ed50d0383c647d27ee22de5af5e13e8",
+          "env": {},
+          "command": [],
+          "ready": [],
+          "timeout": 600,
+          "readiness": {
+            "type": "tcp",
+            "ports": [
+              5672,
+              5671
+            ],
+            "mode": "any",
+            "source": ".:ports",
+            "confidence": "inferred"
+          },
+          "init": [],
+          "aliases": [
+            "rabbitmq"
+          ],
+          "volumes": [],
+          "ports": [
+            {
+              "listen": 5672,
+              "target": 5672
+            },
+            {
+              "listen": 5671,
+              "target": 5671
+            }
+          ],
+          "files": [],
+          "prepared_files": [
+            {
+              "source": "/opt/env-agent-service-config/rabbitmq.conf",
+              "target": "/etc/rabbitmq/rabbitmq.conf"
+            }
+          ]
+        }
+      ]
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/main.yaml: nose2 -v"
+    ]
+  },
+  "review": {
+    "review_id": "aa52101c0da0cb035c5771f0fe85b9b3b9b710dd02cd8d1540aff51c14fd3443",
+    "status": "consistent",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.service_diagnoses[0].reason",
+      "proposal.service_contract_reviews[0].aspects.startup.reason",
+      "proposal.service_contract_reviews[0].aspects.user.reason",
+      "proposal.service_contract_reviews[0].aspects.readiness.reason",
+      "proposal.behavior_reviews.reviews[0].hypothesis",
+      "proposal.behavior_reviews.reviews[0].prediction",
+      "proposal.behavior_reviews.reviews[1].hypothesis",
+      "proposal.behavior_reviews.reviews[1].prediction",
+      "proposal.behavior_reviews.reviews[2].hypothesis",
+      "proposal.behavior_reviews.reviews[2].prediction"
+    ],
+    "reviewed_actions": [
+      "step:prepare-rabbitmq-deprecated-feature-config",
+      "step_order",
+      "configuration:test"
+    ],
+    "issues": [],
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "step:prepare-rabbitmq-deprecated-feature-config",
+      "failure_ref": "run:0",
+      "evidence_quote": "operation queue.declare caused a connection exception internal_error: \"Feature `transient_nonexcl_queues` is deprecated.",
+      "mechanism": "The RabbitMQ 4.4.2 broker rejects transient non-exclusive queue declarations because deprecated_features.permit.transient_nonexcl_queues defaults to false. The prepared rabbitmq.conf file mounted at /etc/rabbitmq/rabbitmq.conf sets this to true, instructing the broker to permit the deprecated queue type at startup before any AMQP connection is accepted.",
+      "prediction": "After the config file is mounted, queue_declare with auto_delete=True/False will succeed without triggering the 541 internal_error, eliminating all 44 blocking_adapter_test setup errors and the 14 async_adapter_tests call failures that cascade from the connection close."
+    },
+    "configuration_verification": [
+      {
+        "action": "step:prepare-rabbitmq-deprecated-feature-config",
+        "unavailable": "The file /opt/env-agent-service-config/rabbitmq.conf is consumed by the RabbitMQ Erlang VM configuration loader, not by any Python application module. No safe Python reader exists for this service configuration setting."
+      }
+    ],
+    "service_interventions": [
+      {
+        "service": "rabbitmq",
+        "before_recipe_sha256": "cf41ea0b329d1072e23097ca0c659b38da9620fcfe66c75f31f002c1a97ebc17",
+        "proposed_recipe_sha256": "82cf40e70759d7d0a89d2622092310da9afd084eee1bab448dd999c7812da2ea",
+        "evidence": [
+          {
+            "evidence_id": "service-log:f4614bee1a1418a908a9",
+            "quote": "deprecated_features.permit.transient_nonexcl_queues = true"
+          },
+          {
+            "evidence_id": "service-log:06d5c00e142dfd77e551",
+            "quote": "Server startup complete; 3 plugins started."
+          },
+          {
+            "evidence_id": "image_file-ecfa5d38dfd67b23",
+            "quote": "exec \"$@\""
+          }
+        ],
+        "mechanism": "The broker's own error log explicitly recommends setting deprecated_features.permit.transient_nonexcl_queues = true in the configuration. The proposed change adds a prepared_file at the standard RabbitMQ config path /etc/rabbitmq/rabbitmq.conf containing exactly that setting. The entrypoint (docker-entrypoint.sh) and command (rabbitmq-server) are unchanged; the Erlang VM reads the mounted file at startup before binding the AMQP listener, so no script modification or restart is needed.",
+        "prediction": "The unchanged nose2 -v test suite will execute all 1193 collected tests. The 44 blocking_adapter_test setup errors caused by ConnectionClosedByBroker 541, the 14 cascading ChannelWrongStateError failures, and the 14 async_adapter_tests call-phase AssertionErrors from the same connection close will all resolve, with the remaining 1084 previously-passing tests unaffected."
+      }
+    ]
+  },
+  "review_id": "aa52101c0da0cb035c5771f0fe85b9b3b9b710dd02cd8d1540aff51c14fd3443",
+  "correction": {
+    "path": "/configuration_intervention/evidence_quote",
+    "failure": "non_exact_failure_quote",
+    "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+    "failure_ref": "run:0",
+    "exact_texts": [
+      "Traceback (most recent call last):",
+      "File \"/workspace/tests/acceptance/blocking_adapter_test.py\", line 2186, in test",
+      "ch.queue_declare(q_name)"
+    ],
+    "errors": [
+      {
+        "path": "/configuration_intervention/evidence_quote",
+        "failure": "non_exact_failure_quote",
+        "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+        "failure_ref": "run:0",
+        "exact_texts": [
+          "Traceback (most recent call last):",
+          "File \"/workspace/tests/acceptance/blocking_adapter_test.py\", line 2186, in test",
+          "ch.queue_declare(q_name)"
+        ]
+      }
+    ],
+    "review_id": "aa52101c0da0cb035c5771f0fe85b9b3b9b710dd02cd8d1540aff51c14fd3443",
+    "required_provider_obligation_ids": [],
+    "required_branch_record_ids": [],
+    "allowed_changed_actions": [
+      "configuration:test",
+      "step:prepare-rabbitmq-deprecated-feature-config",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:bootstrap-pip",
+      "retained:ci-test-prereq-01",
+      "retained:ci-test-prereq-02",
+      "retained:configure-debian-https",
+      "retained:controller-artifact-tools",
+      "retained:controller-ensure-pytest",
+      "retained:controller-verify-python",
+      "retained:create-project-env",
+      "retained:install-project",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-build-wheels",
+      "retained:prepare-native-build-prerequisites"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "68babb20d723ae0eb3e745e02f7c689b07da81adf9527b957945144f70f07d38",
+      "candidate_plan_sha256": "aeca9faced386b7b26c4fe41648ee5e97f651b961284c1575143f1bed942a2b4",
+      "proposal_sha256": "bcd73b00064c2ddfad2b364d540452669f578d962e27d69a48102c43dfa4ef9f"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "aa52101c0da0cb035c5771f0fe85b9b3b9b710dd02cd8d1540aff51c14fd3443",
+      "status": "consistent",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.service_diagnoses[0].reason",
+        "proposal.service_contract_reviews[0].aspects.startup.reason",
+        "proposal.service_contract_reviews[0].aspects.user.reason",
+        "proposal.service_contract_reviews[0].aspects.readiness.reason",
+        "proposal.behavior_reviews.reviews[0].hypothesis",
+        "proposal.behavior_reviews.reviews[0].prediction",
+        "proposal.behavior_reviews.reviews[1].hypothesis",
+        "proposal.behavior_reviews.reviews[1].prediction",
+        "proposal.behavior_reviews.reviews[2].hypothesis",
+        "proposal.behavior_reviews.reviews[2].prediction"
+      ],
+      "reviewed_actions": [
+        "step:prepare-rabbitmq-deprecated-feature-config",
+        "step_order",
+        "configuration:test"
+      ],
+      "issues": [],
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "step:prepare-rabbitmq-deprecated-feature-config",
+        "failure_ref": "run:0",
+        "evidence_quote": "operation queue.declare caused a connection exception internal_error: \"Feature `transient_nonexcl_queues` is deprecated.",
+        "mechanism": "The RabbitMQ 4.4.2 broker rejects transient non-exclusive queue declarations because deprecated_features.permit.transient_nonexcl_queues defaults to false. The prepared rabbitmq.conf file mounted at /etc/rabbitmq/rabbitmq.conf sets this to true, instructing the broker to permit the deprecated queue type at startup before any AMQP connection is accepted.",
+        "prediction": "After the config file is mounted, queue_declare with auto_delete=True/False will succeed without triggering the 541 internal_error, eliminating all 44 blocking_adapter_test setup errors and the 14 async_adapter_tests call failures that cascade from the connection close."
+      },
+      "configuration_verification": [
+        {
+          "action": "step:prepare-rabbitmq-deprecated-feature-config",
+          "unavailable": "The file /opt/env-agent-service-config/rabbitmq.conf is consumed by the RabbitMQ Erlang VM configuration loader, not by any Python application module. No safe Python reader exists for this service configuration setting."
+        }
+      ],
+      "service_interventions": [
+        {
+          "service": "rabbitmq",
+          "before_recipe_sha256": "cf41ea0b329d1072e23097ca0c659b38da9620fcfe66c75f31f002c1a97ebc17",
+          "proposed_recipe_sha256": "82cf40e70759d7d0a89d2622092310da9afd084eee1bab448dd999c7812da2ea",
+          "evidence": [
+            {
+              "evidence_id": "service-log:f4614bee1a1418a908a9",
+              "quote": "deprecated_features.permit.transient_nonexcl_queues = true"
+            },
+            {
+              "evidence_id": "service-log:06d5c00e142dfd77e551",
+              "quote": "Server startup complete; 3 plugins started."
+            },
+            {
+              "evidence_id": "image_file-ecfa5d38dfd67b23",
+              "quote": "exec \"$@\""
+            }
+          ],
+          "mechanism": "The broker's own error log explicitly recommends setting deprecated_features.permit.transient_nonexcl_queues = true in the configuration. The proposed change adds a prepared_file at the standard RabbitMQ config path /etc/rabbitmq/rabbitmq.conf containing exactly that setting. The entrypoint (docker-entrypoint.sh) and command (rabbitmq-server) are unchanged; the Erlang VM reads the mounted file at startup before binding the AMQP listener, so no script modification or restart is needed.",
+          "prediction": "The unchanged nose2 -v test suite will execute all 1193 collected tests. The 44 blocking_adapter_test setup errors caused by ConnectionClosedByBroker 541, the 14 cascading ChannelWrongStateError failures, and the 14 async_adapter_tests call-phase AssertionErrors from the same connection close will all resolve, with the remaining 1084 previously-passing tests unaffected."
+        }
+      ]
+    },
+    "correction": {
+      "path": "/configuration_intervention/evidence_quote",
+      "failure": "non_exact_failure_quote",
+      "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+      "failure_ref": "run:0",
+      "exact_texts": [
+        "Traceback (most recent call last):",
+        "File \"/workspace/tests/acceptance/blocking_adapter_test.py\", line 2186, in test",
+        "ch.queue_declare(q_name)"
+      ],
+      "errors": [
+        {
+          "path": "/configuration_intervention/evidence_quote",
+          "failure": "non_exact_failure_quote",
+          "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+          "failure_ref": "run:0",
+          "exact_texts": [
+            "Traceback (most recent call last):",
+            "File \"/workspace/tests/acceptance/blocking_adapter_test.py\", line 2186, in test",
+            "ch.queue_declare(q_name)"
+          ]
+        }
+      ],
+      "review_id": "aa52101c0da0cb035c5771f0fe85b9b3b9b710dd02cd8d1540aff51c14fd3443",
+      "required_provider_obligation_ids": [],
+      "required_branch_record_ids": [],
+      "allowed_changed_actions": [
+        "configuration:test",
+        "step:prepare-rabbitmq-deprecated-feature-config",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:bootstrap-pip",
+        "retained:ci-test-prereq-01",
+        "retained:ci-test-prereq-02",
+        "retained:configure-debian-https",
+        "retained:controller-artifact-tools",
+        "retained:controller-ensure-pytest",
+        "retained:controller-verify-python",
+        "retained:create-project-env",
+        "retained:install-project",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-build-wheels",
+        "retained:prepare-native-build-prerequisites"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "configuration_intervention: Configuration intervention requires exact observed evidence, mechanism and prediction",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "aa52101c0da0cb035c5771f0fe85b9b3b9b710dd02cd8d1540aff51c14fd3443",
+        "error": "configuration_intervention: Configuration intervention requires exact observed evidence, mechanism and prediction",
+        "paths": [
+          "/configuration_intervention/evidence_quote"
+        ]
+      }
+    ],
+    "review_id": "aa52101c0da0cb035c5771f0fe85b9b3b9b710dd02cd8d1540aff51c14fd3443",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}
