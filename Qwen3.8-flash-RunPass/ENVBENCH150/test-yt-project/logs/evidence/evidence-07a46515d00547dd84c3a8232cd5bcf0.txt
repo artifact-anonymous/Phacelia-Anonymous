@@ -1,0 +1,560 @@
+{
+  "proposal": {
+    "python_version": "3.9",
+    "manager": "pip",
+    "rationale": "Current plan (a8de4476) passes 717/762 with 3 failures: (run:0) astropy missing for docs/usage.rst doctest, (run:1) numpy 2.0.2 changes argsort to return unyt_array breaking doctest expecting plain indices, (run:2) sympy 1.14.0 breaks Unit('dB')**1 equality assertion. Additionally matplotlib/dask/pint are absent causing 42 skips. The rejected branch (a4543d28) installed all optional deps but failed collection because matplotlib pulled pyparsing 3.3.3 whose deprecated oneOf triggers a warning promoted to error by pyproject.toml filterwarnings=error. Repair: pin numpy==1.26.4 (last release before checkout, fixes argsort), sympy<1.14 (avoids dB**1 regression), pyparsing<3.2.0 (avoids matplotlib collection warning-as-error), and install astropy/matplotlib/dask/pint.",
+    "warnings": [
+      "sympy<1.14 is constrained from observed test_bel_neper regression; repository only requires sympy>=1.7 so 1.13.x remains within bounds",
+      "pyparsing<3.2.0 avoids the oneOf deprecation warning that pyproject.toml filterwarnings=error would promote to collection failure",
+      "numpy 1.26.4 was current at checkout date 2024-06-03 and satisfies unyt>=1.19.3,<3.0"
+    ],
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "version-source-git"
+        ]
+      },
+      {
+        "id": "controller-version-source",
+        "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': 'a3b5f42e1e52121c7a90cb527a37902a63d6072270bd6e52d6dd10b707e177ab', 'commit': 'c4220c71e80741a58ca83c561b2440b854bc69ef'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "version-source-git"
+        ],
+        "provides": [
+          "version-source-ready"
+        ]
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pytest pytest-doctestplus",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '9']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.9']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=61.2' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools_scm[toml]>=7.0.1'",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-docutils-for-doctest",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install docutils",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-optional-test-deps",
+        "command": "mkdir -p /opt/constraints && cat > /opt/constraints/pins.txt <<'EOF'\nnumpy==1.26.4\nsympy<1.14\npyparsing<3.2.0\nEOF\n/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -c /opt/constraints/pins.txt numpy sympy astropy 'matplotlib>=3.0,!=3.5.0' 'dask[array,diagnostics]' pint",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [],
+      "imports": [],
+      "runner": "command",
+      "command": "pytest --doctest-modules --doctest-rst --doctest-plus",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "tool_versions": {
+      "pip": "25.1.1",
+      "pytest": "8.3.5"
+    }
+  },
+  "candidate": {
+    "python_version": "3.9",
+    "manager": "pip",
+    "rationale": "Current plan (a8de4476) passes 717/762 with 3 failures: (run:0) astropy missing for docs/usage.rst doctest, (run:1) numpy 2.0.2 changes argsort to return unyt_array breaking doctest expecting plain indices, (run:2) sympy 1.14.0 breaks Unit('dB')**1 equality assertion. Additionally matplotlib/dask/pint are absent causing 42 skips. The rejected branch (a4543d28) installed all optional deps but failed collection because matplotlib pulled pyparsing 3.3.3 whose deprecated oneOf triggers a warning promoted to error by pyproject.toml filterwarnings=error. Repair: pin numpy==1.26.4 (last release before checkout, fixes argsort), sympy<1.14 (avoids dB**1 regression), pyparsing<3.2.0 (avoids matplotlib collection warning-as-error), and install astropy/matplotlib/dask/pint.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "pytest": "8.3.5"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "version-source-git"
+        ]
+      },
+      {
+        "id": "controller-version-source",
+        "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': 'a3b5f42e1e52121c7a90cb527a37902a63d6072270bd6e52d6dd10b707e177ab', 'commit': 'c4220c71e80741a58ca83c561b2440b854bc69ef'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "version-source-git"
+        ],
+        "provides": [
+          "version-source-ready"
+        ]
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pytest pytest-doctestplus",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '9']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.9']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=61.2' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools_scm[toml]>=7.0.1'",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-docutils-for-doctest",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install docutils",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-optional-test-deps",
+        "command": "mkdir -p /opt/constraints && cat > /opt/constraints/pins.txt <<'EOF'\nnumpy==1.26.4\nsympy<1.14\npyparsing<3.2.0\nEOF\n/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -c /opt/constraints/pins.txt numpy sympy astropy 'matplotlib>=3.0,!=3.5.0' 'dask[array,diagnostics]' pint",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [],
+      "imports": [],
+      "runner": "command",
+      "command": "pytest --doctest-modules --doctest-rst --doctest-plus",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": [
+      "sympy<1.14 is constrained from observed test_bel_neper regression; repository only requires sympy>=1.7 so 1.13.x remains within bounds",
+      "pyparsing<3.2.0 avoids the oneOf deprecation warning that pyproject.toml filterwarnings=error would promote to collection failure",
+      "numpy 1.26.4 was current at checkout date 2024-06-03 and satisfies unyt>=1.19.3,<3.0"
+    ]
+  },
+  "review": {
+    "review_id": "3fad91be8fb1a34c10991157524b5f8b0d8776de71a9136fe391b441c9f2e2d2",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale"
+    ],
+    "reviewed_actions": [
+      "step:install-optional-test-deps",
+      "step_order",
+      "configuration:tool_versions"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.rationale",
+        "quote": "pyparsing<3.2.0 (avoids matplotlib collection warning-as-error)",
+        "action": "step:install-optional-test-deps",
+        "reason": "The rejected candidate showed pyparsing 3.3.3 triggering PyparsingDeprecationWarning from matplotlib's oneOf() call. The pyparsing source excerpt marks the deprecation as introduced in 3.0.0, so versions in [3.0.0, 3.2.0) may still emit the warning and cause the same collection error. Whether 3.1.x avoids the warning-as-error mechanism is untested; the original suite will reveal if this constraint is sufficient."
+      }
+    ],
+    "experiment": {
+      "prediction": "Installing astropy/matplotlib/dask/pint eliminates the 42 skips and the run:0 astropy doctest failure. numpy==1.26.4 restores argsort returning a plain ndarray (run:1), sympy<1.14 restores Unit('dB')**1 equality (run:2), and pyparsing<3.2.0 avoids the collection error that killed the rejected candidate. Remaining uncertainty: if pyparsing 3.1.x still emits the oneOf deprecation warning promoted by filterwarnings=error, matplotlib collection will re-fail, causing the same 2-error interruption observed with 3.3.3.",
+      "validation": "original_full_suite"
+    },
+    "causal_assessment": {
+      "providers": [
+        {
+          "obligation_id": "2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6",
+          "action": "step:install-optional-test-deps",
+          "mechanism": "supply_provider",
+          "consumer_identity": "docs/usage.rst doctest at line 847 imports 'from astropy.units import km', requiring the astropy.units submodule providing Quantity-compatible unit symbols",
+          "provider_identity": "The astropy distribution on PyPI (release 6.0.1, requires_python>=3.9) provides the astropy package namespace including astropy.units; the action installs astropy into /opt/venv/bin/python",
+          "reason": "The executed traceback shows ModuleNotFoundError for astropy in the doctest within /opt/venv/bin/python. The search_path at failure includes /opt/venv/lib/python3.9/site-packages. Installing astropy places its package tree there, restoring the astropy.units namespace. The rejected candidate confirmed astropy 6.0.1 installs successfully in this interpreter.",
+          "consumer_evidence": [
+            {
+              "evidence_id": "consumer:2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6",
+              "quote": "UNEXPECTED EXCEPTION: ModuleNotFoundError(\"No module named 'astropy'\")"
+            }
+          ],
+          "provider_evidence": [
+            {
+              "evidence_id": "903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+              "quote": "\"release\": {\"development_release\": false, \"prerelease\": false, \"requires_python\": [\">=3.9\"], \"uploaded\": \"2024-03-26T18:28:36.897197Z\", \"version\": \"6.0.1\"}"
+            }
+          ]
+        }
+      ],
+      "branches": []
+    },
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "step:install-optional-test-deps",
+      "failure_ref": "run:0",
+      "evidence_quote": "ModuleNotFoundError(\"No module named 'astropy'\")",
+      "mechanism": "The pip install command with constraints installs astropy into /opt/venv/bin/python's site-packages, which is in the observed search_path at failure, restoring the astropy.units namespace that docs/usage.rst line 847 imports via 'from astropy.units import km'",
+      "prediction": "The docs/usage.rst doctest at line 847 will successfully import astropy.units and no longer raise ModuleNotFoundError, allowing the astropy interop doctest to pass"
+    }
+  },
+  "review_id": "3fad91be8fb1a34c10991157524b5f8b0d8776de71a9136fe391b441c9f2e2d2",
+  "correction": {
+    "path": "/causal_assessment/providers/0/provider_evidence/0",
+    "failure": "role_or_owner_unavailable",
+    "message": "invalid citation (role_or_owner_unavailable) for 903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+    "evidence_id": "903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+    "allowed_roles": [
+      "provider"
+    ],
+    "required_role": "provider",
+    "environment": "/opt/venv/bin/python",
+    "quote_length": 155,
+    "max_quote_length": 4000,
+    "available_roles": [
+      "intervention"
+    ],
+    "valid_text_indices": [],
+    "exact_texts": [],
+    "errors": [
+      {
+        "path": "/causal_assessment/providers/0/provider_evidence/0",
+        "failure": "role_or_owner_unavailable",
+        "message": "invalid citation (role_or_owner_unavailable) for 903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+        "evidence_id": "903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_role": "provider",
+        "environment": "/opt/venv/bin/python",
+        "quote_length": 155,
+        "max_quote_length": 4000,
+        "available_roles": [
+          "intervention"
+        ],
+        "valid_text_indices": [],
+        "exact_texts": []
+      },
+      {
+        "path": "/causal_assessment/providers/0/provider_evidence",
+        "failure": "missing_required_evidence_role",
+        "message": "requires exact owner-bound provider evidence",
+        "environment": "/opt/venv/bin/python",
+        "missing_roles": [
+          "provider"
+        ],
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_roles": [
+          "provider"
+        ],
+        "min_citations": 1,
+        "max_citations": 4
+      }
+    ],
+    "review_id": "3fad91be8fb1a34c10991157524b5f8b0d8776de71a9136fe391b441c9f2e2d2",
+    "required_provider_obligation_ids": [
+      "2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6"
+    ],
+    "required_branch_record_ids": [],
+    "allowed_changed_actions": [
+      "step:install-optional-test-deps",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:bootstrap-pip",
+      "retained:ci-test-prereq-01",
+      "retained:configure-debian-https",
+      "retained:controller-ensure-pytest",
+      "retained:controller-verify-python",
+      "retained:controller-version-source",
+      "retained:create-project-env",
+      "retained:install-docutils-for-doctest",
+      "retained:install-evidence-system-tools",
+      "retained:install-project",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-build-wheels",
+      "retained:prepare-native-build-prerequisites"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "a8de4476f658ba4f3bbd324b7a42f7940632f310a59d8f96e0892ec014f5a62a",
+      "candidate_plan_sha256": "91f5026918347971be2b407714ddebc5e9727e82b11e146ad8daab47e4833f5b",
+      "proposal_sha256": "8da34700be0c118012b52718d73565344e3f245709b5be06cb3ca08edb2dd5e7"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "3fad91be8fb1a34c10991157524b5f8b0d8776de71a9136fe391b441c9f2e2d2",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale"
+      ],
+      "reviewed_actions": [
+        "step:install-optional-test-deps",
+        "step_order",
+        "configuration:tool_versions"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.rationale",
+          "quote": "pyparsing<3.2.0 (avoids matplotlib collection warning-as-error)",
+          "action": "step:install-optional-test-deps",
+          "reason": "The rejected candidate showed pyparsing 3.3.3 triggering PyparsingDeprecationWarning from matplotlib's oneOf() call. The pyparsing source excerpt marks the deprecation as introduced in 3.0.0, so versions in [3.0.0, 3.2.0) may still emit the warning and cause the same collection error. Whether 3.1.x avoids the warning-as-error mechanism is untested; the original suite will reveal if this constraint is sufficient."
+        }
+      ],
+      "experiment": {
+        "prediction": "Installing astropy/matplotlib/dask/pint eliminates the 42 skips and the run:0 astropy doctest failure. numpy==1.26.4 restores argsort returning a plain ndarray (run:1), sympy<1.14 restores Unit('dB')**1 equality (run:2), and pyparsing<3.2.0 avoids the collection error that killed the rejected candidate. Remaining uncertainty: if pyparsing 3.1.x still emits the oneOf deprecation warning promoted by filterwarnings=error, matplotlib collection will re-fail, causing the same 2-error interruption observed with 3.3.3.",
+        "validation": "original_full_suite"
+      },
+      "causal_assessment": {
+        "providers": [
+          {
+            "obligation_id": "2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6",
+            "action": "step:install-optional-test-deps",
+            "mechanism": "supply_provider",
+            "consumer_identity": "docs/usage.rst doctest at line 847 imports 'from astropy.units import km', requiring the astropy.units submodule providing Quantity-compatible unit symbols",
+            "provider_identity": "The astropy distribution on PyPI (release 6.0.1, requires_python>=3.9) provides the astropy package namespace including astropy.units; the action installs astropy into /opt/venv/bin/python",
+            "reason": "The executed traceback shows ModuleNotFoundError for astropy in the doctest within /opt/venv/bin/python. The search_path at failure includes /opt/venv/lib/python3.9/site-packages. Installing astropy places its package tree there, restoring the astropy.units namespace. The rejected candidate confirmed astropy 6.0.1 installs successfully in this interpreter.",
+            "consumer_evidence": [
+              {
+                "evidence_id": "consumer:2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6",
+                "quote": "UNEXPECTED EXCEPTION: ModuleNotFoundError(\"No module named 'astropy'\")"
+              }
+            ],
+            "provider_evidence": [
+              {
+                "evidence_id": "903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+                "quote": "\"release\": {\"development_release\": false, \"prerelease\": false, \"requires_python\": [\">=3.9\"], \"uploaded\": \"2024-03-26T18:28:36.897197Z\", \"version\": \"6.0.1\"}"
+              }
+            ]
+          }
+        ],
+        "branches": []
+      },
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "step:install-optional-test-deps",
+        "failure_ref": "run:0",
+        "evidence_quote": "ModuleNotFoundError(\"No module named 'astropy'\")",
+        "mechanism": "The pip install command with constraints installs astropy into /opt/venv/bin/python's site-packages, which is in the observed search_path at failure, restoring the astropy.units namespace that docs/usage.rst line 847 imports via 'from astropy.units import km'",
+        "prediction": "The docs/usage.rst doctest at line 847 will successfully import astropy.units and no longer raise ModuleNotFoundError, allowing the astropy interop doctest to pass"
+      }
+    },
+    "correction": {
+      "path": "/causal_assessment/providers/0/provider_evidence/0",
+      "failure": "role_or_owner_unavailable",
+      "message": "invalid citation (role_or_owner_unavailable) for 903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+      "evidence_id": "903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+      "allowed_roles": [
+        "provider"
+      ],
+      "required_role": "provider",
+      "environment": "/opt/venv/bin/python",
+      "quote_length": 155,
+      "max_quote_length": 4000,
+      "available_roles": [
+        "intervention"
+      ],
+      "valid_text_indices": [],
+      "exact_texts": [],
+      "errors": [
+        {
+          "path": "/causal_assessment/providers/0/provider_evidence/0",
+          "failure": "role_or_owner_unavailable",
+          "message": "invalid citation (role_or_owner_unavailable) for 903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+          "evidence_id": "903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_role": "provider",
+          "environment": "/opt/venv/bin/python",
+          "quote_length": 155,
+          "max_quote_length": 4000,
+          "available_roles": [
+            "intervention"
+          ],
+          "valid_text_indices": [],
+          "exact_texts": []
+        },
+        {
+          "path": "/causal_assessment/providers/0/provider_evidence",
+          "failure": "missing_required_evidence_role",
+          "message": "requires exact owner-bound provider evidence",
+          "environment": "/opt/venv/bin/python",
+          "missing_roles": [
+            "provider"
+          ],
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_roles": [
+            "provider"
+          ],
+          "min_citations": 1,
+          "max_citations": 4
+        }
+      ],
+      "review_id": "3fad91be8fb1a34c10991157524b5f8b0d8776de71a9136fe391b441c9f2e2d2",
+      "required_provider_obligation_ids": [
+        "2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6"
+      ],
+      "required_branch_record_ids": [],
+      "allowed_changed_actions": [
+        "step:install-optional-test-deps",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:bootstrap-pip",
+        "retained:ci-test-prereq-01",
+        "retained:configure-debian-https",
+        "retained:controller-ensure-pytest",
+        "retained:controller-verify-python",
+        "retained:controller-version-source",
+        "retained:create-project-env",
+        "retained:install-docutils-for-doctest",
+        "retained:install-evidence-system-tools",
+        "retained:install-project",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-build-wheels",
+        "retained:prepare-native-build-prerequisites"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "causal_assessment: invalid citation (role_or_owner_unavailable) for 903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199 (2 errors; correct all listed paths)",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "3fad91be8fb1a34c10991157524b5f8b0d8776de71a9136fe391b441c9f2e2d2",
+        "error": "causal_assessment: invalid citation (role_or_owner_unavailable) for 903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199 (2 errors; correct all listed paths)",
+        "paths": [
+          "/causal_assessment/providers/0/provider_evidence/0",
+          "/causal_assessment/providers/0/provider_evidence"
+        ]
+      }
+    ],
+    "review_id": "3fad91be8fb1a34c10991157524b5f8b0d8776de71a9136fe391b441c9f2e2d2",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}

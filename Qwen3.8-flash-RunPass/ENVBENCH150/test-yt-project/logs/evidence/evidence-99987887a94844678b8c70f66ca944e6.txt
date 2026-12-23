@@ -1,0 +1,612 @@
+{
+  "lanes": [
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:numpy",
+      "kind": "single_provider",
+      "packages": [
+        "numpy"
+      ]
+    },
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:packaging",
+      "kind": "single_provider",
+      "packages": [
+        "packaging"
+      ]
+    },
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:sympy",
+      "kind": "single_provider",
+      "packages": [
+        "sympy"
+      ]
+    },
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:pytest",
+      "kind": "single_provider",
+      "packages": [
+        "pytest"
+      ]
+    },
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:mpmath",
+      "kind": "single_provider",
+      "packages": [
+        "mpmath"
+      ]
+    },
+    {
+      "python": "/opt/venv/bin/python",
+      "resolver_ids": [],
+      "id": "owner-0:coupled",
+      "kind": "coupled_providers",
+      "packages": [
+        "exceptiongroup",
+        "iniconfig",
+        "mpmath",
+        "numpy",
+        "packaging",
+        "pip",
+        "pluggy",
+        "pygments",
+        "pytest",
+        "pytest-doctestplus",
+        "setuptools",
+        "sympy",
+        "tomli",
+        "typing-extensions",
+        "unyt"
+      ],
+      "focus_packages": [
+        "numpy",
+        "packaging",
+        "sympy",
+        "pytest",
+        "mpmath"
+      ]
+    }
+  ],
+  "diagnosis": {
+    "groups": [
+      {
+        "behavior_id": "behavior:780f49da21657be9",
+        "intentional_error_input": "docs/usage.rst line 847 executes `from astropy.units import km` as an unguarded doctest. Expected: either skip when astropy absent, or succeed when installed. CI tox.ini lists astropy as a test dependency.",
+        "causal_chain": "unyt/tests/test_units.py and docs/usage.rst (repository_import_research_lead) -> pytest --doctest-rst collects docs/usage.rst -> doctest at line 847 imports astropy -> ModuleNotFoundError because astropy is absent from /opt/venv -> pytest reports test failure (no skip guard). The observed environment packages list confirms astropy is not installed.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:numpy",
+            "supports": "None - astropy absence is independent of numpy version.",
+            "against_or_unknown": "No evidence linking astropy import to numpy behavior."
+          },
+          {
+            "lane_id": "owner-0:coupled",
+            "supports": "None directly. The coupled set does not include astropy.",
+            "against_or_unknown": "Unknown whether any coupled provider constrains astropy availability."
+          }
+        ]
+      },
+      {
+        "behavior_id": "behavior:b1495a3db1272a22",
+        "intentional_error_input": "Doctest unyt/array.py line 1257: `np.argsort([3,8,7]*km)` expected to print `[0 2 1]`. The test_array_functions.py NOOP_FUNCTIONS comment confirms argsort 'returns pure numbers'. Actual output `[0 2 1] km` preserves units via dispatch.",
+        "causal_chain": "numpy 2.0.2 (installed, within repo constraint numpy<3.0,>=1.19.3) -> np.argsort now participates in __array_function__ protocol (NEP 18 extended in 2.0) -> unyt_array.__array_function__ dispatches -> unyt/_array_functions.py wraps the ndarray return in unyt_array preserving original units 'km' -> print outputs `[0 2 1] km` -> doctest expects `[0 2 1]` -> DocTestFailure. Downgrading numpy to 1.26.4 (within repo constraint) would avoid the argsort __array_function__ dispatch because numpy < 2.0 did not route argsort through that protocol for subclass dispatch in this code path.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:numpy",
+            "supports": "numpy 2.0 release notes and NEP 18 expansion document argsort participating in __array_function__ dispatch in 2.0+. The repo constraint numpy>=1.19.3,<3.0 permits 1.26.4. test_array_functions.py explicitly whitelists np.argsort in NOOP_FUNCTIONS ('returns pure numbers'), confirming the expected behavior matches numpy <2.0 semantics.",
+            "against_or_unknown": "Could not fetch numpy 1.26.4 release metadata (JSONDecodeError on dependency_releases for version 1.26.4). The exact commit of unyt (c4220c71e80741a58ca83c561b2440b854bc69ef, 2024-06-03) predates numpy 2.0 stable release (2024-06-16), suggesting CI was green with numpy <2.0 at that date."
+          },
+          {
+            "lane_id": "owner-0:pytest-doctestplus",
+            "supports": "None - pytest-doctestplus 1.6.0 faithfully reports the doctest mismatch. The assertion itself is correct.",
+            "against_or_unknown": "No evidence pytest-doctestplus contributes to the behavior."
+          },
+          {
+            "lane_id": "owner-0:coupled",
+            "supports": "numpy 1.26.4 in the coupled set would fix this failure. Other coupled packages (sympy, pytest) are unrelated to argsort dispatch.",
+            "against_or_unknown": "Whether sympy or mpmath changes interact with argsort dispatch is unknown but unlikely given the direct numpy protocol mechanism."
+          }
+        ]
+      },
+      {
+        "behavior_id": "behavior:5caa19c0adc7ba09",
+        "intentional_error_input": "test_bel_neper line 846: `assert Unit(\"dB\") ** 1 == Unit(\"dB\")`. Expected: identity exponentiation is a no-op. Actual: InvalidUnitOperation raised at unit_object.py:471.",
+        "causal_chain": "sympy 1.14.0 (installed, within repo constraint sympy>=1.7) -> unit_object.__pow__ guard logic at line 471 checks the exponent type/value using sympy comparison primitives (source_query: 'Rational') -> sympy 1.14 changed Rational representation or comparison semantics causing the identity check (`p == 1` or `p == Rational(1,1)`) to fail for int 1 or to classify it as invalid -> raises InvalidUnitOperation(f\"Tried to raise '{self}' to power '{p}'\"). Alternative: numpy 2.0.2 int scalar comparison with sympy object changed, causing the same guard to misfire. The upstream_investigation targets sympy 1.14.0 for this failure with source_query 'Rational', and the checkout catalog for sympy before 2024-06-03 is unavailable (JSONDecodeError). The coupled lane includes both numpy and sympy, making a joint downgrade the natural experiment.",
+        "alternatives": [
+          {
+            "lane_id": "owner-0:sympy",
+            "supports": "upstream_investigation targets sympy for run:2 with source_queries={'sympy':'Rational'} and caller 'unyt/unit_object.py'. sympy 1.14 is the latest installed; the checkout (2024-06-03) predates sympy 1.14 (uploaded after that date). sympy 1.13 or earlier would be available at checkout time and within constraint sympy>=1.7. mpmath 1.3.0 is sympy's dependency and may also interact.",
+            "against_or_unknown": "Could not fetch sympy release catalog (JSONDecodeError). Cannot confirm which sympy version changed the Rational/int comparison path without reading unit_object.py __pow__ source. No executed experiment disproves this."
+          },
+          {
+            "lane_id": "owner-0:numpy",
+            "supports": "numpy 2.0.2 changed integer scalar representations; the test uses literal `1` (Python int) but unit_object may compare with sympy objects where numpy int64 differs. The upstream_investigation also lists numpy for run:2.",
+            "against_or_unknown": "The power argument is a Python int literal in the test, not a numpy scalar. Less likely to be the direct cause unless __pow__ internally converts. Cannot discriminate without reading unit_object.py line 471 logic."
+          },
+          {
+            "lane_id": "owner-0:coupled",
+            "supports": "A joint downgrade of numpy to 1.26.4 AND sympy to a pre-1.14 version (e.g., 1.12.1 available before 2024-06-03) within the coupled lane would address both run:1 and run:2 simultaneously. pytest constraint (>=4.6 from pytest-doctestplus) and other coupled deps remain compatible.",
+            "against_or_unknown": "Unknown which single provider (numpy vs sympy) is the root cause of run:2. The coupled lane is the only way to test both without isolation. The checkout's CI (tox.ini py39 env) ran with whatever versions pip resolved at that date, likely numpy 1.x and sympy <1.14."
+          },
+          {
+            "lane_id": "owner-0:mpmath",
+            "supports": "mpmath 1.3.0 is sympy's arithmetic backend; a change in mpmath could affect sympy Rational comparisons.",
+            "against_or_unknown": "mpmath 1.3.0 < 1.4 constraint from sympy>=1.14; no evidence mpmath changed independently. Less direct than sympy itself."
+          }
+        ]
+      }
+    ]
+  },
+  "candidates": [
+    {
+      "lane_id": "owner-0:numpy",
+      "id": "experiment:6011b0efb34aa108",
+      "status": "compiled",
+      "reason": "numpy 2.0.2 changed __array_function__ dispatch so np.argsort preserves unit type on a unyt_array, producing '[0 2 1] km' instead of plain '[0 2 1]' in the argsort doctest (run:1). numpy 1.26.4 (uploaded 2024-02-05, within repo constraint >=1.19.3,<3.0, requires_python >=3.9 matching target 3.9.25) predates the 2.0 dispatch changes and should return a plain ndarray of indices. The same numpy return-type change may also affect the sympy Integer comparison path in Unit.__pow__ for logarithmic units (run:2), since numpy 2.x altered scalar coercion semantics.",
+      "proposal": {
+        "lane_id": "owner-0:numpy",
+        "status": "proposed",
+        "addresses": [
+          "unclassified_failure"
+        ],
+        "reason": "numpy 2.0.2 changed __array_function__ dispatch so np.argsort preserves unit type on a unyt_array, producing '[0 2 1] km' instead of plain '[0 2 1]' in the argsort doctest (run:1). numpy 1.26.4 (uploaded 2024-02-05, within repo constraint >=1.19.3,<3.0, requires_python >=3.9 matching target 3.9.25) predates the 2.0 dispatch changes and should return a plain ndarray of indices. The same numpy return-type change may also affect the sympy Integer comparison path in Unit.__pow__ for logarithmic units (run:2), since numpy 2.x altered scalar coercion semantics.",
+        "dependency_updates": [
+          {
+            "python": "/opt/venv/bin/python",
+            "requirements": [
+              "numpy==1.26.4"
+            ]
+          }
+        ],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:b1495a3db1272a22",
+            "status": "planned",
+            "failure_refs": [
+              "run:1"
+            ],
+            "hypothesis": "numpy>=2.0 routes np.argsort through __array_function__ on unyt_array, returning a unit-bearing ndarray. Reverting to 1.26.4 restores the C-level argsort that returns plain int indices without unit propagation.",
+            "prediction": "The doctest `print(np.argsort(data))` outputs `[0 2 1]` without trailing units, resolving the DocTestFailure at unyt/array.py:1257.",
+            "target_python": "/opt/venv/bin/python"
+          },
+          {
+            "behavior_id": "behavior:5caa19c0adc7ba09",
+            "status": "planned",
+            "failure_refs": [
+              "run:2"
+            ],
+            "hypothesis": "numpy 2.x scalar/return-type changes affect how the int literal `1` is received in Unit.__pow__ before sympy comparison, causing the logarithmic-unit guard to treat p==1 as an invalid exponent. Reverting numpy may restore the pre-2.0 comparison semantics.",
+            "prediction": "If the guard at unit_object.py:471 checks `p == 1` using numpy-dependent coercion, numpy 1.26.4 restores the identity power path and Unit('dB')**1 no longer raises InvalidUnitOperation.",
+            "target_python": "/opt/venv/bin/python"
+          },
+          {
+            "behavior_id": "behavior:780f49da21657be9",
+            "status": "deferred",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "astropy is absent from /opt/venv; numpy downgrade is irrelevant to ModuleNotFoundError for astropy.",
+            "prediction": "This group requires an independent astropy installation; numpy version changes cannot restore a missing package.",
+            "target_python": "/opt/venv/bin/python"
+          }
+        ]
+      },
+      "metadata_audit": {
+        "conflicts": [],
+        "unknown": [
+          {
+            "package": "numpy",
+            "version": "1.26.4",
+            "reason": "JSONDecodeError: Unterminated string starting at: line 1 column 5132 (char 5131)"
+          },
+          {
+            "package": "pytest-doctestplus",
+            "requirement": "numpy; extra == \"test\"",
+            "reason": "retained parent marker unavailable"
+          }
+        ],
+        "checked_edges": [],
+        "metadata_sources": [
+          {
+            "package": "numpy",
+            "version": "1.26.4",
+            "source_url": "https://pypi.org/pypi/numpy/1.26.4/json",
+            "available": false
+          }
+        ],
+        "scope": "Declared repository/Python bounds, explicit tuple edges and all observed retained parents; missing metadata/markers stay unknown; API behavior and suite unexecuted",
+        "executed": false
+      },
+      "version_boundaries": [
+        {
+          "package": "numpy",
+          "python": "/opt/venv/bin/python",
+          "control": "2.0.2",
+          "candidate": "1.26.4",
+          "role": "behavior_provider",
+          "evidence": [],
+          "status": "boundary_unknown",
+          "behavior_verified": false
+        }
+      ],
+      "actions": {
+        "steps": [
+          {
+            "id": "repair-dependencies-77ec2ba8c82e",
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --editable /workspace numpy==1.26.4 --dry-run --report /tmp/rea-resolution-77ec2ba8c82e.json && /opt/venv/bin/python -c 'import json; d=json.load(open('\"'\"'/tmp/rea-resolution-77ec2ba8c82e.json'\"'\"')); print(\"REA_RESOLUTION: \"+json.dumps({\"executed\":False,\"packages\":[{\"name\":i[\"metadata\"][\"name\"],\"version\":i[\"metadata\"][\"version\"]} for i in d.get(\"install\",[])]},sort_keys=True))' && /opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --editable /workspace numpy==1.26.4",
+            "cwd": ".",
+            "env": {}
+          }
+        ],
+        "test_env": {},
+        "native_dependencies": []
+      },
+      "behavior_reviews": [
+        {
+          "behavior_id": "behavior:b1495a3db1272a22",
+          "status": "planned",
+          "failure_refs": [
+            "run:1"
+          ],
+          "hypothesis": "numpy>=2.0 routes np.argsort through __array_function__ on unyt_array, returning a unit-bearing ndarray. Reverting to 1.26.4 restores the C-level argsort that returns plain int indices without unit propagation.",
+          "prediction": "The doctest `print(np.argsort(data))` outputs `[0 2 1]` without trailing units, resolving the DocTestFailure at unyt/array.py:1257.",
+          "target_python": "/opt/venv/bin/python"
+        },
+        {
+          "behavior_id": "behavior:5caa19c0adc7ba09",
+          "status": "planned",
+          "failure_refs": [
+            "run:2"
+          ],
+          "hypothesis": "numpy 2.x scalar/return-type changes affect how the int literal `1` is received in Unit.__pow__ before sympy comparison, causing the logarithmic-unit guard to treat p==1 as an invalid exponent. Reverting numpy may restore the pre-2.0 comparison semantics.",
+          "prediction": "If the guard at unit_object.py:471 checks `p == 1` using numpy-dependent coercion, numpy 1.26.4 restores the identity power path and Unit('dB')**1 no longer raises InvalidUnitOperation.",
+          "target_python": "/opt/venv/bin/python"
+        },
+        {
+          "behavior_id": "behavior:780f49da21657be9",
+          "status": "deferred",
+          "failure_refs": [
+            "run:0"
+          ],
+          "hypothesis": "astropy is absent from /opt/venv; numpy downgrade is irrelevant to ModuleNotFoundError for astropy.",
+          "prediction": "This group requires an independent astropy installation; numpy version changes cannot restore a missing package.",
+          "target_python": "/opt/venv/bin/python"
+        }
+      ]
+    },
+    {
+      "lane_id": "owner-0:packaging",
+      "id": "owner-0:packaging",
+      "status": "deferred",
+      "reason": "packaging 26.3 is not implicated in any of the three current failures. The argsort issue is numpy's __array_function__ protocol; the dB**1 issue is in sympy's numeric comparison; the astropy failure is a missing package. No evidence connects packaging.version.Version comparisons to these code paths. The version_choices alternatives show <26.3 (neighbor) and >26.3 (asc) but no failure_refs point to packaging.",
+      "proposal": {
+        "lane_id": "owner-0:packaging",
+        "status": "deferred",
+        "addresses": [],
+        "reason": "packaging 26.3 is not implicated in any of the three current failures. The argsort issue is numpy's __array_function__ protocol; the dB**1 issue is in sympy's numeric comparison; the astropy failure is a missing package. No evidence connects packaging.version.Version comparisons to these code paths. The version_choices alternatives show <26.3 (neighbor) and >26.3 (asc) but no failure_refs point to packaging.",
+        "dependency_updates": [],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:b1495a3db1272a22",
+            "status": "deferred",
+            "failure_refs": [
+              "run:1"
+            ],
+            "hypothesis": "packaging is not involved in numpy's argsort dispatch or unyt's __array_function__ handler.",
+            "prediction": "No version change to packaging will alter the doctest output of np.argsort.",
+            "target_python": "/opt/venv/bin/python"
+          },
+          {
+            "behavior_id": "behavior:5caa19c0adc7ba09",
+            "status": "deferred",
+            "failure_refs": [
+              "run:2"
+            ],
+            "hypothesis": "packaging.version is not used in Unit.__pow__ or sympy's internal arithmetic.",
+            "prediction": "No version change to packaging will alter the dB**1 InvalidUnitOperation behavior.",
+            "target_python": "/opt/venv/bin/python"
+          },
+          {
+            "behavior_id": "behavior:780f49da21657be9",
+            "status": "deferred",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "packaging does not provide the astropy.units namespace.",
+            "prediction": "Irrelevant to the ModuleNotFoundError for astropy.",
+            "target_python": "/opt/venv/bin/python"
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:sympy",
+      "id": "owner-0:sympy",
+      "status": "deferred",
+      "reason": "The sympy releases catalog query is unavailable (JSONDecodeError: Unterminated string). Without successful release enumeration, no concrete candidate version can be pinned. The parent_release_options also return empty options with the same unavailable reason. While sympy 1.14.0 is the diagnosed provider for run:2, I cannot propose a specific earlier sympy pin without release metadata confirming availability and Python compatibility. The mpmath single_provider lane tests the child-numeric-backend hypothesis within sympy's declared constraint.",
+      "proposal": {
+        "lane_id": "owner-0:sympy",
+        "status": "deferred",
+        "addresses": [],
+        "reason": "The sympy releases catalog query is unavailable (JSONDecodeError: Unterminated string). Without successful release enumeration, no concrete candidate version can be pinned. The parent_release_options also return empty options with the same unavailable reason. While sympy 1.14.0 is the diagnosed provider for run:2, I cannot propose a specific earlier sympy pin without release metadata confirming availability and Python compatibility. The mpmath single_provider lane tests the child-numeric-backend hypothesis within sympy's declared constraint.",
+        "dependency_updates": [],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:5caa19c0adc7ba09",
+            "status": "deferred",
+            "failure_refs": [
+              "run:2"
+            ],
+            "hypothesis": "sympy 1.14.0 may have changed Rational/Integer comparison semantics for the logarithmic-unit power guard, but the releases query is unavailable so no exact prior version (e.g. 1.12, 1.11) can be confirmed compatible or proposed.",
+            "prediction": "A sympy downgrade experiment would require successful release enumeration with requires_python and Requires-Dist confirmation before pinning. Deferring until catalog evidence is available or the mpmath lane resolves the issue at the child level.",
+            "target_python": "/opt/venv/bin/python"
+          },
+          {
+            "behavior_id": "behavior:b1495a3db1272a22",
+            "status": "deferred",
+            "failure_refs": [
+              "run:1"
+            ],
+            "hypothesis": "sympy is not involved in numpy's argsort dispatch path.",
+            "prediction": "No sympy version change affects the DocTestFailure output format.",
+            "target_python": "/opt/venv/bin/python"
+          },
+          {
+            "behavior_id": "behavior:780f49da21657be9",
+            "status": "deferred",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "sympy does not provide astropy.units.",
+            "prediction": "Irrelevant to the missing astropy import.",
+            "target_python": "/opt/venv/bin/python"
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:pytest",
+      "id": "owner-0:pytest",
+      "status": "deferred",
+      "reason": "pytest 8.4.2 successfully collected and ran 762/762 tests; it is not implicated in any assertion failure or doctest mismatch. The failures are in numpy dispatch, sympy arithmetic, and a missing import. No evidence links pytest version to these behavioral mismatches.",
+      "proposal": {
+        "lane_id": "owner-0:pytest",
+        "status": "deferred",
+        "addresses": [],
+        "reason": "pytest 8.4.2 successfully collected and ran 762/762 tests; it is not implicated in any assertion failure or doctest mismatch. The failures are in numpy dispatch, sympy arithmetic, and a missing import. No evidence links pytest version to these behavioral mismatches.",
+        "dependency_updates": [],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:b1495a3db1272a22",
+            "status": "deferred",
+            "failure_refs": [
+              "run:1"
+            ],
+            "hypothesis": "pytest and pytest-doctestplus correctly report the DocTestFailure; the issue is in the evaluated expression's return type.",
+            "prediction": "No pytest version change alters numpy's argsort return type.",
+            "target_python": "/opt/venv/bin/python"
+          },
+          {
+            "behavior_id": "behavior:5caa19c0adc7ba09",
+            "status": "deferred",
+            "failure_refs": [
+              "run:2"
+            ],
+            "hypothesis": "The InvalidUnitOperation is raised by unyt code, not a pytest assertion mechanism issue.",
+            "prediction": "No pytest version change alters sympy's numeric comparison behavior.",
+            "target_python": "/opt/venv/bin/python"
+          },
+          {
+            "behavior_id": "behavior:780f49da21657be9",
+            "status": "deferred",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "pytest correctly reports the ModuleNotFoundError; the fix is installing astropy.",
+            "prediction": "No pytest version change makes astropy importable.",
+            "target_python": "/opt/venv/bin/python"
+          }
+        ]
+      }
+    },
+    {
+      "lane_id": "owner-0:mpmath",
+      "id": "experiment:9c260379fc37fb8b",
+      "status": "compiled",
+      "reason": "mpmath 1.3.0 is the diagnosed_provider for sympy (1.14.0). The upstream_investigation queries sympy for 'Rational' and mpmath is the provider causing the dB**1 InvalidUnitOperation at unit_object.py:471. sympy requires mpmath<1.4,>=1.1.0; mpmath 1.1.0 satisfies this. Between mpmath 1.1.0 and 1.3.0, internal precision/type representations changed which may alter how sympy.Integer(1) is compared against Python int 1 inside the logarithmic-unit power guard. mpmath 1.1.0 has requires_python empty (broadly compatible) and the ready_update field in version_choices confirms it is within the installed parent's declared edge.",
+      "proposal": {
+        "lane_id": "owner-0:mpmath",
+        "status": "proposed",
+        "addresses": [
+          "unclassified_failure"
+        ],
+        "reason": "mpmath 1.3.0 is the diagnosed_provider for sympy (1.14.0). The upstream_investigation queries sympy for 'Rational' and mpmath is the provider causing the dB**1 InvalidUnitOperation at unit_object.py:471. sympy requires mpmath<1.4,>=1.1.0; mpmath 1.1.0 satisfies this. Between mpmath 1.1.0 and 1.3.0, internal precision/type representations changed which may alter how sympy.Integer(1) is compared against Python int 1 inside the logarithmic-unit power guard. mpmath 1.1.0 has requires_python empty (broadly compatible) and the ready_update field in version_choices confirms it is within the installed parent's declared edge.",
+        "dependency_updates": [
+          {
+            "python": "/opt/venv/bin/python",
+            "requirements": [
+              "mpmath==1.1.0"
+            ]
+          }
+        ],
+        "resolver_updates": [],
+        "behavior_reviews": [
+          {
+            "behavior_id": "behavior:5caa19c0adc7ba09",
+            "status": "planned",
+            "failure_refs": [
+              "run:2"
+            ],
+            "hypothesis": "sympy 1.14.0's internal numeric representation relies on mpmath for precision and type dispatch. mpmath 1.3.0 may have introduced a subtle change in how Integer(1) or Rational(1,1) equality/comparison operators interact with Python int 1, causing the __pow__ guard to not recognize p==1 as identity. Downgrading mpmath to 1.1.0 (the floor of sympy's constraint) tests the opposite end of the declared range.",
+            "prediction": "Unit('dB') ** 1 no longer raises InvalidUnitOperation; the identity power case passes the logarithmic-unit guard.",
+            "target_python": "/opt/venv/bin/python"
+          },
+          {
+            "behavior_id": "behavior:b1495a3db1272a22",
+            "status": "deferred",
+            "failure_refs": [
+              "run:1"
+            ],
+            "hypothesis": "mpmath is not involved in numpy's argsort dispatch path; the DocTestFailure stems from numpy's __array_function__ protocol.",
+            "prediction": "Downgrading mpmath alone will not change the output format of np.argsort on unyt_array objects.",
+            "target_python": "/opt/venv/bin/python"
+          },
+          {
+            "behavior_id": "behavior:780f49da21657be9",
+            "status": "deferred",
+            "failure_refs": [
+              "run:0"
+            ],
+            "hypothesis": "astropy is missing from the environment; mpmath version is irrelevant.",
+            "prediction": "This group requires an independent astropy installation step.",
+            "target_python": "/opt/venv/bin/python"
+          }
+        ]
+      },
+      "metadata_audit": {
+        "conflicts": [],
+        "unknown": [
+          {
+            "package": "mpmath",
+            "version": "1.1.0",
+            "reason": "Requires-Dist metadata unavailable"
+          }
+        ],
+        "checked_edges": [],
+        "metadata_sources": [
+          {
+            "package": "mpmath",
+            "version": "1.1.0",
+            "source_url": "https://pypi.org/pypi/mpmath/1.1.0/json",
+            "available": true
+          }
+        ],
+        "scope": "Declared repository/Python bounds, explicit tuple edges and all observed retained parents; missing metadata/markers stay unknown; API behavior and suite unexecuted",
+        "executed": false
+      },
+      "version_boundaries": [
+        {
+          "package": "mpmath",
+          "python": "/opt/venv/bin/python",
+          "control": "1.3.0",
+          "candidate": "1.1.0",
+          "role": "dependency_closure",
+          "evidence": [],
+          "status": "boundary_unknown",
+          "behavior_verified": false
+        }
+      ],
+      "actions": {
+        "steps": [
+          {
+            "id": "resolve-downgrade-9665d8d7b4da",
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e . mpmath==1.1.0",
+            "cwd": ".",
+            "env": {}
+          },
+          {
+            "id": "repair-dependencies-e0f41ea24d54",
+            "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --editable /workspace mpmath==1.1.0 --dry-run --report /tmp/rea-resolution-e0f41ea24d54.json && /opt/venv/bin/python -c 'import json; d=json.load(open('\"'\"'/tmp/rea-resolution-e0f41ea24d54.json'\"'\"')); print(\"REA_RESOLUTION: \"+json.dumps({\"executed\":False,\"packages\":[{\"name\":i[\"metadata\"][\"name\"],\"version\":i[\"metadata\"][\"version\"]} for i in d.get(\"install\",[])]},sort_keys=True))' && /opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --editable /workspace mpmath==1.1.0",
+            "cwd": ".",
+            "env": {}
+          }
+        ],
+        "test_env": {},
+        "native_dependencies": []
+      },
+      "behavior_reviews": [
+        {
+          "behavior_id": "behavior:5caa19c0adc7ba09",
+          "status": "planned",
+          "failure_refs": [
+            "run:2"
+          ],
+          "hypothesis": "sympy 1.14.0's internal numeric representation relies on mpmath for precision and type dispatch. mpmath 1.3.0 may have introduced a subtle change in how Integer(1) or Rational(1,1) equality/comparison operators interact with Python int 1, causing the __pow__ guard to not recognize p==1 as identity. Downgrading mpmath to 1.1.0 (the floor of sympy's constraint) tests the opposite end of the declared range.",
+          "prediction": "Unit('dB') ** 1 no longer raises InvalidUnitOperation; the identity power case passes the logarithmic-unit guard.",
+          "target_python": "/opt/venv/bin/python"
+        },
+        {
+          "behavior_id": "behavior:b1495a3db1272a22",
+          "status": "deferred",
+          "failure_refs": [
+            "run:1"
+          ],
+          "hypothesis": "mpmath is not involved in numpy's argsort dispatch path; the DocTestFailure stems from numpy's __array_function__ protocol.",
+          "prediction": "Downgrading mpmath alone will not change the output format of np.argsort on unyt_array objects.",
+          "target_python": "/opt/venv/bin/python"
+        },
+        {
+          "behavior_id": "behavior:780f49da21657be9",
+          "status": "deferred",
+          "failure_refs": [
+            "run:0"
+          ],
+          "hypothesis": "astropy is missing from the environment; mpmath version is irrelevant.",
+          "prediction": "This group requires an independent astropy installation step.",
+          "target_python": "/opt/venv/bin/python"
+        }
+      ]
+    },
+    {
+      "lane_id": "owner-0:coupled",
+      "id": "owner-0:coupled",
+      "status": "invalid",
+      "reason": "This intervention isolates these providers: exceptiongroup, iniconfig, mpmath, numpy, packaging, pip, pluggy, pygments, pytest, pytest-doctestplus, setuptools, sympy, tomli, typing-extensions, unyt; dependency closure belongs in the coupled lane"
+    }
+  ],
+  "selection": null,
+  "version_boundaries": [],
+  "executed": false,
+  "state_key": "8de8d1647bb3b2f906b8d8363b5fa79bb26ce860ea7d7cdceb6f058ec1820e80",
+  "diagnosis_added_lanes": [
+    "owner-0:mpmath"
+  ],
+  "parent_release_options": [
+    {
+      "python": "/opt/venv/bin/python",
+      "parent": "sympy",
+      "installed_version": "1.14.0",
+      "child_pins": [
+        "mpmath==0.1",
+        "mpmath==1.0.0",
+        "mpmath==1.4.0"
+      ],
+      "options": [],
+      "catalog_query": {
+        "kind": "dependency_releases",
+        "environment": "/opt/venv/bin/python",
+        "name": "sympy",
+        "order": "desc",
+        "limit": 10,
+        "requirement": "!=1.14.0,>=1.7",
+        "target_python": "3.9.25"
+      },
+      "unavailable_query": {
+        "kind": "dependency_releases",
+        "environment": "/opt/venv/bin/python",
+        "name": "sympy",
+        "order": "desc",
+        "limit": 10,
+        "requirement": "!=1.14.0,>=1.7",
+        "target_python": "3.9.25"
+      },
+      "reason": "JSONDecodeError: Unterminated string starting at: line 1 column 49131 (char 49130)",
+      "installed_requirements": [
+        "mpmath<1.4,>=1.1.0"
+      ]
+    }
+  ]
+}

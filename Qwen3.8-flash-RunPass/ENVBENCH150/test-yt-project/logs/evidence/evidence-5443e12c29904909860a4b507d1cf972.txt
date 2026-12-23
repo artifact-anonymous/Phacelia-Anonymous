@@ -1,0 +1,595 @@
+{
+  "proposal": {
+    "rationale": "Three run failures and four missing imports cause selected-test skips. run:0 is astropy ModuleNotFoundError; run:1 is numpy 2.0 __array_function__ dispatch change making np.argsort preserve unyt_array; run:2 is sympy 1.14 Integer equality affecting dB**1 check. Repair: downgrade numpy to 1.26.4 (last release before checkout, satisfies repo constraint numpy>=1.19.3,<3.0) for run:1; install missing test dependencies (astropy, matplotlib, dask, pint) via append_steps for run:0 and the collection-time matplotlib import failure plus remaining skips. run:2 deferred due to unavailable sympy release metadata (all PyPI JSON queries returned JSONDecodeError).",
+    "addresses": [
+      "import:astropy@/opt/venv/bin/python",
+      "import:dask@/opt/venv/bin/python",
+      "import:pint@/opt/venv/bin/python",
+      "import:matplotlib@/opt/venv/bin/python",
+      "unclassified_failure"
+    ],
+    "dependency_updates": [
+      {
+        "python": "/opt/venv/bin/python",
+        "requirements": [
+          "numpy==1.26.4"
+        ]
+      }
+    ],
+    "append_steps": [
+      {
+        "id": "install-optional-test-deps",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install astropy matplotlib dask[array,diagnostics] pint",
+        "cwd": "."
+      }
+    ],
+    "behavior_reviews": [
+      {
+        "failure_refs": [
+          "run:0"
+        ],
+        "status": "planned",
+        "hypothesis": "astropy is not installed in /opt/venv; the doctest in docs/usage.rst executes 'from astropy.units import km' raising ModuleNotFoundError. Repository tox.ini and CONTRIBUTING.rst list astropy as a required test dependency for selected doctests.",
+        "prediction": "Installing astropy resolves the ModuleNotFoundError; the doctest executes and astropy-dependent tests (from_astropy, to_astropy) run instead of being skipped.",
+        "target_python": "/opt/venv/bin/python"
+      },
+      {
+        "failure_refs": [
+          "run:1"
+        ],
+        "status": "planned",
+        "hypothesis": "numpy 2.0.2 changed __array_function__ dispatch for np.argsort so it preserves the input array subclass (unyt_array) and attaches units. Under numpy 1.26.4 (the last release before the checkout date 2024-06-03, confirmed available), argsort returned a plain ndarray without going through __array_function__ for unyt arrays, matching the doctest expectation [0 2 1].",
+        "prediction": "Downgrading numpy to 1.26.4 restores np.argsort returning [0 2 1] without km units, resolving the DocTestFailure.",
+        "target_python": "/opt/venv/bin/python"
+      },
+      {
+        "failure_refs": [
+          "run:2"
+        ],
+        "status": "deferred",
+        "hypothesis": "sympy 1.14.0 likely changed Integer/Rational equality semantics affecting the power-1 guard in unit_object.__pow__ for logarithmic units (dB). All PyPI sympy release metadata queries returned JSONDecodeError; no compatible sympy version below 1.14.0 has been confirmed from publisher source or a working index read.",
+        "prediction": "Deferred: cannot select an evidenced sympy version or joint tuple without confirmed release metadata. A future query or publisher_document read of sympy __pow__-related source is needed to establish a version boundary before proposing a pin.",
+        "target_python": "/opt/venv/bin/python"
+      }
+    ]
+  },
+  "candidate": {
+    "python_version": "3.9",
+    "manager": "pip",
+    "rationale": "Three run failures and four missing imports cause selected-test skips. run:0 is astropy ModuleNotFoundError; run:1 is numpy 2.0 __array_function__ dispatch change making np.argsort preserve unyt_array; run:2 is sympy 1.14 Integer equality affecting dB**1 check. Repair: downgrade numpy to 1.26.4 (last release before checkout, satisfies repo constraint numpy>=1.19.3,<3.0) for run:1; install missing test dependencies (astropy, matplotlib, dask, pint) via append_steps for run:0 and the collection-time matplotlib import failure plus remaining skips. run:2 deferred due to unavailable sympy release metadata (all PyPI JSON queries returned JSONDecodeError).",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "version-source-git"
+        ]
+      },
+      {
+        "id": "controller-version-source",
+        "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': 'a3b5f42e1e52121c7a90cb527a37902a63d6072270bd6e52d6dd10b707e177ab', 'commit': 'c4220c71e80741a58ca83c561b2440b854bc69ef'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "version-source-git"
+        ],
+        "provides": [
+          "version-source-ready"
+        ]
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pytest pytest-doctestplus",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '9']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.9']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=61.2' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools_scm[toml]>=7.0.1'",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-docutils-for-doctest",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install docutils",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-optional-test-deps",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install astropy matplotlib dask[array,diagnostics] pint",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "repair-dependencies-77ec2ba8c82e",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --editable /workspace numpy==1.26.4 --dry-run --report /tmp/rea-resolution-77ec2ba8c82e.json && /opt/venv/bin/python -c 'import json; d=json.load(open('\"'\"'/tmp/rea-resolution-77ec2ba8c82e.json'\"'\"')); print(\"REA_RESOLUTION: \"+json.dumps({\"executed\":False,\"packages\":[{\"name\":i[\"metadata\"][\"name\"],\"version\":i[\"metadata\"][\"version\"]} for i in d.get(\"install\",[])]},sort_keys=True))' && /opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --editable /workspace numpy==1.26.4",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [],
+      "imports": [],
+      "runner": "command",
+      "command": "pytest --doctest-modules --doctest-rst --doctest-plus",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry CONTRIBUTING.rst: pytest --doctest-modules --doctest-rst --doctest-plus"
+    ]
+  },
+  "review": {
+    "review_id": "59ac1be1baa39b3556dd9c892a059e02e87ced1e5cb752e67932a4ea4fcd659e",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction",
+      "proposal.behavior_reviews[1].hypothesis",
+      "proposal.behavior_reviews[1].prediction",
+      "proposal.behavior_reviews[2].hypothesis",
+      "proposal.behavior_reviews[2].prediction"
+    ],
+    "reviewed_actions": [
+      "step:install-optional-test-deps",
+      "step:repair-dependencies-77ec2ba8c82e",
+      "step_order"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.behavior_reviews[1].hypothesis",
+        "quote": "numpy 2.0.2 changed __array_function__ dispatch for np.argsort so it preserves the input array subclass",
+        "action": "step:repair-dependencies-77ec2ba8c82e",
+        "reason": "The claim that numpy 2.0.2 specifically changed __array_function__ dispatch for argsort to preserve unyt_array subclasses lacks source-level comparison evidence between numpy 1.26.4 and 2.0.2 for argsort. The observed doctest output difference is consistent with a dispatch change but the causal mechanism is asserted without inspected release source. This is acceptable as a bounded version-selection experiment, not as proven repair."
+      },
+      {
+        "claim": "proposal.behavior_reviews[2].prediction",
+        "quote": "Deferred: cannot select an evidenced sympy version or joint tuple without confirmed release metadata",
+        "action": "step:repair-dependencies-77ec2ba8c82e",
+        "reason": "run:2 (sympy 1.14.0 InvalidUnitOperation) remains unresolved. The proposal honestly defers this because all PyPI sympy metadata queries returned JSONDecodeError. This failure persists in the original suite unless a subsequent experiment establishes a working sympy release boundary."
+      }
+    ],
+    "causal_assessment": {
+      "providers": [
+        {
+          "obligation_id": "2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6",
+          "action": "step:install-optional-test-deps",
+          "mechanism": "supply_provider",
+          "consumer_identity": "docs/usage.rst doctest at line 847 executes 'from astropy.units import km', requiring the astropy.units module providing Quantity-compatible unit symbols",
+          "provider_identity": "The astropy distribution on PyPI (observed release 6.0.1, requires_python >=3.9) provides the astropy package namespace including astropy.units; the action installs astropy into /opt/venv/bin/python",
+          "reason": "The executed traceback shows ModuleNotFoundError for astropy in the doctest at docs/usage.rst line 847 within /opt/venv/bin/python. The search_path at failure includes /opt/venv/lib/python3.9/site-packages. Installing the astropy distribution places its package tree into that directory, restoring the astropy.units namespace the doctest imports.",
+          "consumer_evidence": [
+            {
+              "evidence_id": "consumer:2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6",
+              "quote": "838 Working with code that uses ``astropy.units``\n839 ---------------------------------------------\n840 \n841 The :mod:`unyt` library can convert data contained inside of an Astropy\n842 ``Quantity`` instance. It can also produce a ``Quantity`` from an existing\n843 :class:`unyt_array <unyt.array.unyt_array>` instance. To convert data from\n844 ``astropy.units`` to :mod:`unyt` use the :func:`unyt_array.from_astropy\n845 <unyt.array.unyt_array.from_astropy>` function:\n846 \n847   >>> from astropy.units import km\nUNEXPECTED EXCEPTION: ModuleNotFoundError(\"No module named 'astropy'\")\nTraceback (most recent call last):\n  File \"/usr/local/lib/python3.9/doctest.py\", line 1334, in __run\n    exec(compile(example.source, filename, \"single\",\n  File \"<doctest usage.rst[171]>\", line 1, in <module>\nModuleNotFoundError: No module named 'astropy'\n/workspace/docs/usage.rst:847: UnexpectedException"
+            }
+          ],
+          "provider_evidence": [
+            {
+              "evidence_id": "903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+              "quote": "{\"environment\": \"/opt/venv\", \"package\": \"astropy\", \"release\": {\"development_release\": false, \"prerelease\": false, \"requires_python\": [\">=3.9\"], \"uploaded\": \"2024-03-26T18:28:36.897197Z\", \"version\": \"6.0.1\"}, \"scope\": \"publisher_release_summary_not_artifact_or_installed_state\", \"source_url\": \"https://pypi.org/pypi/astropy/json\"}"
+            }
+          ]
+        },
+        {
+          "obligation_id": "0f4469f37b196547371d3f734e7ae898cb8649953aa6df6bb3f8df9a7d7ed446",
+          "action": "step:install-optional-test-deps",
+          "mechanism": "supply_provider",
+          "consumer_identity": "unyt/_mpl_array_converter/__init__.py line 3 imports matplotlib.units.AxisInfo and matplotlib.units.ConversionInterface as a required provider for the matplotlib array conversion hook",
+          "provider_identity": "The matplotlib distribution on PyPI (candidate release 3.9.4, requires numpy>=1.23) provides the matplotlib package namespace including matplotlib.units with AxisInfo and ConversionInterface; the action installs matplotlib into /opt/venv/bin/python",
+          "reason": "The executed import traceback shows ModuleNotFoundError for matplotlib at unyt/_mpl_array_converter/__init__.py line 3 within /opt/venv/bin/python. The conditional_skip records 'Skipped: matplotlib not installed' for test_mpl_interface tests. Installing matplotlib places its package tree into /opt/venv/lib/python3.9/site-packages, restoring the matplotlib.units namespace. The numpy>=1.23 constraint of matplotlib 3.9.4 is satisfied by the separately pinned numpy==1.26.4.",
+          "consumer_evidence": [
+            {
+              "evidence_id": "consumer:0f4469f37b196547371d3f734e7ae898cb8649953aa6df6bb3f8df9a7d7ed446",
+              "quote": "Traceback (most recent call last):\n  File \"/workspace/unyt/_mpl_array_converter/__init__.py\", line 3, in <module>\n    from matplotlib.units import AxisInfo, ConversionInterface\nModuleNotFoundError: No module named 'matplotlib'\n"
+            }
+          ],
+          "provider_evidence": [
+            {
+              "evidence_id": "024849f6507dd14d5c26121aa62894fb83808a135890f207c37c56639337bc8b",
+              "quote": "{\"artifact_scope\": \"selected_wheel_only\", \"artifact_selection\": \"observed_target_tags\", \"artifact_url\": \"https://files.pythonhosted.org/packages/5d/a7/bb01188fb4013d34d274caf44a2f8091255b0497438e8b6c0a7c1710c692/matplotlib-3.9.4-cp39-cp39-manylinux_2_17_x86_64.manylinux2014_x86_64.whl\", \"available\": true, \"compatibility_proven\": false, \"environment\": \"/opt/venv\", \"executed\": false, \"file_list_complete\": true, \"filename\": \"matplotlib-3.9.4-cp39-cp39-manylinux_2_17_x86_64.manylinux2014_x86_64.whl\", \"hash_verified\": true, \"identity_verified\": true, \"metadata_sha256\": \"7a2eec23b5442d1cac788f0c25f7f5d90a10c9b7f7c861fe4faf396472baa002\", \"module\": \"matplotlib\", \"module_files\": [{\"archive_path\": \"matplotlib/__init__.py\", \"installed_path\": \"matplotlib/__init__.py\"}], \"module_presence\": \"present\", \"package\": \"matplotlib\", \"requires_dist\": [\"contourpy>=1.0.1\", \"cycler>=0.10\", \"fonttools>=4.22.0\", \"kiwisolver>=1.3.1\", \"numpy>=1.23\", \"packaging>=20.0\", \"pillow>=8\", \"pyparsing>=2.3.1\", \"python-dateutil>=2.7\", \"importlib-resources>=3.2.0; python_version < \\\"3.10\\\"\", \"meson-python<0.17.0,>=0.13.1; extra == \\\"dev\\\"\", \"numpy>=1.25; extra == \\\"dev\\\"\", \"pybind11!=2.13.3,>=2.6; extra == \\\"dev\\\"\", \"setuptools_scm>=7; extra == \\\"dev\\\"\", \"setuptools>=64; extra == \\\"dev\\\"\"], \"requires_python\": \">=3.9\", \"sha256\": \"57aa235109e9eed52e2c2949db17da185383fa71083c00c6c143a60e07e0888c\", \"source\": {\"archive_path\": \"matplotlib/__init__.py\", \"available\": true, \"bytes\": 53928, \"definition_index\": {\"available\": true, \"classes\": [{\"bases\": [], \"end_line\": 241, \"implementation_sha256\": \"adb01a1216d42dfd49a652d35355242feb94f9ac4513b32efb804d2a32007b8d\", \"name\": \"__getattr__\", \"start_line\": 238}, {\"bases\": [\"FileNotFoundError\"], \"end_line\": 355, \"implementation_sha256\": \"43772953ebe12d165bd2cef3e38eadc5c1b54cb8e72b2fb1eb0a908cd1057d76\", \"name\": \"ExecutableNotFoundError\", \"start_line\": 350}, {\"bases\": [\"MutableMapping\", \"dict\"], \"end_line\": 817, \"implementation_sha256\": \"b5fb97b10ea4a9dfa11276dd6be4dc7eeeb977c3caffd71f89115762a67688ac\", \"name\": \"RcParams\", \"start_line\": 655}], \"definitions\": [{\"end_line\": 209, \"implementation_sha256\": \"08d502f8dd89553e07ea6bcc9009ce5205fe343fd0c2df45dd4d26da66d2a36f\", \"name\": \"_parse_to_version_info\", \"signature\": \"_parse_to_version_info(version_str)\", \"start_line\": 188}, {\"end_line\": 234, \"implementation_sha256\": \"0e235fdb800129ab5953d416d0bdb713f5238c511527d5a00df1a9813c59565e\", \"name\": \"_get_version\", \"signature\": \"_get_version()\", \"start_line\": 212}, {\"end_line\": 260, \"implementation_sha256\": \"11e932857720c5b49c225be52ae83aa91de2c9585fcc8997b787175a38fee76f\", \"name\": \"_check_versions\", \"signature\": \"_check_versions()\", \"start_line\": 244}, {\"end_line\": 279, \"implementation_sha256\": \"1f5e99252d1457b860f45723152ed9e5dc22a1779665cfcc0f5fe5163ac733ae\", \"name\": \"_ensure_handler\", \"signature\": \"_ensure_handler()\", \"start_line\": 269}, {\"end_line\": 313, \"implementation_sha256\": \"c8fc24374a062759e17e099c983398014a22995800fd7878dd25174caaf694e5\", \"name\": \"set_lo"
+            }
+          ]
+        }
+      ],
+      "branches": []
+    },
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "step:install-optional-test-deps",
+      "failure_ref": "run:0",
+      "evidence_quote": "ModuleNotFoundError(\"No module named 'astropy'\")",
+      "mechanism": "The install-optional-test-deps step runs pip install astropy matplotlib dask[array,diagnostics] pint targeting /opt/venv/bin/python. astropy is absent from that interpreter as confirmed by the doctest ModuleNotFoundError at docs/usage.rst line 847. Installing the astropy distribution places its package into /opt/venv/lib/python3.9/site-packages, restoring the astropy.units namespace that the doctest imports at that exact site. The matplotlib install similarly resolves the observed matplotlib.units import failure in unyt/_mpl_array_converter/__init__.py.",
+      "prediction": "After the original full suite reruns, the docs/usage.rst astropy doctest at line 847 executes from astropy.units import km without ModuleNotFoundError, and test_mpl_interface tests (test_label, test_convert_unit, test_convert_equivalency, test_dimensionless, test_conversionerror) run instead of being conditionally skipped."
+    },
+    "experiment": {
+      "prediction": "The numpy downgrade from 2.0.2 to 1.26.4 in /opt/venv/bin/python will restore np.argsort returning a plain ndarray without units for unyt_array inputs, resolving the docs/usage.rst argsort doctest. astropy, matplotlib, dask and pint installs will eliminate their respective ModuleNotFoundError skips. Remaining uncertainty: the numpy 2.0 to 1.26.4 argsort dispatch behavior change is a hypothesis without source-level comparison; the sympy run:2 InvalidUnitOperation for Unit('dB')**1 remains unresolved and will still fail.",
+      "validation": "original_full_suite"
+    }
+  },
+  "review_id": "59ac1be1baa39b3556dd9c892a059e02e87ced1e5cb752e67932a4ea4fcd659e",
+  "correction": {
+    "path": "/causal_assessment/providers/0/provider_evidence/0",
+    "failure": "role_or_owner_unavailable",
+    "message": "invalid citation (role_or_owner_unavailable) for 903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+    "evidence_id": "903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+    "allowed_roles": [
+      "provider"
+    ],
+    "required_role": "provider",
+    "environment": "/opt/venv/bin/python",
+    "quote_length": 329,
+    "max_quote_length": 4000,
+    "available_roles": [
+      "intervention"
+    ],
+    "valid_text_indices": [],
+    "exact_texts": [],
+    "errors": [
+      {
+        "path": "/causal_assessment/providers/0/provider_evidence/0",
+        "failure": "role_or_owner_unavailable",
+        "message": "invalid citation (role_or_owner_unavailable) for 903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+        "evidence_id": "903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_role": "provider",
+        "environment": "/opt/venv/bin/python",
+        "quote_length": 329,
+        "max_quote_length": 4000,
+        "available_roles": [
+          "intervention"
+        ],
+        "valid_text_indices": [],
+        "exact_texts": []
+      },
+      {
+        "path": "/causal_assessment/providers/0/provider_evidence",
+        "failure": "missing_required_evidence_role",
+        "message": "requires exact owner-bound provider evidence",
+        "environment": "/opt/venv/bin/python",
+        "missing_roles": [
+          "provider"
+        ],
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_roles": [
+          "provider"
+        ],
+        "min_citations": 1,
+        "max_citations": 4
+      }
+    ],
+    "review_id": "59ac1be1baa39b3556dd9c892a059e02e87ced1e5cb752e67932a4ea4fcd659e",
+    "required_provider_obligation_ids": [
+      "2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6",
+      "0f4469f37b196547371d3f734e7ae898cb8649953aa6df6bb3f8df9a7d7ed446"
+    ],
+    "required_branch_record_ids": [],
+    "allowed_changed_actions": [
+      "step:install-optional-test-deps",
+      "step:repair-dependencies-77ec2ba8c82e",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:bootstrap-pip",
+      "retained:ci-test-prereq-01",
+      "retained:configure-debian-https",
+      "retained:controller-ensure-pytest",
+      "retained:controller-verify-python",
+      "retained:controller-version-source",
+      "retained:create-project-env",
+      "retained:install-docutils-for-doctest",
+      "retained:install-evidence-system-tools",
+      "retained:install-project",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-build-wheels",
+      "retained:prepare-native-build-prerequisites"
+    ],
+    "staged_import_groups": {
+      "import:astropy@/opt/venv/bin/python": {
+        "obligation_ids": [
+          "2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6"
+        ],
+        "may_defer": false
+      },
+      "import:matplotlib@/opt/venv/bin/python": {
+        "obligation_ids": [
+          "0f4469f37b196547371d3f734e7ae898cb8649953aa6df6bb3f8df9a7d7ed446"
+        ],
+        "may_defer": false
+      }
+    },
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "a8de4476f658ba4f3bbd324b7a42f7940632f310a59d8f96e0892ec014f5a62a",
+      "candidate_plan_sha256": "a4543d28bd398de7f3d6ba19dc982a0d91ca6f1fd60423364374475e9dd2517b",
+      "proposal_sha256": "d9b440c9da48b68024f7c841b1ab736c679d3ecd0f1d2ae89088cef1f7e03d47"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "59ac1be1baa39b3556dd9c892a059e02e87ced1e5cb752e67932a4ea4fcd659e",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction",
+        "proposal.behavior_reviews[1].hypothesis",
+        "proposal.behavior_reviews[1].prediction",
+        "proposal.behavior_reviews[2].hypothesis",
+        "proposal.behavior_reviews[2].prediction"
+      ],
+      "reviewed_actions": [
+        "step:install-optional-test-deps",
+        "step:repair-dependencies-77ec2ba8c82e",
+        "step_order"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.behavior_reviews[1].hypothesis",
+          "quote": "numpy 2.0.2 changed __array_function__ dispatch for np.argsort so it preserves the input array subclass",
+          "action": "step:repair-dependencies-77ec2ba8c82e",
+          "reason": "The claim that numpy 2.0.2 specifically changed __array_function__ dispatch for argsort to preserve unyt_array subclasses lacks source-level comparison evidence between numpy 1.26.4 and 2.0.2 for argsort. The observed doctest output difference is consistent with a dispatch change but the causal mechanism is asserted without inspected release source. This is acceptable as a bounded version-selection experiment, not as proven repair."
+        },
+        {
+          "claim": "proposal.behavior_reviews[2].prediction",
+          "quote": "Deferred: cannot select an evidenced sympy version or joint tuple without confirmed release metadata",
+          "action": "step:repair-dependencies-77ec2ba8c82e",
+          "reason": "run:2 (sympy 1.14.0 InvalidUnitOperation) remains unresolved. The proposal honestly defers this because all PyPI sympy metadata queries returned JSONDecodeError. This failure persists in the original suite unless a subsequent experiment establishes a working sympy release boundary."
+        }
+      ],
+      "causal_assessment": {
+        "providers": [
+          {
+            "obligation_id": "2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6",
+            "action": "step:install-optional-test-deps",
+            "mechanism": "supply_provider",
+            "consumer_identity": "docs/usage.rst doctest at line 847 executes 'from astropy.units import km', requiring the astropy.units module providing Quantity-compatible unit symbols",
+            "provider_identity": "The astropy distribution on PyPI (observed release 6.0.1, requires_python >=3.9) provides the astropy package namespace including astropy.units; the action installs astropy into /opt/venv/bin/python",
+            "reason": "The executed traceback shows ModuleNotFoundError for astropy in the doctest at docs/usage.rst line 847 within /opt/venv/bin/python. The search_path at failure includes /opt/venv/lib/python3.9/site-packages. Installing the astropy distribution places its package tree into that directory, restoring the astropy.units namespace the doctest imports.",
+            "consumer_evidence": [
+              {
+                "evidence_id": "consumer:2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6",
+                "quote": "838 Working with code that uses ``astropy.units``\n839 ---------------------------------------------\n840 \n841 The :mod:`unyt` library can convert data contained inside of an Astropy\n842 ``Quantity`` instance. It can also produce a ``Quantity`` from an existing\n843 :class:`unyt_array <unyt.array.unyt_array>` instance. To convert data from\n844 ``astropy.units`` to :mod:`unyt` use the :func:`unyt_array.from_astropy\n845 <unyt.array.unyt_array.from_astropy>` function:\n846 \n847   >>> from astropy.units import km\nUNEXPECTED EXCEPTION: ModuleNotFoundError(\"No module named 'astropy'\")\nTraceback (most recent call last):\n  File \"/usr/local/lib/python3.9/doctest.py\", line 1334, in __run\n    exec(compile(example.source, filename, \"single\",\n  File \"<doctest usage.rst[171]>\", line 1, in <module>\nModuleNotFoundError: No module named 'astropy'\n/workspace/docs/usage.rst:847: UnexpectedException"
+              }
+            ],
+            "provider_evidence": [
+              {
+                "evidence_id": "903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+                "quote": "{\"environment\": \"/opt/venv\", \"package\": \"astropy\", \"release\": {\"development_release\": false, \"prerelease\": false, \"requires_python\": [\">=3.9\"], \"uploaded\": \"2024-03-26T18:28:36.897197Z\", \"version\": \"6.0.1\"}, \"scope\": \"publisher_release_summary_not_artifact_or_installed_state\", \"source_url\": \"https://pypi.org/pypi/astropy/json\"}"
+              }
+            ]
+          },
+          {
+            "obligation_id": "0f4469f37b196547371d3f734e7ae898cb8649953aa6df6bb3f8df9a7d7ed446",
+            "action": "step:install-optional-test-deps",
+            "mechanism": "supply_provider",
+            "consumer_identity": "unyt/_mpl_array_converter/__init__.py line 3 imports matplotlib.units.AxisInfo and matplotlib.units.ConversionInterface as a required provider for the matplotlib array conversion hook",
+            "provider_identity": "The matplotlib distribution on PyPI (candidate release 3.9.4, requires numpy>=1.23) provides the matplotlib package namespace including matplotlib.units with AxisInfo and ConversionInterface; the action installs matplotlib into /opt/venv/bin/python",
+            "reason": "The executed import traceback shows ModuleNotFoundError for matplotlib at unyt/_mpl_array_converter/__init__.py line 3 within /opt/venv/bin/python. The conditional_skip records 'Skipped: matplotlib not installed' for test_mpl_interface tests. Installing matplotlib places its package tree into /opt/venv/lib/python3.9/site-packages, restoring the matplotlib.units namespace. The numpy>=1.23 constraint of matplotlib 3.9.4 is satisfied by the separately pinned numpy==1.26.4.",
+            "consumer_evidence": [
+              {
+                "evidence_id": "consumer:0f4469f37b196547371d3f734e7ae898cb8649953aa6df6bb3f8df9a7d7ed446",
+                "quote": "Traceback (most recent call last):\n  File \"/workspace/unyt/_mpl_array_converter/__init__.py\", line 3, in <module>\n    from matplotlib.units import AxisInfo, ConversionInterface\nModuleNotFoundError: No module named 'matplotlib'\n"
+              }
+            ],
+            "provider_evidence": [
+              {
+                "evidence_id": "024849f6507dd14d5c26121aa62894fb83808a135890f207c37c56639337bc8b",
+                "quote": "{\"artifact_scope\": \"selected_wheel_only\", \"artifact_selection\": \"observed_target_tags\", \"artifact_url\": \"https://files.pythonhosted.org/packages/5d/a7/bb01188fb4013d34d274caf44a2f8091255b0497438e8b6c0a7c1710c692/matplotlib-3.9.4-cp39-cp39-manylinux_2_17_x86_64.manylinux2014_x86_64.whl\", \"available\": true, \"compatibility_proven\": false, \"environment\": \"/opt/venv\", \"executed\": false, \"file_list_complete\": true, \"filename\": \"matplotlib-3.9.4-cp39-cp39-manylinux_2_17_x86_64.manylinux2014_x86_64.whl\", \"hash_verified\": true, \"identity_verified\": true, \"metadata_sha256\": \"7a2eec23b5442d1cac788f0c25f7f5d90a10c9b7f7c861fe4faf396472baa002\", \"module\": \"matplotlib\", \"module_files\": [{\"archive_path\": \"matplotlib/__init__.py\", \"installed_path\": \"matplotlib/__init__.py\"}], \"module_presence\": \"present\", \"package\": \"matplotlib\", \"requires_dist\": [\"contourpy>=1.0.1\", \"cycler>=0.10\", \"fonttools>=4.22.0\", \"kiwisolver>=1.3.1\", \"numpy>=1.23\", \"packaging>=20.0\", \"pillow>=8\", \"pyparsing>=2.3.1\", \"python-dateutil>=2.7\", \"importlib-resources>=3.2.0; python_version < \\\"3.10\\\"\", \"meson-python<0.17.0,>=0.13.1; extra == \\\"dev\\\"\", \"numpy>=1.25; extra == \\\"dev\\\"\", \"pybind11!=2.13.3,>=2.6; extra == \\\"dev\\\"\", \"setuptools_scm>=7; extra == \\\"dev\\\"\", \"setuptools>=64; extra == \\\"dev\\\"\"], \"requires_python\": \">=3.9\", \"sha256\": \"57aa235109e9eed52e2c2949db17da185383fa71083c00c6c143a60e07e0888c\", \"source\": {\"archive_path\": \"matplotlib/__init__.py\", \"available\": true, \"bytes\": 53928, \"definition_index\": {\"available\": true, \"classes\": [{\"bases\": [], \"end_line\": 241, \"implementation_sha256\": \"adb01a1216d42dfd49a652d35355242feb94f9ac4513b32efb804d2a32007b8d\", \"name\": \"__getattr__\", \"start_line\": 238}, {\"bases\": [\"FileNotFoundError\"], \"end_line\": 355, \"implementation_sha256\": \"43772953ebe12d165bd2cef3e38eadc5c1b54cb8e72b2fb1eb0a908cd1057d76\", \"name\": \"ExecutableNotFoundError\", \"start_line\": 350}, {\"bases\": [\"MutableMapping\", \"dict\"], \"end_line\": 817, \"implementation_sha256\": \"b5fb97b10ea4a9dfa11276dd6be4dc7eeeb977c3caffd71f89115762a67688ac\", \"name\": \"RcParams\", \"start_line\": 655}], \"definitions\": [{\"end_line\": 209, \"implementation_sha256\": \"08d502f8dd89553e07ea6bcc9009ce5205fe343fd0c2df45dd4d26da66d2a36f\", \"name\": \"_parse_to_version_info\", \"signature\": \"_parse_to_version_info(version_str)\", \"start_line\": 188}, {\"end_line\": 234, \"implementation_sha256\": \"0e235fdb800129ab5953d416d0bdb713f5238c511527d5a00df1a9813c59565e\", \"name\": \"_get_version\", \"signature\": \"_get_version()\", \"start_line\": 212}, {\"end_line\": 260, \"implementation_sha256\": \"11e932857720c5b49c225be52ae83aa91de2c9585fcc8997b787175a38fee76f\", \"name\": \"_check_versions\", \"signature\": \"_check_versions()\", \"start_line\": 244}, {\"end_line\": 279, \"implementation_sha256\": \"1f5e99252d1457b860f45723152ed9e5dc22a1779665cfcc0f5fe5163ac733ae\", \"name\": \"_ensure_handler\", \"signature\": \"_ensure_handler()\", \"start_line\": 269}, {\"end_line\": 313, \"implementation_sha256\": \"c8fc24374a062759e17e099c983398014a22995800fd7878dd25174caaf694e5\", \"name\": \"set_lo"
+              }
+            ]
+          }
+        ],
+        "branches": []
+      },
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "step:install-optional-test-deps",
+        "failure_ref": "run:0",
+        "evidence_quote": "ModuleNotFoundError(\"No module named 'astropy'\")",
+        "mechanism": "The install-optional-test-deps step runs pip install astropy matplotlib dask[array,diagnostics] pint targeting /opt/venv/bin/python. astropy is absent from that interpreter as confirmed by the doctest ModuleNotFoundError at docs/usage.rst line 847. Installing the astropy distribution places its package into /opt/venv/lib/python3.9/site-packages, restoring the astropy.units namespace that the doctest imports at that exact site. The matplotlib install similarly resolves the observed matplotlib.units import failure in unyt/_mpl_array_converter/__init__.py.",
+        "prediction": "After the original full suite reruns, the docs/usage.rst astropy doctest at line 847 executes from astropy.units import km without ModuleNotFoundError, and test_mpl_interface tests (test_label, test_convert_unit, test_convert_equivalency, test_dimensionless, test_conversionerror) run instead of being conditionally skipped."
+      },
+      "experiment": {
+        "prediction": "The numpy downgrade from 2.0.2 to 1.26.4 in /opt/venv/bin/python will restore np.argsort returning a plain ndarray without units for unyt_array inputs, resolving the docs/usage.rst argsort doctest. astropy, matplotlib, dask and pint installs will eliminate their respective ModuleNotFoundError skips. Remaining uncertainty: the numpy 2.0 to 1.26.4 argsort dispatch behavior change is a hypothesis without source-level comparison; the sympy run:2 InvalidUnitOperation for Unit('dB')**1 remains unresolved and will still fail.",
+        "validation": "original_full_suite"
+      }
+    },
+    "correction": {
+      "path": "/causal_assessment/providers/0/provider_evidence/0",
+      "failure": "role_or_owner_unavailable",
+      "message": "invalid citation (role_or_owner_unavailable) for 903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+      "evidence_id": "903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+      "allowed_roles": [
+        "provider"
+      ],
+      "required_role": "provider",
+      "environment": "/opt/venv/bin/python",
+      "quote_length": 329,
+      "max_quote_length": 4000,
+      "available_roles": [
+        "intervention"
+      ],
+      "valid_text_indices": [],
+      "exact_texts": [],
+      "errors": [
+        {
+          "path": "/causal_assessment/providers/0/provider_evidence/0",
+          "failure": "role_or_owner_unavailable",
+          "message": "invalid citation (role_or_owner_unavailable) for 903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+          "evidence_id": "903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199",
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_role": "provider",
+          "environment": "/opt/venv/bin/python",
+          "quote_length": 329,
+          "max_quote_length": 4000,
+          "available_roles": [
+            "intervention"
+          ],
+          "valid_text_indices": [],
+          "exact_texts": []
+        },
+        {
+          "path": "/causal_assessment/providers/0/provider_evidence",
+          "failure": "missing_required_evidence_role",
+          "message": "requires exact owner-bound provider evidence",
+          "environment": "/opt/venv/bin/python",
+          "missing_roles": [
+            "provider"
+          ],
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_roles": [
+            "provider"
+          ],
+          "min_citations": 1,
+          "max_citations": 4
+        }
+      ],
+      "review_id": "59ac1be1baa39b3556dd9c892a059e02e87ced1e5cb752e67932a4ea4fcd659e",
+      "required_provider_obligation_ids": [
+        "2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6",
+        "0f4469f37b196547371d3f734e7ae898cb8649953aa6df6bb3f8df9a7d7ed446"
+      ],
+      "required_branch_record_ids": [],
+      "allowed_changed_actions": [
+        "step:install-optional-test-deps",
+        "step:repair-dependencies-77ec2ba8c82e",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:bootstrap-pip",
+        "retained:ci-test-prereq-01",
+        "retained:configure-debian-https",
+        "retained:controller-ensure-pytest",
+        "retained:controller-verify-python",
+        "retained:controller-version-source",
+        "retained:create-project-env",
+        "retained:install-docutils-for-doctest",
+        "retained:install-evidence-system-tools",
+        "retained:install-project",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-build-wheels",
+        "retained:prepare-native-build-prerequisites"
+      ],
+      "staged_import_groups": {
+        "import:astropy@/opt/venv/bin/python": {
+          "obligation_ids": [
+            "2128e76dc0ab86aaa531682264f194340a0e75731cdc95a0aabe6b6697de99f6"
+          ],
+          "may_defer": false
+        },
+        "import:matplotlib@/opt/venv/bin/python": {
+          "obligation_ids": [
+            "0f4469f37b196547371d3f734e7ae898cb8649953aa6df6bb3f8df9a7d7ed446"
+          ],
+          "may_defer": false
+        }
+      },
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "causal_assessment: invalid citation (role_or_owner_unavailable) for 903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199 (2 errors; correct all listed paths)",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "59ac1be1baa39b3556dd9c892a059e02e87ced1e5cb752e67932a4ea4fcd659e",
+        "error": "causal_assessment: invalid citation (role_or_owner_unavailable) for 903f668c137edf3dcbc89bd91e8bb3415f955842544c8b6b422ccfd9c764b199 (2 errors; correct all listed paths)",
+        "paths": [
+          "/causal_assessment/providers/0/provider_evidence/0",
+          "/causal_assessment/providers/0/provider_evidence"
+        ]
+      }
+    ],
+    "review_id": "59ac1be1baa39b3556dd9c892a059e02e87ced1e5cb752e67932a4ea4fcd659e",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}
