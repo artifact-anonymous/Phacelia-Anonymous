@@ -1,0 +1,196 @@
+
+# This script directory
+DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+
+# Windows has its own way
+if [[ "${AGENT_OS}" == *"windows"* ]];
+then
+    . ${DIR}/install_win.sh
+    exit $?
+else
+    . ${DIR}/install_unix.sh
+    exit $?
+fi
+#!/bin/bash
+set -ev
+
+# This script directory
+DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+
+APT_UPDATED="false"
+
+if [[ "${AGENT_OS}" == *"macos"* ]];
+then
+    export PATH="/opt/homebrew/bin:$PATH"
+    export LD_LIBRARY_PATH="/opt/homebrew/lib:$LD_LIBRARY_PATH"
+    export LIBRARY_PATH="/opt/homebrew/lib:$LIBRARY_PATH"
+    export CPATH="/opt/homebrew/include:$CPATH"
+fi
+
+# Utility function to install packages in the OS
+function os_install {
+    PKG=${1}
+
+    if [[ "${AGENT_OS}" == *"macos"* ]];
+    then
+        # Convert package names from apt to brew naming
+        case ${PKG} in
+            "libmpc-dev")
+                PKG="libmpc"
+            ;;
+            "libmpfr-dev")
+                PKG="mpfr"
+            ;;
+            "libgmp-dev")
+                PKG="gmp"
+            ;;
+        esac
+        brew install "${PKG}" || (brew upgrade "${PKG}" && brew cleanup "${PKG}")
+    else
+        if [ "${APT_UPDATED}" == "false" ]
+        then
+            sudo apt update
+            APT_UPDATED="true"
+        fi
+        sudo apt install -y ${PKG}
+    fi
+}
+
+
+
+# Use python or pypy as commands depending on the build
+PYTHON="python"
+if [ "${PYTHON_VERSION}" == "pypy" ] || [ "${PYTHON_VERSION}" == "pypy3" ]
+then
+    PYTHON="${PYTHON_VERSION}"
+fi
+
+# 'pip install' command
+PIP_INSTALL="${PYTHON} -m pip install --upgrade"
+
+# Check that the correct version of Python is running.
+${PYTHON} ${DIR}/check_python_version.py "${PYTHON_VERSION}"
+All OK. The detected python version is CPython 3.8
+
+# Install GMP for compiling mathsat bindings
+if [ "${PYSMT_SOLVER}" == "msat" ] || [ "${PYSMT_SOLVER}" == "yices" ]
+then
+   os_install libgmp-dev
+fi
+
+# Install latest version of SWIG for CVC and BDD
+# (The other solvers in isolation fall-back to the system swig)
+if [ "${PYSMT_SOLVER}" == "cvc5" ] || [ "${PYSMT_SOLVER}" == "bdd" ] || [ "${PYSMT_SOLVER}" == "all" ]
+then
+    os_install flex
+    os_install bison
+    git clone https://github.com/swig/swig.git
+    cd swig
+    git checkout v4.0.2
+    ./autogen.sh && ./configure && make
+    sudo make install
+    cd ..
+fi
+#
+if [ "${PYSMT_SOLVER}" == "yices" ] || \
+   [ "${PYSMT_SOLVER}" == "btor" ] || \
+   [ "${PYSMT_SOLVER}" == "bdd" ] || \
+   [ "${PYSMT_SOLVER}" == "picosat" ]
+then
+    os_install swig
+fi
+
+# GPerf is needed to compile Yices
+if [ "${PYSMT_SOLVER}" == "yices" ] || [ "${PYSMT_SOLVER}" == "all" ]
+then
+    os_install gperf
+fi
+
+# Install dependencies
+$PIP_INSTALL configparser
+Looking in links: /opt/env-agent-wheels
+Collecting configparser
+  Downloading configparser-7.1.0-py3-none-any.whl (17 kB)
+Installing collected packages: configparser
+Successfully installed configparser-7.1.0
+$PIP_INSTALL wheel
+Looking in links: /opt/env-agent-wheels
+Requirement already satisfied: wheel in /opt/venv/lib/python3.8/site-packages (0.45.1)
+$PIP_INSTALL pytest
+Looking in links: /opt/env-agent-wheels
+Requirement already satisfied: pytest in /opt/venv/lib/python3.8/site-packages (8.3.5)
+Requirement already satisfied: tomli>=1 in /opt/venv/lib/python3.8/site-packages (from pytest) (2.5.0)
+Requirement already satisfied: exceptiongroup>=1.0.0rc8 in /opt/venv/lib/python3.8/site-packages (from pytest) (1.3.2)
+Requirement already satisfied: iniconfig in /opt/venv/lib/python3.8/site-packages (from pytest) (2.1.0)
+Requirement already satisfied: pluggy<2,>=1.5 in /opt/venv/lib/python3.8/site-packages (from pytest) (1.5.0)
+Requirement already satisfied: packaging in /opt/venv/lib/python3.8/site-packages (from pytest) (26.2)
+Requirement already satisfied: typing-extensions>=4.6.0 in /opt/venv/lib/python3.8/site-packages (from exceptiongroup>=1.0.0rc8->pytest) (4.13.2)
+
+if [ "${PYSMT_SOLVER}" == "cvc5" ]
+then
+    $PIP_INSTALL toml
+fi
+
+# Needed only when using "act" locally
+# if [ "${PYSMT_SOLVER}" == "cvc5" ] || [ "${PYSMT_SOLVER}" == "btor" ] || [ "${PYSMT_SOLVER}" == "all" ]
+# then
+#     os_install cmake
+# fi
+
+# Install gmpy if needed
+if [ "${PYSMT_GMPY}" == "TRUE" ]
+then
+    os_install libmpfr-dev
+    os_install libmpc-dev
+    $PIP_INSTALL gmpy2;
+fi
+
+# Install cython if needed
+if [ "${PYSMT_CYTHON}" == "TRUE" ] || \
+   [ "${PYSMT_SOLVER}" == "btor" ] || \
+   [ "${PYSMT_SOLVER}" == "all" ]
+then
+    $PIP_INSTALL cython
+fi
+
+# Install the solver(s)!
+${PYTHON} install.py --confirm-agreement
+Nothing to do.
+Try with 'install.py --help'
+
+# Install the binaries for the *_wrap case
+if [ "${PYSMT_SOLVER}" == "all" ] || [ "${PYSMT_SOLVER}" == *"z3_wrap"* ]; then
+    if [[ "${AGENT_OS}" == *"macos"* ]];
+    then
+        wget -O /tmp/z3.zip https://github.com/Z3Prover/z3/releases/download/z3-4.13.0/z3-4.13.0-x64-osx-11.7.10.zip
+    else
+        wget -O /tmp/z3.zip https://github.com/Z3Prover/z3/releases/download/z3-4.13.0/z3-4.13.0-x64-glibc-2.31.zip
+    fi
+    unzip /tmp/z3.zip -d /tmp/z3
+    cp -v /tmp/z3/*/bin/z3 pysmt/test/smtlib/bin/z3;
+    chmod +x pysmt/test/smtlib/bin/z3;
+    mv pysmt/test/smtlib/bin/z3.solver.sh.template pysmt/test/smtlib/bin/z3.solver.sh ;
+fi
+if [ "${PYSMT_SOLVER}" == "all" ] || [ "${PYSMT_SOLVER}" == *"msat_wrap"* ];
+then
+    ${PYTHON} install.py --msat --conf --force;
+    cp -v $(find ~/.smt_solvers/ -name mathsat -type f) pysmt/test/smtlib/bin/mathsat;
+    mv pysmt/test/smtlib/bin/mathsat.solver.sh.template pysmt/test/smtlib/bin/mathsat.solver.sh ;
+fi
+
+# Check that the solvers are installed
+${PYTHON} install.py --check
+Installed Solvers:
+  msat      False (None)              Not in Python's path!
+  cvc5      False (None)              Not in Python's path!
+  cvc4      False (None)              Not in Python's path!
+  z3        False (None)              Not in Python's path!
+  yices     False (None)              Not in Python's path!
+  btor      False (None)              Not in Python's path!
+  picosat   False (None)              Not in Python's path!
+  bdd       False (None)              Not in Python's path!
+
+Solvers: 
+Quantifier Eliminators: shannon, selfsub
+UNSAT-Cores: 
+Interpolators: 
