@@ -1,0 +1,324 @@
+{
+  "proposal": {
+    "rationale": "The test subprocess invokes the 'jq' system binary via subprocess.Popen([\"jq\", program]), but jq is not installed in the python:3.13-slim-bookworm base image. Install it via apt-get as a system prerequisite before the test environment is used.",
+    "addresses": [
+      "executable:jq",
+      "diagnosis:2b078a07b8eccab7",
+      "diagnosis:bf4de384a12bbd1a",
+      "diagnosis:3a13adbbce515848",
+      "diagnosis:8e370937c1bbbabd",
+      "diagnosis:306ecf97a27ddae7"
+    ],
+    "append_steps": [
+      {
+        "id": "install-jq-binary",
+        "command": "apt-get update && apt-get install -y --no-install-recommends jq && jq --version",
+        "cwd": ".",
+        "env": {},
+        "before": "bootstrap-pip"
+      }
+    ],
+    "behavior_reviews": [
+      {
+        "behavior_id": "behavior:176bdce2e297a79c",
+        "status": "planned",
+        "failure_refs": [
+          "run:0"
+        ],
+        "hypothesis": "The subprocess.Popen call in llm_jq.py at line 82 invokes the 'jq' CLI binary which is absent from the slim Debian base image, producing FileNotFoundError. Installing the jq Debian package provides /usr/bin/jq on the test PATH.",
+        "prediction": "After apt-get install jq, subprocess.Popen([\"jq\", \".people[0].name\"]) will find the binary, process it successfully, and the Click test runner will receive exit_code 0 with the expected '\"Alice\"\\n' output.",
+        "target_python": "/opt/venv/bin/python"
+      }
+    ]
+  },
+  "candidate": {
+    "python_version": "3.13",
+    "manager": "pip",
+    "rationale": "The test subprocess invokes the 'jq' system binary via subprocess.Popen([\"jq\", program]), but jq is not installed in the python:3.13-slim-bookworm base image. Install it via apt-get as a system prerequisite before the test environment is used.",
+    "tool_versions": {
+      "pip": "26.0.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v2",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-jq-binary",
+        "command": "apt-get update && apt-get install -y --no-install-recommends jq && jq --version",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==26.0.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[test]'",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "PIP_PREFER_BINARY": "1",
+          "PIP_UPLOADED_PRIOR_TO": "2024-10-27T17:35:32Z"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '13']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.9']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "python -m pytest",
+      "per_test_timeout": 300,
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true"
+      },
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/test.yml: python -m pytest"
+    ]
+  },
+  "review": {
+    "review_id": "1402b711c7fed282f88ce413a017f9d239653241c624c80b870cde26739a1fbe",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction"
+    ],
+    "reviewed_actions": [
+      "step:install-jq-binary",
+      "step_order"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.behavior_reviews[0].prediction",
+        "quote": "will find the binary, process it successfully, and the Click test runner will receive exit_code 0 with the expected '\"Alice\"\\n' output",
+        "action": "step:install-jq-binary",
+        "reason": "The jq binary installation and PATH availability are supported by the action's compiled execution environment (PATH includes /usr/bin). However, the exact output format of the installed Debian jq version and its compatibility with the test's stderr assertion remain unverified until full suite execution."
+      }
+    ],
+    "experiment": {
+      "prediction": "After apt-get install jq, subprocess.Popen([\"jq\", \".people[0].name\"]) in the test process will locate /usr/bin/jq on PATH, execute it against the piped JSON, and the Click CliRunner will receive exit_code 0 with stdout '\"Alice\"\\n' and stderr '.people[0].name\\n'. Remaining uncertainty: the exact Debian jq package version's output formatting for single-field extraction.",
+      "validation": "original_full_suite"
+    },
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "step:install-jq-binary",
+      "failure_ref": "run:0",
+      "evidence_quote": "FileNotFoundError: [Errno 2] No such file or directory: 'jq'",
+      "mechanism": "The subprocess.Popen call at llm_jq.py:82 searches the process PATH for the 'jq' executable. The python:3.13-slim-bookworm base image does not include the jq package, so Popen raises FileNotFoundError. The new step runs apt-get install jq which places /usr/bin/jq, a directory already present in the validation PATH (/usr/bin), making the binary discoverable by subprocess.Popen without any Python-level changes.",
+      "prediction": "After the jq binary is installed, subprocess.Popen([\"jq\", \".people[0].name\"]) will successfully fork and exec /usr/bin/jq, which filters the JSON input {\"people\": [{\"name\": \"Alice\"}]} through the program .people[0].name, producing the expected quoted output. The Click CliRunner result.exit_code will be 0 instead of 1, resolving the assertion at tests/test_jq.py:39."
+    }
+  },
+  "review_id": "1402b711c7fed282f88ce413a017f9d239653241c624c80b870cde26739a1fbe",
+  "correction": {
+    "path": "/configuration_intervention/evidence_quote",
+    "failure": "non_exact_failure_quote",
+    "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+    "failure_ref": "run:0",
+    "exact_texts": [
+      "tests/test_jq.py:39: in test_plugin",
+      "assert result.exit_code == 0",
+      "E   AssertionError: assert 1 == 0"
+    ],
+    "errors": [
+      {
+        "path": "/configuration_intervention/evidence_quote",
+        "failure": "non_exact_failure_quote",
+        "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+        "failure_ref": "run:0",
+        "exact_texts": [
+          "tests/test_jq.py:39: in test_plugin",
+          "assert result.exit_code == 0",
+          "E   AssertionError: assert 1 == 0"
+        ]
+      }
+    ],
+    "review_id": "1402b711c7fed282f88ce413a017f9d239653241c624c80b870cde26739a1fbe",
+    "required_provider_obligation_ids": [],
+    "required_branch_record_ids": [],
+    "allowed_changed_actions": [
+      "step:install-jq-binary",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:configure-debian-https",
+      "retained:controller-artifact-tools",
+      "retained:prepare-build-wheel-directory"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "7f43ff9fd0fa6be3d38fa41749e187d2d9c5de1197901b0c71672cd9fb945a4e",
+      "candidate_plan_sha256": "6c5efbd050ca928bb6e4d2ff31ada9c25c282fa680bb9fe0da001fb3455e4d80",
+      "proposal_sha256": "011aa431f15cd9e1683b816881686890214f590995c5fcb8d3bb4af12132aec1"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "1402b711c7fed282f88ce413a017f9d239653241c624c80b870cde26739a1fbe",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction"
+      ],
+      "reviewed_actions": [
+        "step:install-jq-binary",
+        "step_order"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.behavior_reviews[0].prediction",
+          "quote": "will find the binary, process it successfully, and the Click test runner will receive exit_code 0 with the expected '\"Alice\"\\n' output",
+          "action": "step:install-jq-binary",
+          "reason": "The jq binary installation and PATH availability are supported by the action's compiled execution environment (PATH includes /usr/bin). However, the exact output format of the installed Debian jq version and its compatibility with the test's stderr assertion remain unverified until full suite execution."
+        }
+      ],
+      "experiment": {
+        "prediction": "After apt-get install jq, subprocess.Popen([\"jq\", \".people[0].name\"]) in the test process will locate /usr/bin/jq on PATH, execute it against the piped JSON, and the Click CliRunner will receive exit_code 0 with stdout '\"Alice\"\\n' and stderr '.people[0].name\\n'. Remaining uncertainty: the exact Debian jq package version's output formatting for single-field extraction.",
+        "validation": "original_full_suite"
+      },
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "step:install-jq-binary",
+        "failure_ref": "run:0",
+        "evidence_quote": "FileNotFoundError: [Errno 2] No such file or directory: 'jq'",
+        "mechanism": "The subprocess.Popen call at llm_jq.py:82 searches the process PATH for the 'jq' executable. The python:3.13-slim-bookworm base image does not include the jq package, so Popen raises FileNotFoundError. The new step runs apt-get install jq which places /usr/bin/jq, a directory already present in the validation PATH (/usr/bin), making the binary discoverable by subprocess.Popen without any Python-level changes.",
+        "prediction": "After the jq binary is installed, subprocess.Popen([\"jq\", \".people[0].name\"]) will successfully fork and exec /usr/bin/jq, which filters the JSON input {\"people\": [{\"name\": \"Alice\"}]} through the program .people[0].name, producing the expected quoted output. The Click CliRunner result.exit_code will be 0 instead of 1, resolving the assertion at tests/test_jq.py:39."
+      }
+    },
+    "correction": {
+      "path": "/configuration_intervention/evidence_quote",
+      "failure": "non_exact_failure_quote",
+      "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+      "failure_ref": "run:0",
+      "exact_texts": [
+        "tests/test_jq.py:39: in test_plugin",
+        "assert result.exit_code == 0",
+        "E   AssertionError: assert 1 == 0"
+      ],
+      "errors": [
+        {
+          "path": "/configuration_intervention/evidence_quote",
+          "failure": "non_exact_failure_quote",
+          "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+          "failure_ref": "run:0",
+          "exact_texts": [
+            "tests/test_jq.py:39: in test_plugin",
+            "assert result.exit_code == 0",
+            "E   AssertionError: assert 1 == 0"
+          ]
+        }
+      ],
+      "review_id": "1402b711c7fed282f88ce413a017f9d239653241c624c80b870cde26739a1fbe",
+      "required_provider_obligation_ids": [],
+      "required_branch_record_ids": [],
+      "allowed_changed_actions": [
+        "step:install-jq-binary",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:configure-debian-https",
+        "retained:controller-artifact-tools",
+        "retained:prepare-build-wheel-directory"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "configuration_intervention: Configuration intervention requires exact observed evidence, mechanism and prediction",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "1402b711c7fed282f88ce413a017f9d239653241c624c80b870cde26739a1fbe",
+        "error": "configuration_intervention: Configuration intervention requires exact observed evidence, mechanism and prediction",
+        "paths": [
+          "/configuration_intervention/evidence_quote"
+        ]
+      }
+    ],
+    "review_id": "1402b711c7fed282f88ce413a017f9d239653241c624c80b870cde26739a1fbe",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}
