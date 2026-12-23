@@ -1,0 +1,237 @@
+{
+  "proposal": {
+    "rationale": "pyright 1.1.412's _resolve_strategy (pyright/node.py:117-130) first checks USE_NODEJS_WHEEL (env_to_bool default=True) then importlib.util.find_spec('nodejs_wheel'). The nodejs-wheel-binaries package (declared as pyright[nodejs] extra in Requires-Dist) is not installed. With no global node binary on PATH either, pyright falls through to nodeenv which crashes parsing Node.js version string '27.0.0-alpha.0.4.0' at nodeenv.py:182 (int('0-alpha') → ValueError). Installing nodejs-wheel-binaries into the project venv makes find_spec('nodejs_wheel') succeed, selecting NodeJSWheelStrategy and bypassing the broken nodeenv path.",
+    "addresses": [
+      "unclassified_failure"
+    ],
+    "append_steps": [
+      {
+        "id": "install-nodejs-wheel-binaries",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input nodejs-wheel-binaries==24.17.0",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "behavior_reviews": [
+      {
+        "status": "planned",
+        "failure_refs": [
+          "unclassified_failure"
+        ],
+        "hypothesis": "pyright/node.py _resolve_strategy at line 118 tests USE_NODEJS_WHEEL (default True) then find_spec('nodejs_wheel') at line 119. Without nodejs-wheel-binaries installed, it falls to USE_GLOBAL_NODE (line 123, no node on PATH) then to NodeenvStrategy (line 130) calling _ensure_node_env → subprocess of python -m nodeenv → nodeenv.py:182 parse_version calls int('0-alpha') on version '27.0.0-alpha.0.4.0'. Installing nodejs-wheel-binaries provides the nodejs_wheel module, causing line 121 to return NodeJSWheelStrategy and skip nodeenv entirely.",
+        "prediction": "make check's pyright invocation will resolve node via the nodejs_wheel package's node binary rather than spawning nodeenv subprocess; the ValueError from nodeenv.py:182 will not occur and make check will complete with exit 0.",
+        "target_python": "/opt/venv/bin/python3"
+      }
+    ]
+  },
+  "candidate": {
+    "python_version": "3.9",
+    "manager": "uv",
+    "rationale": "pyright 1.1.412's _resolve_strategy (pyright/node.py:117-130) first checks USE_NODEJS_WHEEL (env_to_bool default=True) then importlib.util.find_spec('nodejs_wheel'). The nodejs-wheel-binaries package (declared as pyright[nodejs] extra in Requires-Dist) is not installed. With no global node binary on PATH either, pyright falls through to nodeenv which crashes parsing Node.js version string '27.0.0-alpha.0.4.0' at nodeenv.py:182 (int('0-alpha') → ValueError). Installing nodejs-wheel-binaries into the project venv makes find_spec('nodejs_wheel') succeed, selecting NodeJSWheelStrategy and bypassing the broken nodeenv path.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v2",
+    "env": {
+      "PATH": "/opt/env-agent-tools/bin:/opt/venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "UV_PROJECT_ENVIRONMENT": "/opt/venv",
+      "UV_TOOL_BIN_DIR": "/opt/env-agent-tools/bin",
+      "UV_TOOL_DIR": "/opt/tools/uv-installed",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential make patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential make patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential make patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-uv",
+        "command": "/usr/local/bin/python -m venv /opt/tools/uv && /opt/tools/pip/bin/python -m pip --python /opt/tools/uv/bin/python install --no-input uv==0.6.17 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/uv/bin/uv /opt/env-agent-tools/bin/uv",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "make install",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "UV_PROJECT_ENVIRONMENT": "/opt/venv",
+          "UV_PYTHON": "3.9",
+          "UV_PYTHON_DOWNLOADS": "never"
+        },
+        "provides": [
+          "ci-step:4",
+          "project-installed"
+        ]
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '9']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.8']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels hatchling",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-nodejs-wheel-binaries",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input nodejs-wheel-binaries==24.17.0",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "bash -eo pipefail -c '# repo-env-ci-sequence-v1: [\"step-5-test-1\"]\nexport GITHUB_WORKSPACE=\"$(cd -- . && pwd)\"\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport UV_PYTHON=3.9\nexport CI=true\nexport GITHUB_ACTIONS=true\nREPO_ENV_CI_STAGE=step-5-test-1 make test\n)\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport UV_PYTHON=3.9\nexport CI=true\nexport GITHUB_ACTIONS=true\nmake check\n)'",
+      "per_test_timeout": 300,
+      "env": {
+        "UV_NO_SYNC": "1"
+      },
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/main.yml: bash -eo pipefail -c '# repo-env-ci-sequence-v1: [\"step-5-test-1\"]\nexport GITHUB_WORKSPACE=\"$(cd -- . && pwd)\"\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport UV_PYTHON=3.9\nexport CI=true\nexport GITHUB_ACTIONS=true\nREPO_ENV_CI_STAGE=step-5-test-1 make test\n)\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport UV_PYTHON=3.9\nexport CI=true\nexport GITHUB_ACTIONS=true\nmake check\n)'"
+    ]
+  },
+  "review": {
+    "review_id": "16f0a646f941331bf5b78aaf529dd3fde4107ee946981a363ae1aa18b7e80b28",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction"
+    ],
+    "reviewed_actions": [
+      "step:install-nodejs-wheel-binaries",
+      "step_order"
+    ],
+    "issues": [],
+    "experiment": {
+      "prediction": "After installing nodejs-wheel-binaries==24.17.0 into /opt/venv, pyright's _resolve_strategy will detect nodejs_wheel via find_spec and select NodeJSWheelStrategy, bypassing the broken nodeenv subprocess. The remaining uncertainty is whether the bundled Node.js 24.17.0 binary is API-compatible with pyright 1.1.412's TypeScript execution; the original full test suite and make check must verify this.",
+      "validation": "original_full_suite"
+    },
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "step:install-nodejs-wheel-binaries",
+      "failure_ref": "candidate:3594f10a691502cf2059b22538f55eaf7f2265836cfb2079ed06998692fc309f:startup:0b36d91c9d6b036eec6b20fde892b9a3cb01df69340d7995bc927fa21a79eafb",
+      "evidence_quote": "RuntimeError: nodeenv failed; for more reliable node.js binaries try `pip install pyright[nodejs]`",
+      "mechanism": "pyright's _resolve_strategy (node.py lines 117-130) checks USE_NODEJS_WHEEL (default True) then importlib.util.find_spec('nodejs_wheel'); when nodejs-wheel-binaries is not installed, find_spec returns None, execution falls through USE_GLOBAL_NODE to NodeenvStrategy at line 130, spawning python -m nodeenv which crashes at parse_version('27.0.0-alpha.0.4.0'). Installing nodejs-wheel-binaries==24.17.0 makes find_spec succeed, causing _resolve_strategy to return NodeJSWheelStrategy using the package's bundled node binary.",
+      "prediction": "make check's pyright invocation will resolve node via NodeJSWheelStrategy; the ValueError at nodeenv.py:182 and the resulting RuntimeError will not occur, and pyright will execute successfully."
+    }
+  },
+  "review_id": "16f0a646f941331bf5b78aaf529dd3fde4107ee946981a363ae1aa18b7e80b28",
+  "correction": {},
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "3594f10a691502cf2059b22538f55eaf7f2265836cfb2079ed06998692fc309f",
+      "candidate_plan_sha256": "0c6823f7ef21c94b10a9ba0093b9ddc635a925614ba48abd023867ace5d6d7cf",
+      "proposal_sha256": "065f07ca0735000e6c6389ca5bbaeb9eca4fe173ffa6e54e647b0ae1bc16022e"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "16f0a646f941331bf5b78aaf529dd3fde4107ee946981a363ae1aa18b7e80b28",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction"
+      ],
+      "reviewed_actions": [
+        "step:install-nodejs-wheel-binaries",
+        "step_order"
+      ],
+      "issues": [],
+      "experiment": {
+        "prediction": "After installing nodejs-wheel-binaries==24.17.0 into /opt/venv, pyright's _resolve_strategy will detect nodejs_wheel via find_spec and select NodeJSWheelStrategy, bypassing the broken nodeenv subprocess. The remaining uncertainty is whether the bundled Node.js 24.17.0 binary is API-compatible with pyright 1.1.412's TypeScript execution; the original full test suite and make check must verify this.",
+        "validation": "original_full_suite"
+      },
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "step:install-nodejs-wheel-binaries",
+        "failure_ref": "candidate:3594f10a691502cf2059b22538f55eaf7f2265836cfb2079ed06998692fc309f:startup:0b36d91c9d6b036eec6b20fde892b9a3cb01df69340d7995bc927fa21a79eafb",
+        "evidence_quote": "RuntimeError: nodeenv failed; for more reliable node.js binaries try `pip install pyright[nodejs]`",
+        "mechanism": "pyright's _resolve_strategy (node.py lines 117-130) checks USE_NODEJS_WHEEL (default True) then importlib.util.find_spec('nodejs_wheel'); when nodejs-wheel-binaries is not installed, find_spec returns None, execution falls through USE_GLOBAL_NODE to NodeenvStrategy at line 130, spawning python -m nodeenv which crashes at parse_version('27.0.0-alpha.0.4.0'). Installing nodejs-wheel-binaries==24.17.0 makes find_spec succeed, causing _resolve_strategy to return NodeJSWheelStrategy using the package's bundled node binary.",
+        "prediction": "make check's pyright invocation will resolve node via NodeJSWheelStrategy; the ValueError at nodeenv.py:182 and the resulting RuntimeError will not occur, and pyright will execute successfully."
+      }
+    },
+    "correction": {},
+    "protocol_error": "Repair consistency review has an invalid status/issues combination",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "16f0a646f941331bf5b78aaf529dd3fde4107ee946981a363ae1aa18b7e80b28",
+        "error": "Repair consistency review has an invalid status/issues combination",
+        "paths": []
+      }
+    ],
+    "review_id": "16f0a646f941331bf5b78aaf529dd3fde4107ee946981a363ae1aa18b7e80b28",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}
