@@ -1,0 +1,361 @@
+{
+  "proposal": {
+    "rationale": "pip check in /opt/venv/bin/python returns exit 1 because tox-uv-bare 1.36.1 requires packaging>=26 (installed 24.0), tomli>=2.4 (installed 2.0.1), and tox<5,>=4.52.1 (installed 4.15.0), while python-discovery 1.9.11 requires filelock>=3.16.1 (installed 3.13.4). These four pinned versions from requirements.txt are stale relative to the installed tool versions. A joint upgrade of all four packages in a single resolver transaction in the persistent failure reporter satisfies every declared bound: packaging 26.0 (Requires-Python >=3.8), tomli 2.4.1 (>=3.8), tox 4.52.1 (>=3.10, the oldest Python-3.10-compatible release in the required range), and filelock 3.16.1 (>=3.8). Plasmapy's own constraints (packaging>=22.0, tox>=4.12.1) and other reverse dependents (astropy packaging>=19, matplotlib packaging>=20, tox-uv tox<5>=4.14, virtualenv filelock<4>=3.12.2) are all satisfied by the chosen versions. This is an experimental hypothesis; pip check and the unchanged full suite must verify.",
+    "addresses": [
+      "dependency_conflict"
+    ],
+    "dependency_updates": [
+      {
+        "python": "/opt/venv/bin/python",
+        "requirements": [
+          "packaging==26.0",
+          "tomli==2.4.1",
+          "tox==4.52.1",
+          "filelock==3.16.1"
+        ]
+      }
+    ],
+    "behavior_reviews": [
+      {
+        "failure_refs": [
+          "dependency_conflict"
+        ],
+        "status": "planned",
+        "hypothesis": "tox-uv-bare 1.36.1 and python-discovery 1.9.11 declare dependency bounds (packaging>=26, tomli>=2.4, tox>=4.52.1,<5, filelock>=3.16.1) that conflict with the versions pinned by requirements.txt (packaging 24.0, tomli 2.0.1, tox 4.15.0, filelock 3.13.4). Upgrading all four in one joint transaction resolves every pip check violation while remaining within Python 3.10 Requires-Python bounds.",
+        "prediction": "pip check returns exit code 0 in /opt/venv/bin/python, unblocking collection and the pytest test run.",
+        "target_python": "/opt/venv/bin/python"
+      }
+    ]
+  },
+  "candidate": {
+    "python_version": "3.10",
+    "manager": "pip",
+    "rationale": "pip check in /opt/venv/bin/python returns exit 1 because tox-uv-bare 1.36.1 requires packaging>=26 (installed 24.0), tomli>=2.4 (installed 2.0.1), and tox<5,>=4.52.1 (installed 4.15.0), while python-discovery 1.9.11 requires filelock>=3.16.1 (installed 3.13.4). These four pinned versions from requirements.txt are stale relative to the installed tool versions. A joint upgrade of all four packages in a single resolver transaction in the persistent failure reporter satisfies every declared bound: packaging 26.0 (Requires-Python >=3.8), tomli 2.4.1 (>=3.8), tox 4.52.1 (>=3.10, the oldest Python-3.10-compatible release in the required range), and filelock 3.16.1 (>=3.8). Plasmapy's own constraints (packaging>=22.0, tox>=4.12.1) and other reverse dependents (astropy packaging>=19, matplotlib packaging>=20, tox-uv tox<5>=4.14, virtualenv filelock<4>=3.12.2) are all satisfied by the chosen versions. This is an experimental hypothesis; pip check and the unchanged full suite must verify.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "version-source-git"
+        ]
+      },
+      {
+        "id": "controller-version-source",
+        "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': 'b1c5202237c25fdca1befda038d982fb189e70c5b6de71ad3fc10fce41012534', 'commit': 'b0cecc85d74c5f9c666b4bfb06f5e3fbc308f321'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "version-source-git"
+        ],
+        "provides": [
+          "version-source-ready"
+        ]
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .[tests]",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt -e '.[tests]'",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.10']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools >= 61.2.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools-scm >= 6.3.2' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'wheel >= 0.37.0'",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "repair-dependencies-6c5dce02fe5f",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --editable /workspace filelock==3.16.1 packaging==26.0 tomli==2.4.1 tox==4.52.1 --dry-run --report /tmp/rea-resolution-6c5dce02fe5f.json && /opt/venv/bin/python -c 'import json; d=json.load(open('\"'\"'/tmp/rea-resolution-6c5dce02fe5f.json'\"'\"')); print(\"REA_RESOLUTION: \"+json.dumps({\"executed\":False,\"packages\":[{\"name\":i[\"metadata\"][\"name\"],\"version\":i[\"metadata\"][\"version\"]} for i in d.get(\"install\",[])]},sort_keys=True))' && /opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --editable /workspace filelock==3.16.1 packaging==26.0 tomli==2.4.1 tox==4.52.1",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "."
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "pytest",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": [
+      "Undefined CI matrix reference matrix.toxargs; available matrix keys: name, os, python, toxenv. Evaluated as an empty string; no other matrix key is substituted.",
+      "Undefined CI matrix reference matrix.toxposargs; available matrix keys: name, os, python, toxenv. Evaluated as an empty string; no other matrix key is substituted.",
+      "Undefined CI matrix reference matrix.toxargs; available matrix keys: name, os, python, toxenv, toxposargs. Evaluated as an empty string; no other matrix key is substituted.",
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry docs/contributing/testing_guide.rst: pytest"
+    ]
+  },
+  "review": {
+    "review_id": "7c11bf73ef8b8f061723c3f5e5c2bfcb5a8704cc810b63bba3f461db86abdcb3",
+    "status": "inconsistent",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction"
+    ],
+    "reviewed_actions": [
+      "step:repair-dependencies-6c5dce02fe5f",
+      "step_order"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.rationale",
+        "quote": "A joint upgrade of all four packages in a single resolver transaction in the persistent failure reporter satisfies every declared bound",
+        "action": "step:repair-dependencies-6c5dce02fe5f",
+        "reason": "tox 4.52.1 (the pinned version) declares filelock>=3.25 in its own Requires-Dist, but the same command explicitly pins filelock==3.16.1. This creates a new resolution conflict that pip check would report, contradicting the claim that every declared bound is satisfied.",
+        "dependency_bounds": [
+          {
+            "python": "/opt/venv/bin/python",
+            "source": "release",
+            "parent": "tox",
+            "version": "4.52.1",
+            "requirement": "filelock>=3.25"
+          }
+        ],
+        "pin_exclusion": {
+          "python": "/opt/venv/bin/python",
+          "requirement": "filelock>=3.25"
+        }
+      },
+      {
+        "claim": "proposal.behavior_reviews[0].hypothesis",
+        "quote": "Upgrading all four in one joint transaction resolves every pip check violation while remaining within Python 3.10 Requires-Python bounds",
+        "action": "step:repair-dependencies-6c5dce02fe5f",
+        "reason": "The joint transaction introduces new violations: tox 4.52.1 requires filelock>=3.25 (excluded by the filelock==3.16.1 pin), virtualenv>=21.1 (installed virtualenv is 20.26.0), and pyproject-api>=1.10 (installed pyproject-api is 1.6.1). The hypothesis is not limited to Python bounds; the explicit filelock pin is irreconcilable with tox 4.52.1's own declaration.",
+        "dependency_bounds": [
+          {
+            "python": "/opt/venv/bin/python",
+            "source": "release",
+            "parent": "tox",
+            "version": "4.52.1",
+            "requirement": "filelock>=3.25"
+          },
+          {
+            "python": "/opt/venv/bin/python",
+            "source": "release",
+            "parent": "tox",
+            "version": "4.52.1",
+            "requirement": "virtualenv>=21.1"
+          },
+          {
+            "python": "/opt/venv/bin/python",
+            "source": "release",
+            "parent": "tox",
+            "version": "4.52.1",
+            "requirement": "pyproject-api>=1.10"
+          }
+        ],
+        "pin_exclusion": {
+          "python": "/opt/venv/bin/python",
+          "requirement": "filelock>=3.25"
+        }
+      },
+      {
+        "claim": "proposal.behavior_reviews[0].prediction",
+        "quote": "pip check returns exit code 0 in /opt/venv/bin/python",
+        "action": "step:repair-dependencies-6c5dce02fe5f",
+        "reason": "Because tox 4.52.1 declares filelock>=3.25 and the command pins filelock==3.16.1, pip check would report 'tox 4.52.1 has requirement filelock>=3.25, but you have filelock 3.16.1', yielding exit code 1 rather than 0.",
+        "dependency_bounds": [
+          {
+            "python": "/opt/venv/bin/python",
+            "source": "release",
+            "parent": "tox",
+            "version": "4.52.1",
+            "requirement": "filelock>=3.25"
+          }
+        ],
+        "pin_exclusion": {
+          "python": "/opt/venv/bin/python",
+          "requirement": "filelock>=3.25"
+        }
+      }
+    ]
+  },
+  "review_id": "7c11bf73ef8b8f061723c3f5e5c2bfcb5a8704cc810b63bba3f461db86abdcb3",
+  "correction": {},
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "d9e89d932e9f200cea7006d20f3aec8f458a1bc181acbfe013f9c4f45e84cfe5",
+      "candidate_plan_sha256": "90ddf88439931634c106b15f8c29e5b2b3e7e2fafff1453cc5ffa0a5a34b3f27",
+      "proposal_sha256": "950f923d0f050855affc89713e5f3e7f75c907bfecbbd2a7bc4e54e6c08a55f1"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "7c11bf73ef8b8f061723c3f5e5c2bfcb5a8704cc810b63bba3f461db86abdcb3",
+      "status": "inconsistent",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction"
+      ],
+      "reviewed_actions": [
+        "step:repair-dependencies-6c5dce02fe5f",
+        "step_order"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.rationale",
+          "quote": "A joint upgrade of all four packages in a single resolver transaction in the persistent failure reporter satisfies every declared bound",
+          "action": "step:repair-dependencies-6c5dce02fe5f",
+          "reason": "tox 4.52.1 (the pinned version) declares filelock>=3.25 in its own Requires-Dist, but the same command explicitly pins filelock==3.16.1. This creates a new resolution conflict that pip check would report, contradicting the claim that every declared bound is satisfied.",
+          "dependency_bounds": [
+            {
+              "python": "/opt/venv/bin/python",
+              "source": "release",
+              "parent": "tox",
+              "version": "4.52.1",
+              "requirement": "filelock>=3.25"
+            }
+          ],
+          "pin_exclusion": {
+            "python": "/opt/venv/bin/python",
+            "requirement": "filelock>=3.25"
+          }
+        },
+        {
+          "claim": "proposal.behavior_reviews[0].hypothesis",
+          "quote": "Upgrading all four in one joint transaction resolves every pip check violation while remaining within Python 3.10 Requires-Python bounds",
+          "action": "step:repair-dependencies-6c5dce02fe5f",
+          "reason": "The joint transaction introduces new violations: tox 4.52.1 requires filelock>=3.25 (excluded by the filelock==3.16.1 pin), virtualenv>=21.1 (installed virtualenv is 20.26.0), and pyproject-api>=1.10 (installed pyproject-api is 1.6.1). The hypothesis is not limited to Python bounds; the explicit filelock pin is irreconcilable with tox 4.52.1's own declaration.",
+          "dependency_bounds": [
+            {
+              "python": "/opt/venv/bin/python",
+              "source": "release",
+              "parent": "tox",
+              "version": "4.52.1",
+              "requirement": "filelock>=3.25"
+            },
+            {
+              "python": "/opt/venv/bin/python",
+              "source": "release",
+              "parent": "tox",
+              "version": "4.52.1",
+              "requirement": "virtualenv>=21.1"
+            },
+            {
+              "python": "/opt/venv/bin/python",
+              "source": "release",
+              "parent": "tox",
+              "version": "4.52.1",
+              "requirement": "pyproject-api>=1.10"
+            }
+          ],
+          "pin_exclusion": {
+            "python": "/opt/venv/bin/python",
+            "requirement": "filelock>=3.25"
+          }
+        },
+        {
+          "claim": "proposal.behavior_reviews[0].prediction",
+          "quote": "pip check returns exit code 0 in /opt/venv/bin/python",
+          "action": "step:repair-dependencies-6c5dce02fe5f",
+          "reason": "Because tox 4.52.1 declares filelock>=3.25 and the command pins filelock==3.16.1, pip check would report 'tox 4.52.1 has requirement filelock>=3.25, but you have filelock 3.16.1', yielding exit code 1 rather than 0.",
+          "dependency_bounds": [
+            {
+              "python": "/opt/venv/bin/python",
+              "source": "release",
+              "parent": "tox",
+              "version": "4.52.1",
+              "requirement": "filelock>=3.25"
+            }
+          ],
+          "pin_exclusion": {
+            "python": "/opt/venv/bin/python",
+            "requirement": "filelock>=3.25"
+          }
+        }
+      ]
+    },
+    "correction": {},
+    "protocol_error": "For an inconsistent issue based on Requires-Dist metadata, put each declaration in dependency_bounds: [{python, source: \"installed\" or \"release\", parent, version, requirement}]. Copy the whole PEP 508 requirement including markers. Use the action recipient and the exact declaring parent release. Keep one recipient per issue. A non-null pin_exclusion in a dependency conflict review needs its matching declaration. Explain the conflict qualitatively in reason; the controller adds the checked bounds to the rejection. Request an inventory or exact release page if needed. For conflicting bounds on an indirect dependency, use null for pin_exclusion and supply both parents in dependency_bounds. For an independent objection use null. When observations.review_dependency_conflict is true, each inconsistent issue on a package action must make that distinction explicitly.",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "7c11bf73ef8b8f061723c3f5e5c2bfcb5a8704cc810b63bba3f461db86abdcb3",
+        "error": "For an inconsistent issue based on Requires-Dist metadata, put each declaration in dependency_bounds: [{python, source: \"installed\" or \"release\", parent, version, requirement}]. Copy the whole PEP 508 requirement including markers. Use the action recipient and the exact declaring parent release. Keep one recipient per issue. A non-null pin_exclusion in a dependency conflict review needs its matching declaration. Explain the conflict qualitatively in reason; the controller adds the checked bounds to the rejection. Request an inventory or exact release page if needed. For conflicting bounds on an indirect dependency, use null for pin_exclusion and supply both parents in dependency_bounds. For an independent objection use null. When observations.review_dependency_conflict is true, each inconsistent issue on a package action must make that distinction explicitly.",
+        "paths": []
+      }
+    ],
+    "review_id": "7c11bf73ef8b8f061723c3f5e5c2bfcb5a8704cc810b63bba3f461db86abdcb3",
+    "mandatory": false
+  },
+  "status": "unexecuted_review_protocol_failure"
+}
