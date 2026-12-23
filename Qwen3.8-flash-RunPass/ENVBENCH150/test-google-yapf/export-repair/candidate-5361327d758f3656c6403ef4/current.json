@@ -1,0 +1,3436 @@
+{
+  "plan": {
+    "python_version": "3.12",
+    "manager": "pip",
+    "rationale": "The selected CI job (.github/workflows/ci.yml, build job) runs `pytest` against yapf, a pure Python code formatter. Its declared dependencies are only `platformdirs>=3.5.1` and `tomli>=2.0.1` (for Python<3.11). The CI workflow contains no service definitions, no Docker Compose, no external daemon starts, and no environment variables pointing to any service endpoint. The test files (e.g. `yapftests/file_resources_test.py`, `yapftests/pytree_visitor_test.py`) exercise string formatting and local file I/O with no network or process dependencies. The service_evidence entries are only documentation/badge URLs (GitHub, PyPI, Coveralls) with zero runtime service implications. The existing installation step `ci-test-prereq-01` (`pip install . pytest pytest-cov`) and the test command `pytest` fully cover the workflow; no service is needed.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels && cp -a /opt/env-agent-inputs/wheels/. /opt/env-agent-wheels/ # frozen-wheel-recipe:83c3aad04ab02e98e08504feeffe4db63a54c88170fbc08c9751a2f778d70ceb",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install . pytest pytest-cov --constraint /opt/env-agent-inputs/constraints-5e9e782492abe769.txt",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '12']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.7']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && cp -a /opt/env-agent-inputs/wheels/. /opt/env-agent-wheels/ # frozen-wheel-recipe:f799bcf02545a87d4b3a7ae31cd42ffda847dea25ece83245c69607c6f485dbc",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "restore-frozen-index-570fd35e1bf6aab9",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --no-deps coverage===7.18.0 iniconfig===2.3.1 packaging===26.4 pip===25.0.1 platformdirs===4.14.10 pluggy===1.7.0 pygments===2.21.0 pytest===9.2.0 pytest-cov===7.1.0 && /opt/tools/pip/bin/python -m pip --python /opt/tools/pip/bin/python install --no-input --no-deps pip===25.1.1",
+        "cwd": ".",
+        "env": {
+          "PIP_CONSTRAINT": "",
+          "PIP_EDITABLE": "",
+          "PIP_REQUIREMENT": ""
+        }
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [],
+      "imports": [],
+      "runner": "command",
+      "command": "pytest",
+      "per_test_timeout": 300,
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true"
+      },
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/ci.yml: pytest"
+    ]
+  },
+  "feedback": {
+    "stage": "frozen_export_verification",
+    "export_repair_context": {
+      "baseline_id": "fe127d2e8655ae5f1c342c22efcd74e61d6f1d5086cba28ff591356a4a50cf46",
+      "sticky": true,
+      "candidate_plan_sha256": "e5f3f453091abcead17f4ff62a085ac2efc07e187afb13f1dadd8013ea840630",
+      "validated_ancestor": {
+        "validated_plan_sha256": "86ce2682a7f40c60db5dcbc5356ca74b9c86f4b33cee23a1957d1686bbd738b2",
+        "protected_plan": {
+          "python_version": "3.12",
+          "manager": "pip",
+          "rationale": "The selected CI job (.github/workflows/ci.yml, build job) runs `pytest` against yapf, a pure Python code formatter. Its declared dependencies are only `platformdirs>=3.5.1` and `tomli>=2.0.1` (for Python<3.11). The CI workflow contains no service definitions, no Docker Compose, no external daemon starts, and no environment variables pointing to any service endpoint. The test files (e.g. `yapftests/file_resources_test.py`, `yapftests/pytree_visitor_test.py`) exercise string formatting and local file I/O with no network or process dependencies. The service_evidence entries are only documentation/badge URLs (GitHub, PyPI, Coveralls) with zero runtime service implications. The existing installation step `ci-test-prereq-01` (`pip install . pytest pytest-cov`) and the test command `pytest` fully cover the workflow; no service is needed.",
+          "tool_versions": {
+            "pip": "25.1.1",
+            "uv": "0.6.17",
+            "poetry": "2.1.2",
+            "pdm": "2.24.0",
+            "pipenv": "2024.4.1",
+            "hatch": "1.14.0",
+            "micromamba": "2.10.0",
+            "pytest": "8.3.5",
+            "tox": "4.25.0",
+            "nox": "2025.2.9",
+            "pipx": "1.7.1"
+          },
+          "environment_mode": "phase_scoped_v1",
+          "env": {
+            "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "SHELL": "/bin/bash",
+            "VIRTUAL_ENV": "/opt/venv"
+          },
+          "steps": [
+            {
+              "id": "prepare-build-wheel-directory",
+              "command": "mkdir -p /opt/env-agent-wheels",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "configure-debian-https",
+              "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "controller-artifact-tools",
+              "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "prepare-native-build-prerequisites",
+              "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "bootstrap-pip",
+              "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+              "cwd": ".",
+              "env": {
+                "VIRTUAL_ENV": ""
+              }
+            },
+            {
+              "id": "create-project-env",
+              "command": "/usr/local/bin/python -m venv /opt/venv",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "ci-test-prereq-01",
+              "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install . pytest pytest-cov",
+              "cwd": ".",
+              "env": {
+                "CI": "true",
+                "GITHUB_ACTIONS": "true"
+              },
+              "provides": [
+                "ci-step:4"
+              ]
+            },
+            {
+              "id": "controller-verify-python",
+              "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '12']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.7']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "controller-ensure-pytest",
+              "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+              "cwd": ".",
+              "env": {}
+            },
+            {
+              "id": "prepare-build-wheels",
+              "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=58.5.0'",
+              "cwd": ".",
+              "env": {}
+            }
+          ],
+          "test": {
+            "python": "/opt/venv/bin/python",
+            "cwd": ".",
+            "roots": [],
+            "imports": [],
+            "runner": "command",
+            "command": "pytest",
+            "per_test_timeout": 300,
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "services": []
+          },
+          "warnings": [
+            "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+            "Using repository test entry .github/workflows/ci.yml: pytest"
+          ]
+        },
+        "resolved_manifest": {
+          "schema_version": 2,
+          "python": {
+            "executable": "/opt/venv/bin/python",
+            "implementation": "CPython",
+            "prefix": "/opt/venv",
+            "version": "3.12.16"
+          },
+          "packages": [
+            {
+              "direct_url_status": "absent",
+              "homepage": "https://github.com/coveragepy/coveragepy",
+              "install_location": "/opt/venv/lib/python3.12/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.12/site-packages/coverage-7.18.0.dist-info/METADATA",
+              "name": "coverage",
+              "project_urls": [
+                "Documentation, https://coverage.readthedocs.io/en/7.18.0",
+                "Funding, https://tidelift.com/subscription/pkg/pypi-coverage?utm_source=pypi-coverage&utm_medium=referral&utm_campaign=pypi",
+                "Issues, https://github.com/coveragepy/coveragepy/issues",
+                "Mastodon, https://hachyderm.io/@coveragepy",
+                "Mastodon (nedbat), https://hachyderm.io/@nedbat"
+              ],
+              "requires_dist": [],
+              "requires_python": ">=3.11",
+              "top_level": [
+                "coverage"
+              ],
+              "version": "7.18.0"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.12/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.12/site-packages/iniconfig-2.3.1.dist-info/METADATA",
+              "name": "iniconfig",
+              "project_urls": [
+                "Homepage, https://github.com/pytest-dev/iniconfig"
+              ],
+              "requires_dist": [],
+              "requires_python": ">=3.10",
+              "top_level": [
+                "iniconfig"
+              ],
+              "version": "2.3.1"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.12/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.12/site-packages/packaging-26.4.dist-info/METADATA",
+              "name": "packaging",
+              "project_urls": [
+                "Documentation, https://packaging.pypa.io/",
+                "Source, https://github.com/pypa/packaging"
+              ],
+              "requires_dist": [],
+              "requires_python": ">=3.10",
+              "top_level": [
+                "packaging"
+              ],
+              "version": "26.4"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.12/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.12/site-packages/pip-25.0.1.dist-info/METADATA",
+              "name": "pip",
+              "project_urls": [
+                "Homepage, https://pip.pypa.io/",
+                "Documentation, https://pip.pypa.io",
+                "Source, https://github.com/pypa/pip",
+                "Changelog, https://pip.pypa.io/en/stable/news/"
+              ],
+              "requires_dist": [],
+              "requires_python": ">=3.8",
+              "top_level": [
+                "pip"
+              ],
+              "version": "25.0.1"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.12/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.12/site-packages/platformdirs-4.14.10.dist-info/METADATA",
+              "name": "platformdirs",
+              "project_urls": [
+                "Changelog, https://platformdirs.readthedocs.io/en/latest/changelog.html",
+                "Documentation, https://platformdirs.readthedocs.io",
+                "Homepage, https://github.com/tox-dev/platformdirs",
+                "Source, https://github.com/tox-dev/platformdirs",
+                "Tracker, https://github.com/tox-dev/platformdirs/issues"
+              ],
+              "requires_dist": [],
+              "requires_python": ">=3.11",
+              "top_level": [
+                "platformdirs"
+              ],
+              "version": "4.14.10"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.12/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.12/site-packages/pluggy-1.7.0.dist-info/METADATA",
+              "name": "pluggy",
+              "project_urls": [
+                "Homepage, https://github.com/pytest-dev/pluggy",
+                "Documentation, https://pluggy.readthedocs.io/",
+                "Changelog, https://pluggy.readthedocs.io/en/latest/changelog.html",
+                "Repository, https://github.com/pytest-dev/pluggy",
+                "Issues, https://github.com/pytest-dev/pluggy/issues",
+                "Funding, https://tidelift.com/subscription/pkg/pypi-pluggy"
+              ],
+              "requires_dist": [],
+              "requires_python": ">=3.10",
+              "top_level": [
+                "pluggy"
+              ],
+              "version": "1.7.0"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.12/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.12/site-packages/pygments-2.21.0.dist-info/METADATA",
+              "name": "Pygments",
+              "project_urls": [
+                "Homepage, https://pygments.org",
+                "Documentation, https://pygments.org/docs",
+                "Source, https://github.com/pygments/pygments",
+                "Bug Tracker, https://github.com/pygments/pygments/issues",
+                "Changelog, https://github.com/pygments/pygments/blob/master/CHANGES"
+              ],
+              "requires_dist": [
+                "colorama>=0.4.6; extra == 'windows-terminal'"
+              ],
+              "requires_python": ">=3.9",
+              "top_level": [
+                "pygments"
+              ],
+              "version": "2.21.0"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.12/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.12/site-packages/pytest-9.2.0.dist-info/METADATA",
+              "name": "pytest",
+              "project_urls": [
+                "Changelog, https://docs.pytest.org/en/stable/changelog.html",
+                "Contact, https://docs.pytest.org/en/stable/contact.html",
+                "Funding, https://docs.pytest.org/en/stable/sponsor.html",
+                "Homepage, https://docs.pytest.org/en/latest/",
+                "Source, https://github.com/pytest-dev/pytest",
+                "Tracker, https://github.com/pytest-dev/pytest/issues"
+              ],
+              "requires_dist": [
+                "colorama>=0.4; sys_platform == \"win32\"",
+                "exceptiongroup>=1; python_version < \"3.11\"",
+                "iniconfig>=2",
+                "packaging>=24",
+                "pluggy<2,>=1.6",
+                "pygments>=2.15",
+                "tomli>=2; python_version < \"3.11\"",
+                "argcomplete; extra == \"dev\"",
+                "asynctest; python_version < \"3.11\" and extra == \"dev\"",
+                "attrs>=23.1; extra == \"dev\"",
+                "coverage>=7.5; extra == \"dev\"",
+                "hypothesis>=6.75; extra == \"dev\"",
+                "mock; extra == \"dev\"",
+                "numpy>=1.26; extra == \"dev\"",
+                "pexpect>=4.9; extra == \"dev\"",
+                "pytest-xdist>=3.5; extra == \"dev\"",
+                "pyyaml; extra == \"dev\"",
+                "requests; extra == \"dev\"",
+                "setuptools; extra == \"dev\"",
+                "xmlschema; extra == \"dev\""
+              ],
+              "requires_python": ">=3.10",
+              "top_level": [
+                "_pytest",
+                "py",
+                "pytest"
+              ],
+              "version": "9.2.0"
+            },
+            {
+              "direct_url_status": "absent",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.12/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.12/site-packages/pytest_cov-7.1.0.dist-info/METADATA",
+              "name": "pytest-cov",
+              "project_urls": [
+                "Sources, https://github.com/pytest-dev/pytest-cov",
+                "Documentation, https://pytest-cov.readthedocs.io/",
+                "Changelog, https://pytest-cov.readthedocs.io/en/latest/changelog.html",
+                "Issue Tracker, https://github.com/pytest-dev/pytest-cov/issues"
+              ],
+              "requires_dist": [
+                "coverage[toml]>=7.10.6",
+                "pluggy>=1.2",
+                "pytest>=7",
+                "process-tests; extra == 'testing'",
+                "pytest-xdist; extra == 'testing'",
+                "virtualenv; extra == 'testing'"
+              ],
+              "requires_python": ">=3.9",
+              "top_level": [
+                "pytest_cov"
+              ],
+              "version": "7.1.0"
+            },
+            {
+              "direct_url": {
+                "dir_info": {},
+                "url": "file:///workspace"
+              },
+              "direct_url_status": "recorded",
+              "homepage": "",
+              "install_location": "/opt/venv/lib/python3.12/site-packages",
+              "metadata_fields_truncated": false,
+              "metadata_path": "/opt/venv/lib/python3.12/site-packages/yapf-0.42.0.dist-info/METADATA",
+              "name": "yapf",
+              "project_urls": [
+                "Home, https://github.com/google/yapf",
+                "Changelog, https://github.com/google/yapf/blob/main/CHANGELOG.md",
+                "Docs, https://github.com/google/yapf/blob/main/README.md#yapf",
+                "Issues, https://github.com/google/yapf/issues"
+              ],
+              "requires_dist": [
+                "platformdirs>=3.5.1",
+                "tomli>=2.0.1; python_version < \"3.11\""
+              ],
+              "requires_python": ">=3.7",
+              "top_level": [
+                "yapf",
+                "yapf_third_party",
+                "yapftests"
+              ],
+              "version": "0.42.0"
+            }
+          ],
+          "complete": true,
+          "runtime_assets": [
+            {
+              "bytes": 876263,
+              "path": "/opt/env-agent-wheels/setuptools-84.2.1-py3-none-any.whl",
+              "sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2",
+              "wheel_metadata": {
+                "dist_info": "setuptools-84.2.1.dist-info",
+                "name": "setuptools",
+                "status": "recorded",
+                "tags": [
+                  "py3-none-any"
+                ],
+                "version": "84.2.1"
+              }
+            }
+          ],
+          "environment_packages": {
+            "/opt/tools/pip/lib/python3.12/site-packages": [
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/tools/pip/lib/python3.12/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/tools/pip/lib/python3.12/site-packages/pip-25.1.1.dist-info/METADATA",
+                "name": "pip",
+                "project_urls": [
+                  "Homepage, https://pip.pypa.io/",
+                  "Documentation, https://pip.pypa.io",
+                  "Source, https://github.com/pypa/pip",
+                  "Changelog, https://pip.pypa.io/en/stable/news/"
+                ],
+                "requires_dist": [],
+                "requires_python": ">=3.9",
+                "top_level": [
+                  "pip"
+                ],
+                "version": "25.1.1"
+              }
+            ],
+            "/opt/venv/lib/python3.12/site-packages": [
+              {
+                "direct_url_status": "absent",
+                "homepage": "https://github.com/coveragepy/coveragepy",
+                "install_location": "/opt/venv/lib/python3.12/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.12/site-packages/coverage-7.18.0.dist-info/METADATA",
+                "name": "coverage",
+                "project_urls": [
+                  "Documentation, https://coverage.readthedocs.io/en/7.18.0",
+                  "Funding, https://tidelift.com/subscription/pkg/pypi-coverage?utm_source=pypi-coverage&utm_medium=referral&utm_campaign=pypi",
+                  "Issues, https://github.com/coveragepy/coveragepy/issues",
+                  "Mastodon, https://hachyderm.io/@coveragepy",
+                  "Mastodon (nedbat), https://hachyderm.io/@nedbat"
+                ],
+                "requires_dist": [],
+                "requires_python": ">=3.11",
+                "top_level": [
+                  "coverage"
+                ],
+                "version": "7.18.0"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.12/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.12/site-packages/iniconfig-2.3.1.dist-info/METADATA",
+                "name": "iniconfig",
+                "project_urls": [
+                  "Homepage, https://github.com/pytest-dev/iniconfig"
+                ],
+                "requires_dist": [],
+                "requires_python": ">=3.10",
+                "top_level": [
+                  "iniconfig"
+                ],
+                "version": "2.3.1"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.12/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.12/site-packages/packaging-26.4.dist-info/METADATA",
+                "name": "packaging",
+                "project_urls": [
+                  "Documentation, https://packaging.pypa.io/",
+                  "Source, https://github.com/pypa/packaging"
+                ],
+                "requires_dist": [],
+                "requires_python": ">=3.10",
+                "top_level": [
+                  "packaging"
+                ],
+                "version": "26.4"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.12/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.12/site-packages/pip-25.0.1.dist-info/METADATA",
+                "name": "pip",
+                "project_urls": [
+                  "Homepage, https://pip.pypa.io/",
+                  "Documentation, https://pip.pypa.io",
+                  "Source, https://github.com/pypa/pip",
+                  "Changelog, https://pip.pypa.io/en/stable/news/"
+                ],
+                "requires_dist": [],
+                "requires_python": ">=3.8",
+                "top_level": [
+                  "pip"
+                ],
+                "version": "25.0.1"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.12/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.12/site-packages/platformdirs-4.14.10.dist-info/METADATA",
+                "name": "platformdirs",
+                "project_urls": [
+                  "Changelog, https://platformdirs.readthedocs.io/en/latest/changelog.html",
+                  "Documentation, https://platformdirs.readthedocs.io",
+                  "Homepage, https://github.com/tox-dev/platformdirs",
+                  "Source, https://github.com/tox-dev/platformdirs",
+                  "Tracker, https://github.com/tox-dev/platformdirs/issues"
+                ],
+                "requires_dist": [],
+                "requires_python": ">=3.11",
+                "top_level": [
+                  "platformdirs"
+                ],
+                "version": "4.14.10"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.12/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.12/site-packages/pluggy-1.7.0.dist-info/METADATA",
+                "name": "pluggy",
+                "project_urls": [
+                  "Homepage, https://github.com/pytest-dev/pluggy",
+                  "Documentation, https://pluggy.readthedocs.io/",
+                  "Changelog, https://pluggy.readthedocs.io/en/latest/changelog.html",
+                  "Repository, https://github.com/pytest-dev/pluggy",
+                  "Issues, https://github.com/pytest-dev/pluggy/issues",
+                  "Funding, https://tidelift.com/subscription/pkg/pypi-pluggy"
+                ],
+                "requires_dist": [],
+                "requires_python": ">=3.10",
+                "top_level": [
+                  "pluggy"
+                ],
+                "version": "1.7.0"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.12/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.12/site-packages/pygments-2.21.0.dist-info/METADATA",
+                "name": "Pygments",
+                "project_urls": [
+                  "Homepage, https://pygments.org",
+                  "Documentation, https://pygments.org/docs",
+                  "Source, https://github.com/pygments/pygments",
+                  "Bug Tracker, https://github.com/pygments/pygments/issues",
+                  "Changelog, https://github.com/pygments/pygments/blob/master/CHANGES"
+                ],
+                "requires_dist": [
+                  "colorama>=0.4.6; extra == 'windows-terminal'"
+                ],
+                "requires_python": ">=3.9",
+                "top_level": [
+                  "pygments"
+                ],
+                "version": "2.21.0"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.12/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.12/site-packages/pytest-9.2.0.dist-info/METADATA",
+                "name": "pytest",
+                "project_urls": [
+                  "Changelog, https://docs.pytest.org/en/stable/changelog.html",
+                  "Contact, https://docs.pytest.org/en/stable/contact.html",
+                  "Funding, https://docs.pytest.org/en/stable/sponsor.html",
+                  "Homepage, https://docs.pytest.org/en/latest/",
+                  "Source, https://github.com/pytest-dev/pytest",
+                  "Tracker, https://github.com/pytest-dev/pytest/issues"
+                ],
+                "requires_dist": [
+                  "colorama>=0.4; sys_platform == \"win32\"",
+                  "exceptiongroup>=1; python_version < \"3.11\"",
+                  "iniconfig>=2",
+                  "packaging>=24",
+                  "pluggy<2,>=1.6",
+                  "pygments>=2.15",
+                  "tomli>=2; python_version < \"3.11\"",
+                  "argcomplete; extra == \"dev\"",
+                  "asynctest; python_version < \"3.11\" and extra == \"dev\"",
+                  "attrs>=23.1; extra == \"dev\"",
+                  "coverage>=7.5; extra == \"dev\"",
+                  "hypothesis>=6.75; extra == \"dev\"",
+                  "mock; extra == \"dev\"",
+                  "numpy>=1.26; extra == \"dev\"",
+                  "pexpect>=4.9; extra == \"dev\"",
+                  "pytest-xdist>=3.5; extra == \"dev\"",
+                  "pyyaml; extra == \"dev\"",
+                  "requests; extra == \"dev\"",
+                  "setuptools; extra == \"dev\"",
+                  "xmlschema; extra == \"dev\""
+                ],
+                "requires_python": ">=3.10",
+                "top_level": [
+                  "_pytest",
+                  "py",
+                  "pytest"
+                ],
+                "version": "9.2.0"
+              },
+              {
+                "direct_url_status": "absent",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.12/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.12/site-packages/pytest_cov-7.1.0.dist-info/METADATA",
+                "name": "pytest-cov",
+                "project_urls": [
+                  "Sources, https://github.com/pytest-dev/pytest-cov",
+                  "Documentation, https://pytest-cov.readthedocs.io/",
+                  "Changelog, https://pytest-cov.readthedocs.io/en/latest/changelog.html",
+                  "Issue Tracker, https://github.com/pytest-dev/pytest-cov/issues"
+                ],
+                "requires_dist": [
+                  "coverage[toml]>=7.10.6",
+                  "pluggy>=1.2",
+                  "pytest>=7",
+                  "process-tests; extra == 'testing'",
+                  "pytest-xdist; extra == 'testing'",
+                  "virtualenv; extra == 'testing'"
+                ],
+                "requires_python": ">=3.9",
+                "top_level": [
+                  "pytest_cov"
+                ],
+                "version": "7.1.0"
+              },
+              {
+                "direct_url": {
+                  "dir_info": {},
+                  "url": "file:///workspace"
+                },
+                "direct_url_status": "recorded",
+                "homepage": "",
+                "install_location": "/opt/venv/lib/python3.12/site-packages",
+                "metadata_fields_truncated": false,
+                "metadata_path": "/opt/venv/lib/python3.12/site-packages/yapf-0.42.0.dist-info/METADATA",
+                "name": "yapf",
+                "project_urls": [
+                  "Home, https://github.com/google/yapf",
+                  "Changelog, https://github.com/google/yapf/blob/main/CHANGELOG.md",
+                  "Docs, https://github.com/google/yapf/blob/main/README.md#yapf",
+                  "Issues, https://github.com/google/yapf/issues"
+                ],
+                "requires_dist": [
+                  "platformdirs>=3.5.1",
+                  "tomli>=2.0.1; python_version < \"3.11\""
+                ],
+                "requires_python": ">=3.7",
+                "top_level": [
+                  "yapf",
+                  "yapf_third_party",
+                  "yapftests"
+                ],
+                "version": "0.42.0"
+              }
+            ]
+          },
+          "environment_package_aliases": {
+            "/opt/tools/pip/lib64/python3.12/site-packages": "/opt/tools/pip/lib/python3.12/site-packages",
+            "/opt/venv/lib64/python3.12/site-packages": "/opt/venv/lib/python3.12/site-packages"
+          },
+          "system_packages": [
+            "adduser=3.134",
+            "apt=2.6.2",
+            "base-files=12.4+deb12u15",
+            "base-passwd=3.6.1",
+            "bash=5.2.15-2+b13",
+            "binutils-common=2.40-2",
+            "binutils-x86-64-linux-gnu=2.40-2",
+            "binutils=2.40-2",
+            "bsdutils=1:2.38.1-5+deb12u3",
+            "build-essential=12.9",
+            "bzip2=1.0.8-5+b1",
+            "ca-certificates=20250419~deb12u2",
+            "coreutils=9.1-1",
+            "cpp-12=12.2.0-14+deb12u1",
+            "cpp=4:12.2.0-3",
+            "dash=0.5.12-2",
+            "debconf=1.5.82",
+            "debian-archive-keyring=2023.3+deb12u2",
+            "debianutils=5.7-0.5~deb12u1",
+            "diffutils=1:3.8-4",
+            "dpkg-dev=1.21.23",
+            "dpkg=1.21.23",
+            "e2fsprogs=1.47.0-2+b2",
+            "findutils=4.9.0-4",
+            "g++-12=12.2.0-14+deb12u1",
+            "g++=4:12.2.0-3",
+            "gcc-12-base=12.2.0-14+deb12u1",
+            "gcc-12=12.2.0-14+deb12u1",
+            "gcc=4:12.2.0-3",
+            "git-man=1:2.39.5-0+deb12u3",
+            "git=1:2.39.5-0+deb12u3",
+            "gpgv=2.2.40-1.1+deb12u2",
+            "grep=3.8-5",
+            "gzip=1.12-1",
+            "hostname=3.23+nmu1",
+            "init-system-helpers=1.65.2+deb12u1",
+            "libacl1=2.3.1-3",
+            "libapt-pkg6.0=2.6.2",
+            "libasan8=12.2.0-14+deb12u1",
+            "libatomic1=12.2.0-14+deb12u1",
+            "libattr1=1:2.5.1-4",
+            "libaudit-common=1:3.0.9-1",
+            "libaudit1=1:3.0.9-1",
+            "libbinutils=2.40-2",
+            "libblkid1=2.38.1-5+deb12u3",
+            "libbrotli1=1.0.9-2+deb12u1",
+            "libbz2-1.0=1.0.8-5+b1",
+            "libc-bin=2.36-9+deb12u15",
+            "libc-dev-bin=2.36-9+deb12u15",
+            "libc6-dev=2.36-9+deb12u15",
+            "libc6=2.36-9+deb12u15",
+            "libcap-ng0=0.8.3-1+b3",
+            "libcap2=1:2.66-4+deb12u3+b1",
+            "libcc1-0=12.2.0-14+deb12u1",
+            "libcom-err2=1.47.0-2+b2",
+            "libcrypt-dev=1:4.4.33-2",
+            "libcrypt1=1:4.4.33-2",
+            "libctf-nobfd0=2.40-2",
+            "libctf0=2.40-2",
+            "libcurl3-gnutls=7.88.1-10+deb12u15",
+            "libdb5.3=5.3.28+dfsg2-1",
+            "libdebconfclient0=0.270",
+            "libdpkg-perl=1.21.23",
+            "liberror-perl=0.17029-2",
+            "libexpat1=2.5.0-1+deb12u5",
+            "libext2fs2=1.47.0-2+b2",
+            "libffi8=3.4.4-1",
+            "libgcc-12-dev=12.2.0-14+deb12u1",
+            "libgcc-s1=12.2.0-14+deb12u1",
+            "libgcrypt20=1.10.1-3+deb12u1",
+            "libgdbm-compat4=1.23-3",
+            "libgdbm6=1.23-3",
+            "libgmp10=2:6.2.1+dfsg1-1.1",
+            "libgnutls30=3.7.9-2+deb12u7",
+            "libgomp1=12.2.0-14+deb12u1",
+            "libgpg-error0=1.46-1",
+            "libgprofng0=2.40-2",
+            "libgssapi-krb5-2=1.20.1-2+deb12u5",
+            "libhogweed6=3.8.1-2",
+            "libidn2-0=2.3.3-1+b1",
+            "libisl23=0.25-1.1",
+            "libitm1=12.2.0-14+deb12u1",
+            "libjansson4=2.14-2",
+            "libk5crypto3=1.20.1-2+deb12u5",
+            "libkeyutils1=1.6.3-2",
+            "libkrb5-3=1.20.1-2+deb12u5",
+            "libkrb5support0=1.20.1-2+deb12u5",
+            "libldap-2.5-0=2.5.13+dfsg-5",
+            "liblsan0=12.2.0-14+deb12u1",
+            "liblz4-1=1.9.4-1",
+            "liblzma5=5.4.1-1+deb12u2",
+            "libmd0=1.0.4-2",
+            "libmount1=2.38.1-5+deb12u3",
+            "libmpc3=1.3.1-1",
+            "libmpfr6=4.2.0-1",
+            "libncursesw6=6.4-4",
+            "libnettle8=3.8.1-2",
+            "libnghttp2-14=1.52.0-1+deb12u3",
+            "libnsl-dev=1.3.0-2",
+            "libnsl2=1.3.0-2",
+            "libp11-kit0=0.24.1-2",
+            "libpam-modules-bin=1.5.2-6+deb12u2",
+            "libpam-modules=1.5.2-6+deb12u2",
+            "libpam-runtime=1.5.2-6+deb12u2",
+            "libpam0g=1.5.2-6+deb12u2",
+            "libpcre2-8-0=10.42-1+deb12u2",
+            "libperl5.36=5.36.0-7+deb12u4",
+            "libpkgconf3=1.8.1-1",
+            "libpsl5=0.21.2-1",
+            "libquadmath0=12.2.0-14+deb12u1",
+            "libreadline8=8.2-1.3",
+            "librtmp1=2.4+20151223.gitfa8646d.1-2+b2",
+            "libsasl2-2=2.1.28+dfsg-10+deb12u1",
+            "libsasl2-modules-db=2.1.28+dfsg-10+deb12u1",
+            "libseccomp2=2.5.4-1+deb12u1",
+            "libselinux1=3.4-1+b6",
+            "libsemanage-common=3.4-1",
+            "libsemanage2=3.4-1+b5",
+            "libsepol2=3.4-2.1",
+            "libsmartcols1=2.38.1-5+deb12u3",
+            "libsqlite3-0=3.40.1-2+deb12u2",
+            "libss2=1.47.0-2+b2",
+            "libssh2-1=1.10.0-3+deb12u1",
+            "libssl3=3.0.22-1~deb12u2",
+            "libstdc++-12-dev=12.2.0-14+deb12u1",
+            "libstdc++6=12.2.0-14+deb12u1",
+            "libsystemd0=252.39-1~deb12u2",
+            "libtasn1-6=4.19.0-2+deb12u1",
+            "libtinfo6=6.4-4",
+            "libtirpc-common=1.3.3+ds-1",
+            "libtirpc-dev=1.3.3+ds-1",
+            "libtirpc3=1.3.3+ds-1",
+            "libtsan2=12.2.0-14+deb12u1",
+            "libubsan1=12.2.0-14+deb12u1",
+            "libudev1=252.39-1~deb12u2",
+            "libunistring2=1.0-2",
+            "libuuid1=2.38.1-5+deb12u3",
+            "libxxhash0=0.8.1-1",
+            "libzstd1=1.5.4+dfsg2-5",
+            "linux-libc-dev=6.1.194-1",
+            "login=1:4.13+dfsg1-1+deb12u2",
+            "logsave=1.47.0-2+b2",
+            "make=4.3-4.1",
+            "mawk=1.3.4.20200120-3.1",
+            "mount=2.38.1-5+deb12u3",
+            "ncurses-base=6.4-4",
+            "ncurses-bin=6.4-4",
+            "netbase=6.4",
+            "openssl=3.0.22-1~deb12u2",
+            "passwd=1:4.13+dfsg1-1+deb12u2",
+            "patch=2.7.6-7+deb12u1",
+            "perl-base=5.36.0-7+deb12u4",
+            "perl-modules-5.36=5.36.0-7+deb12u4",
+            "perl=5.36.0-7+deb12u4",
+            "pkg-config=1.8.1-1",
+            "pkgconf-bin=1.8.1-1",
+            "pkgconf=1.8.1-1",
+            "readline-common=8.2-1.3",
+            "rpcsvc-proto=1.4.3-1",
+            "sed=4.9-1+deb12u1",
+            "sysvinit-utils=3.06-4",
+            "tar=1.34+dfsg-1.2+deb12u1",
+            "tzdata=2026f-0+deb12u1",
+            "usr-is-merged=37~deb12u1",
+            "util-linux-extra=2.38.1-5+deb12u3",
+            "util-linux=2.38.1-5+deb12u3",
+            "xz-utils=5.4.1-1+deb12u2",
+            "zlib1g=1:1.2.13.dfsg-1"
+          ],
+          "probe_observation": {
+            "kind": "inventory"
+          },
+          "metadata_observation": {
+            "complete": true,
+            "environment_limit_bytes": 8388608,
+            "environments": {
+              "/opt/tools/pip/lib/python3.12/site-packages": {
+                "complete": true,
+                "limit_bytes": 8388608,
+                "package_count": 1,
+                "remaining_bytes": 8388078,
+                "used_bytes": 530
+              },
+              "/opt/venv/lib/python3.12/site-packages": {
+                "complete": true,
+                "limit_bytes": 8388608,
+                "package_count": 10,
+                "remaining_bytes": 8381482,
+                "used_bytes": 7126
+              },
+              "main": {
+                "complete": true,
+                "limit_bytes": 8388608,
+                "package_count": 10,
+                "remaining_bytes": 8381482,
+                "used_bytes": 7126
+              }
+            },
+            "file_limit_bytes": 2097152,
+            "issues": [],
+            "limit_bytes": 67108864,
+            "limit_scope": "serialized_package_records",
+            "remaining_bytes": 67094082,
+            "used_bytes": 14782
+          },
+          "inventory_scope_observation": {
+            "complete": true,
+            "directory_aliases": {
+              "/opt/tools/pip/lib64/python3.12/site-packages": {
+                "alias_realpath": "/opt/tools/pip/lib/python3.12/site-packages",
+                "alias_stat": {
+                  "device": 63,
+                  "inode": 582517
+                },
+                "method": "samefile",
+                "primary": "/opt/tools/pip/lib/python3.12/site-packages",
+                "primary_realpath": "/opt/tools/pip/lib/python3.12/site-packages",
+                "primary_stat": {
+                  "device": 63,
+                  "inode": 582517
+                }
+              },
+              "/opt/venv/lib64/python3.12/site-packages": {
+                "alias_realpath": "/opt/venv/lib/python3.12/site-packages",
+                "alias_stat": {
+                  "device": 63,
+                  "inode": 583503
+                },
+                "method": "samefile",
+                "primary": "/opt/venv/lib/python3.12/site-packages",
+                "primary_realpath": "/opt/venv/lib/python3.12/site-packages",
+                "primary_stat": {
+                  "device": 63,
+                  "inode": 583503
+                }
+              }
+            },
+            "editable_eggs": {},
+            "environments": {
+              "/opt/tools/pip/lib/python3.12/site-packages": {
+                "kind": "physical_site"
+              },
+              "/opt/venv/lib/python3.12/site-packages": {
+                "kind": "physical_site"
+              }
+            },
+            "issues": [],
+            "main": {
+              "kind": "interpreter_search_path",
+              "paths": [
+                "/tmp/rea-check-20cebf9910d445ee9d730dc756fefb02",
+                "/usr/local/lib/python312.zip",
+                "/usr/local/lib/python3.12",
+                "/usr/local/lib/python3.12/lib-dynload",
+                "/opt/venv/lib/python3.12/site-packages"
+              ],
+              "python": "/opt/venv/bin/python"
+            }
+          },
+          "runtime_asset_observation": {
+            "complete": true,
+            "issues": []
+          },
+          "system_package_observation": {
+            "command": [
+              "dpkg-query",
+              "-W",
+              "-f=${Package}=${Version}\\n"
+            ],
+            "complete": true,
+            "drain_truncated": false,
+            "output_truncated": false,
+            "returncode": 0,
+            "stderr": "",
+            "timed_out": false
+          }
+        },
+        "test": {
+          "python": "/opt/venv/bin/python",
+          "cwd": ".",
+          "roots": [],
+          "imports": [],
+          "runner": "command",
+          "command": "pytest",
+          "per_test_timeout": 300,
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true"
+          },
+          "services": []
+        },
+        "env_status": "ready",
+        "integrity": {
+          "kind": "integrity",
+          "ok": true,
+          "checked": 135,
+          "changed": [],
+          "schema_version": 3,
+          "git_metadata_protected": true,
+          "symlink_policy": "preserve-no-follow-v1",
+          "added": [],
+          "container_state": {
+            "Status": "exited",
+            "Running": false,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 0,
+            "ExitCode": 0,
+            "Error": "",
+            "StartedAt": "2026-12-09T06:55:28.887907422Z",
+            "FinishedAt": "2026-12-09T06:55:29.352364423Z"
+          },
+          "container_image_id": "sha256:cc17d52160c13197d6411f1ca519d103017e6415f4ed0baf768acd83b77028ec",
+          "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-yapf/logs/run.log",
+          "controller_command": "builder-01-smoke-integrity"
+        },
+        "test_scope_check": {},
+        "layers": {
+          "collect": {
+            "returncode": 0,
+            "report_available": true,
+            "report_complete": true,
+            "collected": 611,
+            "passed": 0,
+            "failed": 0,
+            "errors": 0,
+            "timed_out": false,
+            "infrastructure_error": null,
+            "selection_sha256": "a1118d3c136ee18c443cf79c137ccde3381d11c3d1ce5e73552e9f7fa69499ef"
+          },
+          "run": {
+            "returncode": 0,
+            "report_available": true,
+            "report_complete": true,
+            "collected": 611,
+            "passed": 611,
+            "failed": 0,
+            "errors": 0,
+            "timed_out": false,
+            "infrastructure_error": null,
+            "selection_sha256": "a1118d3c136ee18c443cf79c137ccde3381d11c3d1ce5e73552e9f7fa69499ef"
+          }
+        },
+        "baseline_id": "fe127d2e8655ae5f1c342c22efcd74e61d6f1d5086cba28ff591356a4a50cf46"
+      },
+      "admission_reviews": [],
+      "frozen_provenance": {
+        "repository": "https://github.com/google/yapf.git",
+        "requested_version": "1afbf7112ae61a467276c9401b3c113e6f676d0f",
+        "commit": "1afbf7112ae61a467276c9401b3c113e6f676d0f",
+        "commit_time_utc": "2024-04-01T20:13:38Z",
+        "warnings": [
+          "Shallow exact-ref checkout: unrecognized history-dependent version sources may need additional Git metadata."
+        ],
+        "submodules": {
+          "initialized": false,
+          "recursive": false,
+          "requested": false,
+          "source": "none"
+        },
+        "git_history": {
+          "complete": false,
+          "tags_complete": false,
+          "scm_required": false,
+          "version_source": {
+            "status": "unresolved",
+            "requires_git": false,
+            "requires_history": false,
+            "requires_tags": false,
+            "declared_scm": false,
+            "consumers": [
+              {
+                "file": "pyproject.toml",
+                "kind": "version.attr",
+                "attr": "yapf._version.__version__",
+                "literal": false
+              }
+            ],
+            "evidence": [],
+            "providers": [],
+            "diagnostics": []
+          },
+          "ci_requirements": {
+            "complete": false,
+            "tags": false,
+            "submodules": false,
+            "recursive_submodules": false,
+            "sources": []
+          },
+          "acquisition": {
+            "status": "not_needed",
+            "mandatory": false,
+            "commit": "1afbf7112ae61a467276c9401b3c113e6f676d0f",
+            "requested_complete": false,
+            "requested_tags": false
+          }
+        },
+        "host_architecture": "arm64",
+        "target_platform_source": "github_actions",
+        "target_platform_detail": ".github/workflows/ci.yml:build runs-on='ubuntu-latest'",
+        "coverage_selection": {
+          "profile": "repository",
+          "gates": [],
+          "enabled_options": [],
+          "command": "pytest",
+          "unresolved_gates": [],
+          "scope_locked_before_repair": true
+        },
+        "ci_semantic_gaps": [
+          "complex_matrix"
+        ],
+        "required_setup_gaps": [],
+        "recipe_resolution": {
+          "status": "resolved",
+          "selected": {
+            "source": "github_actions",
+            "file": ".github/workflows/ci.yml",
+            "job": "build",
+            "command": "pytest",
+            "cwd": ".",
+            "matrix_values": {
+              "python-version": "3.12",
+              "os": "ubuntu-latest"
+            },
+            "python_runtime": {
+              "version": "3.12",
+              "architecture": "",
+              "file": ".github/workflows/ci.yml",
+              "ci_step_index": 2,
+              "source": "actions/setup-python"
+            },
+            "invocation_scope": {
+              "kind": "ordinary_changes",
+              "source_file": ".github/workflows/ci.yml",
+              "triggers": {
+                "pull_request": null,
+                "push": null
+              },
+              "job_condition": null,
+              "condition_resolved": true,
+              "ordinary_events": [
+                "push",
+                "pull_request"
+              ],
+              "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+            },
+            "event_context": {
+              "file": ".github/workflows/ci.yml",
+              "possible_events": [
+                "pull_request",
+                "push"
+              ],
+              "binding": "declared_root_triggers"
+            }
+          },
+          "scope_changes_during_repair": false,
+          "test_scope_coverage": {
+            "status": "complete",
+            "basis": "static_repository_test_paths",
+            "paths": [
+              "."
+            ],
+            "missing_paths": [],
+            "path_basis": "repository_relative",
+            "discovery_complete": true,
+            "test_file_count": 21,
+            "member_count": 1
+          },
+          "test_scope_members": [],
+          "ancillary_actions": [],
+          "controller_resolutions": [
+            {
+              "gap": "unmodeled_action:actions/checkout@9bb56186c3b09b4f86b1c65136769dd318469633#step-1",
+              "kind": "controller_satisfied",
+              "resource": "source-checkout",
+              "checkout_path": ".",
+              "repository": "https://github.com/google/yapf.git",
+              "commit": "1afbf7112ae61a467276c9401b3c113e6f676d0f",
+              "ref_binding": {
+                "mode": "default_source",
+                "inputs": {
+                  "repository": "${{ github.repository }}",
+                  "ref": "${{ github.sha }}"
+                },
+                "repository": "https://github.com/google/yapf.git",
+                "commit": "1afbf7112ae61a467276c9401b3c113e6f676d0f",
+                "requested_version": "1afbf7112ae61a467276c9401b3c113e6f676d0f",
+                "selectors": [],
+                "event_ref_equality_verified": false
+              },
+              "file": ".github/workflows/ci.yml",
+              "source_evidence": "actions/checkout@9bb56186c3b09b4f86b1c65136769dd318469633",
+              "rationale": "Replay the acquired fixed revision under the recorded source binding; historical event refs are not asserted equal. Verified source assets are retained; non-root destinations are materialized in an isolated CI workspace."
+            }
+          ],
+          "gap_classifications": [],
+          "remaining_gaps": []
+        },
+        "dependency_profile": {},
+        "dns_selection": {
+          "mode": "auto",
+          "source": "host_dns_configuration",
+          "hostnames": [
+            "pypi.org"
+          ],
+          "target_source": "package_index_control",
+          "selected": [
+            "202.120.80.2"
+          ],
+          "attempts": [
+            {
+              "server": "198.18.0.2",
+              "attempt": 1,
+              "result": {
+                "scope": "test_container_dns_preflight",
+                "network_policy": "bridge",
+                "causality": "unconfirmed",
+                "target_source": "controller_preflight",
+                "hostnames": [
+                  "pypi.org"
+                ],
+                "queries": [
+                  {
+                    "hostname": "rea-b4f6052e65b87922.invalid",
+                    "type": "A",
+                    "server": "198.18.0.2",
+                    "negative_control": true,
+                    "status": "nxdomain",
+                    "answers": [],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "nxdomain",
+                        "answers": []
+                      }
+                    ]
+                  },
+                  {
+                    "hostname": "pypi.org",
+                    "type": "A",
+                    "server": "198.18.0.2",
+                    "negative_control": false,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "198.18.0.22",
+                        "is_global": false,
+                        "synthetic_range": true
+                      }
+                    ],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "answer",
+                        "answers": [
+                          {
+                            "address": "198.18.0.22",
+                            "is_global": false,
+                            "synthetic_range": true
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "hostname": "rea-b4f6052e65b87922.invalid",
+                    "type": "AAAA",
+                    "server": "198.18.0.2",
+                    "negative_control": true,
+                    "status": "not_attempted",
+                    "answers": []
+                  },
+                  {
+                    "hostname": "pypi.org",
+                    "type": "AAAA",
+                    "server": "198.18.0.2",
+                    "negative_control": false,
+                    "status": "not_attempted",
+                    "answers": []
+                  }
+                ],
+                "findings": [
+                  "synthetic_address"
+                ],
+                "status": "observed",
+                "endpoint_sources": [],
+                "nameservers": [
+                  "198.18.0.2"
+                ],
+                "duration_seconds": 0.009,
+                "container_state": {
+                  "Status": "exited",
+                  "Running": false,
+                  "Paused": false,
+                  "Restarting": false,
+                  "OOMKilled": false,
+                  "Dead": false,
+                  "Pid": 0,
+                  "ExitCode": 0,
+                  "Error": "",
+                  "StartedAt": "2026-12-09T06:51:25.109739754Z",
+                  "FinishedAt": "2026-12-09T06:51:27.276761088Z"
+                },
+                "container_image_id": "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+                "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-yapf/logs/run.log",
+                "controller_command": "dns-auto-1-1"
+              }
+            },
+            {
+              "server": "202.120.80.2",
+              "attempt": 1,
+              "result": {
+                "scope": "test_container_dns_preflight",
+                "network_policy": "bridge",
+                "causality": "unconfirmed",
+                "target_source": "controller_preflight",
+                "hostnames": [
+                  "pypi.org"
+                ],
+                "queries": [
+                  {
+                    "hostname": "rea-c2c6b51060fa6d28.invalid",
+                    "type": "A",
+                    "server": "202.120.80.2",
+                    "negative_control": true,
+                    "status": "nxdomain",
+                    "answers": [],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "nxdomain",
+                        "answers": []
+                      }
+                    ]
+                  },
+                  {
+                    "hostname": "pypi.org",
+                    "type": "A",
+                    "server": "202.120.80.2",
+                    "negative_control": false,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "151.101.128.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.0.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.192.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.64.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "answer",
+                        "answers": [
+                          {
+                            "address": "151.101.128.223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "151.101.0.223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "151.101.192.223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "151.101.64.223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "hostname": "rea-c2c6b51060fa6d28.invalid",
+                    "type": "AAAA",
+                    "server": "202.120.80.2",
+                    "negative_control": true,
+                    "status": "nxdomain",
+                    "answers": [],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "nxdomain",
+                        "answers": []
+                      }
+                    ]
+                  },
+                  {
+                    "hostname": "pypi.org",
+                    "type": "AAAA",
+                    "server": "202.120.80.2",
+                    "negative_control": false,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "2a04:4e42::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:200::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:600::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:400::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ],
+                    "attempts": [
+                      {
+                        "attempt": 1,
+                        "timeout_seconds": 0.75,
+                        "status": "answer",
+                        "answers": [
+                          {
+                            "address": "2a04:4e42::223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "2a04:4e42:200::223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "2a04:4e42:600::223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          },
+                          {
+                            "address": "2a04:4e42:400::223",
+                            "is_global": true,
+                            "synthetic_range": false
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "findings": [],
+                "status": "observed",
+                "endpoint_sources": [],
+                "nameservers": [
+                  "202.120.80.2"
+                ],
+                "duration_seconds": 0.036,
+                "container_state": {
+                  "Status": "exited",
+                  "Running": false,
+                  "Paused": false,
+                  "Restarting": false,
+                  "OOMKilled": false,
+                  "Dead": false,
+                  "Pid": 0,
+                  "ExitCode": 0,
+                  "Error": "",
+                  "StartedAt": "2026-12-09T06:51:27.71886888Z",
+                  "FinishedAt": "2026-12-09T06:51:29.604353881Z"
+                },
+                "container_image_id": "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+                "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-yapf/logs/run.log",
+                "controller_command": "dns-auto-2-1"
+              },
+              "https_control": {
+                "status": "verified",
+                "hostname": "pypi.org",
+                "attempts": [
+                  {
+                    "http_status": 200
+                  },
+                  {
+                    "http_status": 200
+                  },
+                  {
+                    "http_status": 200
+                  }
+                ],
+                "container_state": {
+                  "Status": "exited",
+                  "Running": false,
+                  "Paused": false,
+                  "Restarting": false,
+                  "OOMKilled": false,
+                  "Dead": false,
+                  "Pid": 0,
+                  "ExitCode": 0,
+                  "Error": "",
+                  "StartedAt": "2026-12-09T06:51:30.154667715Z",
+                  "FinishedAt": "2026-12-09T06:51:36.584720551Z"
+                },
+                "container_image_id": "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+                "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-yapf/logs/run.log",
+                "controller_command": "dns-https-2"
+              }
+            }
+          ],
+          "scope": "test_container_dns_preflight",
+          "retry_policy": {
+            "scope": "transient_queries_in_same_probe",
+            "query_attempts": 3,
+            "query_timeouts_seconds": [
+              0.75,
+              1.5,
+              3.0
+            ],
+            "total_seconds": 60
+          },
+          "causality": "DNS checks do not prove application connectivity or passing tests",
+          "candidates": [
+            "198.18.0.2",
+            "202.120.80.2",
+            "202.120.81.2"
+          ],
+          "probe_provenance": {
+            "runtime_id": "93171041776341419ef91f66c1995510",
+            "version": "0.21.315",
+            "source": "execution/runtime_probe.py",
+            "sha256": "c1bc14468c74a9b88c6f4e26d3bfd6216740c410bbe9a52659068291e76ceb6c",
+            "bytes": 1089717,
+            "origin": "package_import_snapshot"
+          },
+          "status": "verified"
+        },
+        "runtime_contract": {
+          "schema_version": 7,
+          "platform": "linux/amd64",
+          "github_api_auth": {
+            "enabled": true,
+            "host": "api.github.com",
+            "mechanism": "netrc"
+          },
+          "huggingface_auth": {
+            "enabled": true,
+            "host": "huggingface.co",
+            "mechanism": "hf_token_environment_and_tmpfs_file"
+          },
+          "policy": {
+            "test_network": "bridge",
+            "memory": "16g",
+            "cpus": 12.0,
+            "pids_limit": 2048,
+            "test_timeout": 3600,
+            "collection_timeout": 1200,
+            "test_dns": [
+              "202.120.80.2"
+            ],
+            "native_setup_timeout": 1200,
+            "inventory_environment_mib": 8,
+            "inventory_total_mib": 64
+          },
+          "test_timeout_policy": {
+            "version": 9,
+            "default_seconds": 300,
+            "scope_resolution": {
+              "operation": "library_enforced_not_a_test_total",
+              "test": "explicit_controller_cap_then_repository_contract_then_fallback",
+              "suite": "original_shared_hard_deadline_including_continuations",
+              "declared_operations_without_test_total": "defer_default_test_watchdog_to_suite",
+              "unresolved_declarations": "retain_fallback_and_report_gap"
+            },
+            "extended_seconds": 1000,
+            "initial_extensions_per_test": 1,
+            "evidence": [
+              "test_process_data_file_progress",
+              "test_thread_computation_progress",
+              "test_http_response_body_progress",
+              "test_process_tcp_receive_progress",
+              "test_progress_counter"
+            ],
+            "http_transfer": {
+              "evidence": "test_http_response_body_progress",
+              "renewal_seconds": 120,
+              "maximum_test_seconds": 3600,
+              "minimum_bytes_per_sample": 65536,
+              "requires_matching_owner_and_response": true,
+              "bounded_by_suite": true
+            },
+            "sample_interval_seconds": 5.0,
+            "recent_window_seconds": 15.0,
+            "minimum_bytes": 65536,
+            "computation_history_seconds": 60.0,
+            "computation_min_cpu_ratio": 0.1,
+            "computation_min_locations": 3,
+            "computation_locations": "distinct_functions_or_distinct_immediate_caller_sites",
+            "computation_max_samples": 32,
+            "computation_progress_retention_seconds": 15.0,
+            "maximum_extended_tests": 100,
+            "outer_deadlines_retained": true,
+            "tcp_receive": {
+              "scope": "new_connections_in_active_worker",
+              "counter": "received_and_consumed_bytes",
+              "initial_grace_only": true
+            },
+            "progress_counter": {
+              "backend": "tqdm",
+              "samples": 3,
+              "maximum_interval_seconds": 60.0,
+              "initial_grace_only": true,
+              "freshness": "twice_last_interval_bounded_by_recent_window_and_maximum_interval"
+            }
+          },
+          "service_runtime_compatibility_policy": {
+            "schema_version": 1,
+            "enabled": true,
+            "max_retries_per_service": 1,
+            "deadline": "remaining_original_service_startup_budget",
+            "policies": [
+              {
+                "id": "erlang_jit_single_mapping_v1",
+                "runtime": "erlang",
+                "env": {
+                  "ERL_AFLAGS": "+JMsingle true"
+                },
+                "reason": "Erlang native terminal driver failed under ARM64-to-AMD64 execution; try the upstream single-mapping JIT compatibility option once.",
+                "sources": [
+                  "https://www.erlang.org/doc/apps/erts/erl_cmd.html",
+                  "https://github.com/erlang/otp/issues/10355"
+                ],
+                "effect": "Use single-mapped RWX memory for service JIT code instead of dual W/X mappings. Container privileges, selected image/platform and test scope remain unchanged."
+              }
+            ]
+          },
+          "test": {
+            "python": "/opt/venv/bin/python",
+            "cwd": ".",
+            "roots": [],
+            "imports": [],
+            "runner": "command",
+            "command": "pytest",
+            "per_test_timeout": 300,
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true"
+            },
+            "services": []
+          }
+        },
+        "ci_recipe_evidence_sha256": "3b6d42065a9ca78bdd0fea8342bea0a7f053dfdb96efe6b4402581cddf1d340e",
+        "source_symlinks": {
+          "policy": "preserve-no-follow-v1",
+          "count": 0,
+          "links": [],
+          "external_targets_read": false,
+          "blocking": false
+        },
+        "builder_runtime": {
+          "version": "0.21.315",
+          "runtime_id": "93171041776341419ef91f66c1995510",
+          "process_id": 26930,
+          "source_sha256": "b651b8b042d1dcf83216a28b49b5a1737585ff57b471b5415ed2e586c2154f81",
+          "source_hash_scope": "package_import_snapshot",
+          "probe_sha256": "c1bc14468c74a9b88c6f4e26d3bfd6216740c410bbe9a52659068291e76ceb6c",
+          "probe_hash_scope": "package_import_snapshot; delivered harness hashes are recorded separately",
+          "loaded_code_sha256": "e77f3e0325b81c0542aa07caed8aaa2a41029d393761c4d716c9182f8fa55976",
+          "loaded_source_state": "matches_startup_snapshot",
+          "module_execution_count": 296,
+          "disk_source_sha256": "b651b8b042d1dcf83216a28b49b5a1737585ff57b471b5415ed2e586c2154f81",
+          "disk_version": "0.21.315",
+          "disk_changed_since_startup": false,
+          "disk_changed_files": [],
+          "module_loading_policy": "immutable_package_snapshot",
+          "acceptance_policy": "three-layers-passing-v2",
+          "validation_hostname": "repo-env-validation"
+        },
+        "base_image": "python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+        "platform": "linux/amd64",
+        "dockerfile_format": 6,
+        "provisioning_policy": {
+          "user": "0:0",
+          "exploration_no_new_privileges": true,
+          "scope": "bootstrap_installation_and_constructed_image",
+          "owner": "controller"
+        },
+        "plan_sha256": "e5f3f453091abcead17f4ff62a085ac2efc07e187afb13f1dadd8013ea840630",
+        "dockerfile_sha256": "522755b7b55186f6ac69c85c542abc99df1edb9e98dbff9310a8b5ff3afd9cda",
+        "source_manifest_sha256": "32c5ecf18f2a177f2d43a909799a2393a7ff4170c4ad2c9fb8c31c514611772a",
+        "harness_delivery": "controller_temporary_copy",
+        "runtime_contract_sha256": "794589e3fe47c42b7c538c1ed2f9a72bcc4ad6b47f9de6d315b2fe52e855d8dc",
+        "github_api_auth_configured": true,
+        "approved_wheel_recipes": {},
+        "resolved_manifest_sha256": "7a166ae109dcf702d32ecd586c775abc151afe9a501a93c65c2e2a7b600c793d",
+        "frozen_input_sha256": {
+          "ci-recipe-evidence.json": "8614bad0e17855988b72088ce013ea8508302a8a9944dd831b30efb70575e0f6",
+          "constraints-5e9e782492abe769.txt": "acd75acb6e5d7a1a5773d2043b8bfca83b4bd4b5456d2ab798895a758c40d0e1",
+          "project-constraints.txt": "acd75acb6e5d7a1a5773d2043b8bfca83b4bd4b5456d2ab798895a758c40d0e1",
+          "wheels/setuptools-84.2.1-py3-none-any.whl": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+        },
+        "frozen_wheel_recipes": {
+          "83c3aad04ab02e98e08504feeffe4db63a54c88170fbc08c9751a2f778d70ceb": "mkdir -p /opt/env-agent-wheels",
+          "f799bcf02545a87d4b3a7ae31cd42ffda847dea25ece83245c69607c6f485dbc": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=58.5.0'"
+        },
+        "frozen_wheel_restores": {},
+        "frozen_local_archives": [],
+        "frozen_installation_scopes": [
+          {
+            "step": "bootstrap-pip",
+            "python": null,
+            "constrained": false,
+            "reason": "unsupported_installation"
+          },
+          {
+            "step": "ci-test-prereq-01",
+            "python": "/opt/venv/bin/python",
+            "constrained": true,
+            "constraints": "constraints-5e9e782492abe769.txt",
+            "inventory_complete": true
+          }
+        ],
+        "frozen_index_restorations": {
+          "restore-frozen-index-570fd35e1bf6aab9": {
+            "step": {
+              "id": "restore-frozen-index-570fd35e1bf6aab9",
+              "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --no-deps coverage===7.18.0 iniconfig===2.3.1 packaging===26.4 pip===25.0.1 platformdirs===4.14.10 pluggy===1.7.0 pygments===2.21.0 pytest===9.2.0 pytest-cov===7.1.0 && /opt/tools/pip/bin/python -m pip --python /opt/tools/pip/bin/python install --no-input --no-deps pip===25.1.1",
+              "cwd": ".",
+              "env": {
+                "PIP_REQUIREMENT": "",
+                "PIP_EDITABLE": "",
+                "PIP_CONSTRAINT": ""
+              }
+            },
+            "sha256": "ca6b77936f4c821b6da4527aa04dbb795a61f51db1efe546756faf9b87a388d0"
+          }
+        },
+        "frozen_index_coverage": [
+          {
+            "python": "/opt/venv/bin/python",
+            "restored": true,
+            "excluded_non_index_packages": [
+              "yapf"
+            ],
+            "packages": 9,
+            "policy": "exact_versions_no_dependency_solve",
+            "step": "restore-frozen-index-570fd35e1bf6aab9"
+          },
+          {
+            "python": "/opt/tools/pip/bin/python",
+            "restored": true,
+            "excluded_non_index_packages": [],
+            "packages": 1,
+            "policy": "exact_versions_no_dependency_solve",
+            "step": "restore-frozen-index-570fd35e1bf6aab9"
+          }
+        ],
+        "dependency_guarantee": "scoped_constraints_final_index_restoration_and_hashed_build_wheels_with_full_inventory_comparison"
+      },
+      "installation_cache": {
+        "policy": "fresh",
+        "reused": false
+      },
+      "instruction": "Complete this immutable L3 baseline using the recorded failure. Preserve its versions, source identities, configuration and complete test scope. Only evidence-backed missing prerequisites or exact observed baseline version restorations may be added. Keep a fresh installation cache through provisioning, service admission, validation and frozen verification. The ancestor does not establish readiness of this descendant."
+    }
+  },
+  "validation": {},
+  "provenance": {
+    "repository": "https://github.com/google/yapf.git",
+    "requested_version": "1afbf7112ae61a467276c9401b3c113e6f676d0f",
+    "commit": "1afbf7112ae61a467276c9401b3c113e6f676d0f",
+    "commit_time_utc": "2024-04-01T20:13:38Z",
+    "warnings": [
+      "Shallow exact-ref checkout: unrecognized history-dependent version sources may need additional Git metadata."
+    ],
+    "submodules": {
+      "initialized": false,
+      "recursive": false,
+      "requested": false,
+      "source": "none"
+    },
+    "git_history": {
+      "complete": false,
+      "tags_complete": false,
+      "scm_required": false,
+      "version_source": {
+        "status": "unresolved",
+        "requires_git": false,
+        "requires_history": false,
+        "requires_tags": false,
+        "declared_scm": false,
+        "consumers": [
+          {
+            "file": "pyproject.toml",
+            "kind": "version.attr",
+            "attr": "yapf._version.__version__",
+            "literal": false
+          }
+        ],
+        "evidence": [],
+        "providers": [],
+        "diagnostics": []
+      },
+      "ci_requirements": {
+        "complete": false,
+        "tags": false,
+        "submodules": false,
+        "recursive_submodules": false,
+        "sources": []
+      },
+      "acquisition": {
+        "status": "not_needed",
+        "mandatory": false,
+        "commit": "1afbf7112ae61a467276c9401b3c113e6f676d0f",
+        "requested_complete": false,
+        "requested_tags": false
+      }
+    },
+    "host_architecture": "arm64",
+    "target_platform_source": "github_actions",
+    "target_platform_detail": ".github/workflows/ci.yml:build runs-on='ubuntu-latest'",
+    "coverage_selection": {
+      "profile": "repository",
+      "gates": [],
+      "enabled_options": [],
+      "command": "pytest",
+      "unresolved_gates": [],
+      "scope_locked_before_repair": true
+    },
+    "ci_semantic_gaps": [
+      "complex_matrix"
+    ],
+    "required_setup_gaps": [],
+    "recipe_resolution": {
+      "status": "resolved",
+      "selected": {
+        "source": "github_actions",
+        "file": ".github/workflows/ci.yml",
+        "job": "build",
+        "command": "pytest",
+        "cwd": ".",
+        "matrix_values": {
+          "python-version": "3.12",
+          "os": "ubuntu-latest"
+        },
+        "python_runtime": {
+          "version": "3.12",
+          "architecture": "",
+          "file": ".github/workflows/ci.yml",
+          "ci_step_index": 2,
+          "source": "actions/setup-python"
+        },
+        "invocation_scope": {
+          "kind": "ordinary_changes",
+          "source_file": ".github/workflows/ci.yml",
+          "triggers": {
+            "pull_request": null,
+            "push": null
+          },
+          "job_condition": null,
+          "condition_resolved": true,
+          "ordinary_events": [
+            "push",
+            "pull_request"
+          ],
+          "instruction": "Selection preference only; this does not prove a historical event occurred or waive setup, test scope, dependency requirements or runtime validation."
+        },
+        "event_context": {
+          "file": ".github/workflows/ci.yml",
+          "possible_events": [
+            "pull_request",
+            "push"
+          ],
+          "binding": "declared_root_triggers"
+        }
+      },
+      "scope_changes_during_repair": false,
+      "test_scope_coverage": {
+        "status": "complete",
+        "basis": "static_repository_test_paths",
+        "paths": [
+          "."
+        ],
+        "missing_paths": [],
+        "path_basis": "repository_relative",
+        "discovery_complete": true,
+        "test_file_count": 21,
+        "member_count": 1
+      },
+      "test_scope_members": [],
+      "ancillary_actions": [],
+      "controller_resolutions": [
+        {
+          "gap": "unmodeled_action:actions/checkout@9bb56186c3b09b4f86b1c65136769dd318469633#step-1",
+          "kind": "controller_satisfied",
+          "resource": "source-checkout",
+          "checkout_path": ".",
+          "repository": "https://github.com/google/yapf.git",
+          "commit": "1afbf7112ae61a467276c9401b3c113e6f676d0f",
+          "ref_binding": {
+            "mode": "default_source",
+            "inputs": {
+              "repository": "${{ github.repository }}",
+              "ref": "${{ github.sha }}"
+            },
+            "repository": "https://github.com/google/yapf.git",
+            "commit": "1afbf7112ae61a467276c9401b3c113e6f676d0f",
+            "requested_version": "1afbf7112ae61a467276c9401b3c113e6f676d0f",
+            "selectors": [],
+            "event_ref_equality_verified": false
+          },
+          "file": ".github/workflows/ci.yml",
+          "source_evidence": "actions/checkout@9bb56186c3b09b4f86b1c65136769dd318469633",
+          "rationale": "Replay the acquired fixed revision under the recorded source binding; historical event refs are not asserted equal. Verified source assets are retained; non-root destinations are materialized in an isolated CI workspace."
+        }
+      ],
+      "gap_classifications": [],
+      "remaining_gaps": []
+    },
+    "dependency_profile": {},
+    "dns_selection": {
+      "mode": "auto",
+      "source": "host_dns_configuration",
+      "hostnames": [
+        "pypi.org"
+      ],
+      "target_source": "package_index_control",
+      "selected": [
+        "202.120.80.2"
+      ],
+      "attempts": [
+        {
+          "server": "198.18.0.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-b4f6052e65b87922.invalid",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "198.18.0.22",
+                    "is_global": false,
+                    "synthetic_range": true
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "198.18.0.22",
+                        "is_global": false,
+                        "synthetic_range": true
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-b4f6052e65b87922.invalid",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": true,
+                "status": "not_attempted",
+                "answers": []
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "198.18.0.2",
+                "negative_control": false,
+                "status": "not_attempted",
+                "answers": []
+              }
+            ],
+            "findings": [
+              "synthetic_address"
+            ],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "198.18.0.2"
+            ],
+            "duration_seconds": 0.009,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-09T06:51:25.109739754Z",
+              "FinishedAt": "2026-12-09T06:51:27.276761088Z"
+            },
+            "container_image_id": "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-yapf/logs/run.log",
+            "controller_command": "dns-auto-1-1"
+          }
+        },
+        {
+          "server": "202.120.80.2",
+          "attempt": 1,
+          "result": {
+            "scope": "test_container_dns_preflight",
+            "network_policy": "bridge",
+            "causality": "unconfirmed",
+            "target_source": "controller_preflight",
+            "hostnames": [
+              "pypi.org"
+            ],
+            "queries": [
+              {
+                "hostname": "rea-c2c6b51060fa6d28.invalid",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "A",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "151.101.128.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.0.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.192.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "151.101.64.223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "151.101.128.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.0.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.192.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "151.101.64.223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "hostname": "rea-c2c6b51060fa6d28.invalid",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": true,
+                "status": "nxdomain",
+                "answers": [],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "nxdomain",
+                    "answers": []
+                  }
+                ]
+              },
+              {
+                "hostname": "pypi.org",
+                "type": "AAAA",
+                "server": "202.120.80.2",
+                "negative_control": false,
+                "status": "answer",
+                "answers": [
+                  {
+                    "address": "2a04:4e42::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:200::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:600::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  },
+                  {
+                    "address": "2a04:4e42:400::223",
+                    "is_global": true,
+                    "synthetic_range": false
+                  }
+                ],
+                "attempts": [
+                  {
+                    "attempt": 1,
+                    "timeout_seconds": 0.75,
+                    "status": "answer",
+                    "answers": [
+                      {
+                        "address": "2a04:4e42::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:200::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:600::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      },
+                      {
+                        "address": "2a04:4e42:400::223",
+                        "is_global": true,
+                        "synthetic_range": false
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "findings": [],
+            "status": "observed",
+            "endpoint_sources": [],
+            "nameservers": [
+              "202.120.80.2"
+            ],
+            "duration_seconds": 0.036,
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-09T06:51:27.71886888Z",
+              "FinishedAt": "2026-12-09T06:51:29.604353881Z"
+            },
+            "container_image_id": "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-yapf/logs/run.log",
+            "controller_command": "dns-auto-2-1"
+          },
+          "https_control": {
+            "status": "verified",
+            "hostname": "pypi.org",
+            "attempts": [
+              {
+                "http_status": 200
+              },
+              {
+                "http_status": 200
+              },
+              {
+                "http_status": 200
+              }
+            ],
+            "container_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 0,
+              "Error": "",
+              "StartedAt": "2026-12-09T06:51:30.154667715Z",
+              "FinishedAt": "2026-12-09T06:51:36.584720551Z"
+            },
+            "container_image_id": "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+            "controller_log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-google-yapf/logs/run.log",
+            "controller_command": "dns-https-2"
+          }
+        }
+      ],
+      "scope": "test_container_dns_preflight",
+      "retry_policy": {
+        "scope": "transient_queries_in_same_probe",
+        "query_attempts": 3,
+        "query_timeouts_seconds": [
+          0.75,
+          1.5,
+          3.0
+        ],
+        "total_seconds": 60
+      },
+      "causality": "DNS checks do not prove application connectivity or passing tests",
+      "candidates": [
+        "198.18.0.2",
+        "202.120.80.2",
+        "202.120.81.2"
+      ],
+      "probe_provenance": {
+        "runtime_id": "93171041776341419ef91f66c1995510",
+        "version": "0.21.315",
+        "source": "execution/runtime_probe.py",
+        "sha256": "c1bc14468c74a9b88c6f4e26d3bfd6216740c410bbe9a52659068291e76ceb6c",
+        "bytes": 1089717,
+        "origin": "package_import_snapshot"
+      },
+      "status": "verified"
+    },
+    "runtime_contract": {
+      "schema_version": 7,
+      "platform": "linux/amd64",
+      "github_api_auth": {
+        "enabled": true,
+        "host": "api.github.com",
+        "mechanism": "netrc"
+      },
+      "huggingface_auth": {
+        "enabled": true,
+        "host": "huggingface.co",
+        "mechanism": "hf_token_environment_and_tmpfs_file"
+      },
+      "policy": {
+        "test_network": "bridge",
+        "memory": "16g",
+        "cpus": 12.0,
+        "pids_limit": 2048,
+        "test_timeout": 3600,
+        "collection_timeout": 1200,
+        "test_dns": [
+          "202.120.80.2"
+        ],
+        "native_setup_timeout": 1200,
+        "inventory_environment_mib": 8,
+        "inventory_total_mib": 64
+      },
+      "test_timeout_policy": {
+        "version": 9,
+        "default_seconds": 300,
+        "scope_resolution": {
+          "operation": "library_enforced_not_a_test_total",
+          "test": "explicit_controller_cap_then_repository_contract_then_fallback",
+          "suite": "original_shared_hard_deadline_including_continuations",
+          "declared_operations_without_test_total": "defer_default_test_watchdog_to_suite",
+          "unresolved_declarations": "retain_fallback_and_report_gap"
+        },
+        "extended_seconds": 1000,
+        "initial_extensions_per_test": 1,
+        "evidence": [
+          "test_process_data_file_progress",
+          "test_thread_computation_progress",
+          "test_http_response_body_progress",
+          "test_process_tcp_receive_progress",
+          "test_progress_counter"
+        ],
+        "http_transfer": {
+          "evidence": "test_http_response_body_progress",
+          "renewal_seconds": 120,
+          "maximum_test_seconds": 3600,
+          "minimum_bytes_per_sample": 65536,
+          "requires_matching_owner_and_response": true,
+          "bounded_by_suite": true
+        },
+        "sample_interval_seconds": 5.0,
+        "recent_window_seconds": 15.0,
+        "minimum_bytes": 65536,
+        "computation_history_seconds": 60.0,
+        "computation_min_cpu_ratio": 0.1,
+        "computation_min_locations": 3,
+        "computation_locations": "distinct_functions_or_distinct_immediate_caller_sites",
+        "computation_max_samples": 32,
+        "computation_progress_retention_seconds": 15.0,
+        "maximum_extended_tests": 100,
+        "outer_deadlines_retained": true,
+        "tcp_receive": {
+          "scope": "new_connections_in_active_worker",
+          "counter": "received_and_consumed_bytes",
+          "initial_grace_only": true
+        },
+        "progress_counter": {
+          "backend": "tqdm",
+          "samples": 3,
+          "maximum_interval_seconds": 60.0,
+          "initial_grace_only": true,
+          "freshness": "twice_last_interval_bounded_by_recent_window_and_maximum_interval"
+        }
+      },
+      "service_runtime_compatibility_policy": {
+        "schema_version": 1,
+        "enabled": true,
+        "max_retries_per_service": 1,
+        "deadline": "remaining_original_service_startup_budget",
+        "policies": [
+          {
+            "id": "erlang_jit_single_mapping_v1",
+            "runtime": "erlang",
+            "env": {
+              "ERL_AFLAGS": "+JMsingle true"
+            },
+            "reason": "Erlang native terminal driver failed under ARM64-to-AMD64 execution; try the upstream single-mapping JIT compatibility option once.",
+            "sources": [
+              "https://www.erlang.org/doc/apps/erts/erl_cmd.html",
+              "https://github.com/erlang/otp/issues/10355"
+            ],
+            "effect": "Use single-mapped RWX memory for service JIT code instead of dual W/X mappings. Container privileges, selected image/platform and test scope remain unchanged."
+          }
+        ]
+      },
+      "test": {
+        "python": "/opt/venv/bin/python",
+        "cwd": ".",
+        "roots": [],
+        "imports": [],
+        "runner": "command",
+        "command": "pytest",
+        "per_test_timeout": 300,
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "services": []
+      }
+    },
+    "ci_recipe_evidence_sha256": "3b6d42065a9ca78bdd0fea8342bea0a7f053dfdb96efe6b4402581cddf1d340e",
+    "source_symlinks": {
+      "policy": "preserve-no-follow-v1",
+      "count": 0,
+      "links": [],
+      "external_targets_read": false,
+      "blocking": false
+    },
+    "builder_runtime": {
+      "version": "0.21.315",
+      "runtime_id": "93171041776341419ef91f66c1995510",
+      "process_id": 26930,
+      "source_sha256": "b651b8b042d1dcf83216a28b49b5a1737585ff57b471b5415ed2e586c2154f81",
+      "source_hash_scope": "package_import_snapshot",
+      "probe_sha256": "c1bc14468c74a9b88c6f4e26d3bfd6216740c410bbe9a52659068291e76ceb6c",
+      "probe_hash_scope": "package_import_snapshot; delivered harness hashes are recorded separately",
+      "loaded_code_sha256": "e77f3e0325b81c0542aa07caed8aaa2a41029d393761c4d716c9182f8fa55976",
+      "loaded_source_state": "matches_startup_snapshot",
+      "module_execution_count": 296,
+      "disk_source_sha256": "b651b8b042d1dcf83216a28b49b5a1737585ff57b471b5415ed2e586c2154f81",
+      "disk_version": "0.21.315",
+      "disk_changed_since_startup": false,
+      "disk_changed_files": [],
+      "module_loading_policy": "immutable_package_snapshot",
+      "acceptance_policy": "three-layers-passing-v2",
+      "validation_hostname": "repo-env-validation"
+    },
+    "base_image": "python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+    "platform": "linux/amd64",
+    "dockerfile_format": 6,
+    "provisioning_policy": {
+      "user": "0:0",
+      "exploration_no_new_privileges": true,
+      "scope": "bootstrap_installation_and_constructed_image",
+      "owner": "controller"
+    },
+    "plan_sha256": "e5f3f453091abcead17f4ff62a085ac2efc07e187afb13f1dadd8013ea840630",
+    "dockerfile_sha256": "522755b7b55186f6ac69c85c542abc99df1edb9e98dbff9310a8b5ff3afd9cda",
+    "source_manifest_sha256": "32c5ecf18f2a177f2d43a909799a2393a7ff4170c4ad2c9fb8c31c514611772a",
+    "harness_delivery": "controller_temporary_copy",
+    "runtime_contract_sha256": "794589e3fe47c42b7c538c1ed2f9a72bcc4ad6b47f9de6d315b2fe52e855d8dc",
+    "github_api_auth_configured": true,
+    "approved_wheel_recipes": {},
+    "resolved_manifest_sha256": "7a166ae109dcf702d32ecd586c775abc151afe9a501a93c65c2e2a7b600c793d",
+    "frozen_input_sha256": {
+      "ci-recipe-evidence.json": "8614bad0e17855988b72088ce013ea8508302a8a9944dd831b30efb70575e0f6",
+      "constraints-5e9e782492abe769.txt": "acd75acb6e5d7a1a5773d2043b8bfca83b4bd4b5456d2ab798895a758c40d0e1",
+      "project-constraints.txt": "acd75acb6e5d7a1a5773d2043b8bfca83b4bd4b5456d2ab798895a758c40d0e1",
+      "wheels/setuptools-84.2.1-py3-none-any.whl": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+    },
+    "frozen_wheel_recipes": {
+      "83c3aad04ab02e98e08504feeffe4db63a54c88170fbc08c9751a2f778d70ceb": "mkdir -p /opt/env-agent-wheels",
+      "f799bcf02545a87d4b3a7ae31cd42ffda847dea25ece83245c69607c6f485dbc": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=58.5.0'"
+    },
+    "frozen_wheel_restores": {},
+    "frozen_local_archives": [],
+    "frozen_installation_scopes": [
+      {
+        "step": "bootstrap-pip",
+        "python": null,
+        "constrained": false,
+        "reason": "unsupported_installation"
+      },
+      {
+        "step": "ci-test-prereq-01",
+        "python": "/opt/venv/bin/python",
+        "constrained": true,
+        "constraints": "constraints-5e9e782492abe769.txt",
+        "inventory_complete": true
+      }
+    ],
+    "frozen_index_restorations": {
+      "restore-frozen-index-570fd35e1bf6aab9": {
+        "step": {
+          "id": "restore-frozen-index-570fd35e1bf6aab9",
+          "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --no-deps coverage===7.18.0 iniconfig===2.3.1 packaging===26.4 pip===25.0.1 platformdirs===4.14.10 pluggy===1.7.0 pygments===2.21.0 pytest===9.2.0 pytest-cov===7.1.0 && /opt/tools/pip/bin/python -m pip --python /opt/tools/pip/bin/python install --no-input --no-deps pip===25.1.1",
+          "cwd": ".",
+          "env": {
+            "PIP_REQUIREMENT": "",
+            "PIP_EDITABLE": "",
+            "PIP_CONSTRAINT": ""
+          }
+        },
+        "sha256": "ca6b77936f4c821b6da4527aa04dbb795a61f51db1efe546756faf9b87a388d0"
+      }
+    },
+    "frozen_index_coverage": [
+      {
+        "python": "/opt/venv/bin/python",
+        "restored": true,
+        "excluded_non_index_packages": [
+          "yapf"
+        ],
+        "packages": 9,
+        "policy": "exact_versions_no_dependency_solve",
+        "step": "restore-frozen-index-570fd35e1bf6aab9"
+      },
+      {
+        "python": "/opt/tools/pip/bin/python",
+        "restored": true,
+        "excluded_non_index_packages": [],
+        "packages": 1,
+        "policy": "exact_versions_no_dependency_solve",
+        "step": "restore-frozen-index-570fd35e1bf6aab9"
+      }
+    ],
+    "dependency_guarantee": "scoped_constraints_final_index_restoration_and_hashed_build_wheels_with_full_inventory_comparison"
+  },
+  "base": "python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+  "platform": "linux/amd64",
+  "score": null,
+  "input_sha256": {
+    "ci-recipe-evidence.json": "8614bad0e17855988b72088ce013ea8508302a8a9944dd831b30efb70575e0f6",
+    "constraints-5e9e782492abe769.txt": "acd75acb6e5d7a1a5773d2043b8bfca83b4bd4b5456d2ab798895a758c40d0e1",
+    "project-constraints.txt": "acd75acb6e5d7a1a5773d2043b8bfca83b4bd4b5456d2ab798895a758c40d0e1",
+    "wheels/setuptools-84.2.1-py3-none-any.whl": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+  },
+  "resolved_manifest": {
+    "schema_version": 2,
+    "python": {
+      "executable": "/opt/venv/bin/python",
+      "implementation": "CPython",
+      "prefix": "/opt/venv",
+      "version": "3.12.16"
+    },
+    "packages": [
+      {
+        "direct_url_status": "absent",
+        "homepage": "https://github.com/coveragepy/coveragepy",
+        "install_location": "/opt/venv/lib/python3.12/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.12/site-packages/coverage-7.18.0.dist-info/METADATA",
+        "name": "coverage",
+        "project_urls": [
+          "Documentation, https://coverage.readthedocs.io/en/7.18.0",
+          "Funding, https://tidelift.com/subscription/pkg/pypi-coverage?utm_source=pypi-coverage&utm_medium=referral&utm_campaign=pypi",
+          "Issues, https://github.com/coveragepy/coveragepy/issues",
+          "Mastodon, https://hachyderm.io/@coveragepy",
+          "Mastodon (nedbat), https://hachyderm.io/@nedbat"
+        ],
+        "requires_dist": [],
+        "requires_python": ">=3.11",
+        "top_level": [
+          "coverage"
+        ],
+        "version": "7.18.0"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.12/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.12/site-packages/iniconfig-2.3.1.dist-info/METADATA",
+        "name": "iniconfig",
+        "project_urls": [
+          "Homepage, https://github.com/pytest-dev/iniconfig"
+        ],
+        "requires_dist": [],
+        "requires_python": ">=3.10",
+        "top_level": [
+          "iniconfig"
+        ],
+        "version": "2.3.1"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.12/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.12/site-packages/packaging-26.4.dist-info/METADATA",
+        "name": "packaging",
+        "project_urls": [
+          "Documentation, https://packaging.pypa.io/",
+          "Source, https://github.com/pypa/packaging"
+        ],
+        "requires_dist": [],
+        "requires_python": ">=3.10",
+        "top_level": [
+          "packaging"
+        ],
+        "version": "26.4"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.12/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.12/site-packages/pip-25.0.1.dist-info/METADATA",
+        "name": "pip",
+        "project_urls": [
+          "Homepage, https://pip.pypa.io/",
+          "Documentation, https://pip.pypa.io",
+          "Source, https://github.com/pypa/pip",
+          "Changelog, https://pip.pypa.io/en/stable/news/"
+        ],
+        "requires_dist": [],
+        "requires_python": ">=3.8",
+        "top_level": [
+          "pip"
+        ],
+        "version": "25.0.1"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.12/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.12/site-packages/platformdirs-4.14.10.dist-info/METADATA",
+        "name": "platformdirs",
+        "project_urls": [
+          "Changelog, https://platformdirs.readthedocs.io/en/latest/changelog.html",
+          "Documentation, https://platformdirs.readthedocs.io",
+          "Homepage, https://github.com/tox-dev/platformdirs",
+          "Source, https://github.com/tox-dev/platformdirs",
+          "Tracker, https://github.com/tox-dev/platformdirs/issues"
+        ],
+        "requires_dist": [],
+        "requires_python": ">=3.11",
+        "top_level": [
+          "platformdirs"
+        ],
+        "version": "4.14.10"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.12/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.12/site-packages/pluggy-1.7.0.dist-info/METADATA",
+        "name": "pluggy",
+        "project_urls": [
+          "Homepage, https://github.com/pytest-dev/pluggy",
+          "Documentation, https://pluggy.readthedocs.io/",
+          "Changelog, https://pluggy.readthedocs.io/en/latest/changelog.html",
+          "Repository, https://github.com/pytest-dev/pluggy",
+          "Issues, https://github.com/pytest-dev/pluggy/issues",
+          "Funding, https://tidelift.com/subscription/pkg/pypi-pluggy"
+        ],
+        "requires_dist": [],
+        "requires_python": ">=3.10",
+        "top_level": [
+          "pluggy"
+        ],
+        "version": "1.7.0"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.12/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.12/site-packages/pygments-2.21.0.dist-info/METADATA",
+        "name": "Pygments",
+        "project_urls": [
+          "Homepage, https://pygments.org",
+          "Documentation, https://pygments.org/docs",
+          "Source, https://github.com/pygments/pygments",
+          "Bug Tracker, https://github.com/pygments/pygments/issues",
+          "Changelog, https://github.com/pygments/pygments/blob/master/CHANGES"
+        ],
+        "requires_dist": [
+          "colorama>=0.4.6; extra == 'windows-terminal'"
+        ],
+        "requires_python": ">=3.9",
+        "top_level": [
+          "pygments"
+        ],
+        "version": "2.21.0"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.12/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.12/site-packages/pytest-9.2.0.dist-info/METADATA",
+        "name": "pytest",
+        "project_urls": [
+          "Changelog, https://docs.pytest.org/en/stable/changelog.html",
+          "Contact, https://docs.pytest.org/en/stable/contact.html",
+          "Funding, https://docs.pytest.org/en/stable/sponsor.html",
+          "Homepage, https://docs.pytest.org/en/latest/",
+          "Source, https://github.com/pytest-dev/pytest",
+          "Tracker, https://github.com/pytest-dev/pytest/issues"
+        ],
+        "requires_dist": [
+          "colorama>=0.4; sys_platform == \"win32\"",
+          "exceptiongroup>=1; python_version < \"3.11\"",
+          "iniconfig>=2",
+          "packaging>=24",
+          "pluggy<2,>=1.6",
+          "pygments>=2.15",
+          "tomli>=2; python_version < \"3.11\"",
+          "argcomplete; extra == \"dev\"",
+          "asynctest; python_version < \"3.11\" and extra == \"dev\"",
+          "attrs>=23.1; extra == \"dev\"",
+          "coverage>=7.5; extra == \"dev\"",
+          "hypothesis>=6.75; extra == \"dev\"",
+          "mock; extra == \"dev\"",
+          "numpy>=1.26; extra == \"dev\"",
+          "pexpect>=4.9; extra == \"dev\"",
+          "pytest-xdist>=3.5; extra == \"dev\"",
+          "pyyaml; extra == \"dev\"",
+          "requests; extra == \"dev\"",
+          "setuptools; extra == \"dev\"",
+          "xmlschema; extra == \"dev\""
+        ],
+        "requires_python": ">=3.10",
+        "top_level": [
+          "_pytest",
+          "py",
+          "pytest"
+        ],
+        "version": "9.2.0"
+      },
+      {
+        "direct_url_status": "absent",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.12/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.12/site-packages/pytest_cov-7.1.0.dist-info/METADATA",
+        "name": "pytest-cov",
+        "project_urls": [
+          "Sources, https://github.com/pytest-dev/pytest-cov",
+          "Documentation, https://pytest-cov.readthedocs.io/",
+          "Changelog, https://pytest-cov.readthedocs.io/en/latest/changelog.html",
+          "Issue Tracker, https://github.com/pytest-dev/pytest-cov/issues"
+        ],
+        "requires_dist": [
+          "coverage[toml]>=7.10.6",
+          "pluggy>=1.2",
+          "pytest>=7",
+          "process-tests; extra == 'testing'",
+          "pytest-xdist; extra == 'testing'",
+          "virtualenv; extra == 'testing'"
+        ],
+        "requires_python": ">=3.9",
+        "top_level": [
+          "pytest_cov"
+        ],
+        "version": "7.1.0"
+      },
+      {
+        "direct_url": {
+          "dir_info": {},
+          "url": "file:///workspace"
+        },
+        "direct_url_status": "recorded",
+        "homepage": "",
+        "install_location": "/opt/venv/lib/python3.12/site-packages",
+        "metadata_fields_truncated": false,
+        "metadata_path": "/opt/venv/lib/python3.12/site-packages/yapf-0.42.0.dist-info/METADATA",
+        "name": "yapf",
+        "project_urls": [
+          "Home, https://github.com/google/yapf",
+          "Changelog, https://github.com/google/yapf/blob/main/CHANGELOG.md",
+          "Docs, https://github.com/google/yapf/blob/main/README.md#yapf",
+          "Issues, https://github.com/google/yapf/issues"
+        ],
+        "requires_dist": [
+          "platformdirs>=3.5.1",
+          "tomli>=2.0.1; python_version < \"3.11\""
+        ],
+        "requires_python": ">=3.7",
+        "top_level": [
+          "yapf",
+          "yapf_third_party",
+          "yapftests"
+        ],
+        "version": "0.42.0"
+      }
+    ],
+    "complete": true,
+    "runtime_assets": [
+      {
+        "bytes": 876263,
+        "path": "/opt/env-agent-wheels/setuptools-84.2.1-py3-none-any.whl",
+        "sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2",
+        "wheel_metadata": {
+          "dist_info": "setuptools-84.2.1.dist-info",
+          "name": "setuptools",
+          "status": "recorded",
+          "tags": [
+            "py3-none-any"
+          ],
+          "version": "84.2.1"
+        }
+      }
+    ],
+    "environment_packages": {
+      "/opt/tools/pip/lib/python3.12/site-packages": [
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/tools/pip/lib/python3.12/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/tools/pip/lib/python3.12/site-packages/pip-25.1.1.dist-info/METADATA",
+          "name": "pip",
+          "project_urls": [
+            "Homepage, https://pip.pypa.io/",
+            "Documentation, https://pip.pypa.io",
+            "Source, https://github.com/pypa/pip",
+            "Changelog, https://pip.pypa.io/en/stable/news/"
+          ],
+          "requires_dist": [],
+          "requires_python": ">=3.9",
+          "top_level": [
+            "pip"
+          ],
+          "version": "25.1.1"
+        }
+      ],
+      "/opt/venv/lib/python3.12/site-packages": [
+        {
+          "direct_url_status": "absent",
+          "homepage": "https://github.com/coveragepy/coveragepy",
+          "install_location": "/opt/venv/lib/python3.12/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.12/site-packages/coverage-7.18.0.dist-info/METADATA",
+          "name": "coverage",
+          "project_urls": [
+            "Documentation, https://coverage.readthedocs.io/en/7.18.0",
+            "Funding, https://tidelift.com/subscription/pkg/pypi-coverage?utm_source=pypi-coverage&utm_medium=referral&utm_campaign=pypi",
+            "Issues, https://github.com/coveragepy/coveragepy/issues",
+            "Mastodon, https://hachyderm.io/@coveragepy",
+            "Mastodon (nedbat), https://hachyderm.io/@nedbat"
+          ],
+          "requires_dist": [],
+          "requires_python": ">=3.11",
+          "top_level": [
+            "coverage"
+          ],
+          "version": "7.18.0"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.12/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.12/site-packages/iniconfig-2.3.1.dist-info/METADATA",
+          "name": "iniconfig",
+          "project_urls": [
+            "Homepage, https://github.com/pytest-dev/iniconfig"
+          ],
+          "requires_dist": [],
+          "requires_python": ">=3.10",
+          "top_level": [
+            "iniconfig"
+          ],
+          "version": "2.3.1"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.12/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.12/site-packages/packaging-26.4.dist-info/METADATA",
+          "name": "packaging",
+          "project_urls": [
+            "Documentation, https://packaging.pypa.io/",
+            "Source, https://github.com/pypa/packaging"
+          ],
+          "requires_dist": [],
+          "requires_python": ">=3.10",
+          "top_level": [
+            "packaging"
+          ],
+          "version": "26.4"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.12/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.12/site-packages/pip-25.0.1.dist-info/METADATA",
+          "name": "pip",
+          "project_urls": [
+            "Homepage, https://pip.pypa.io/",
+            "Documentation, https://pip.pypa.io",
+            "Source, https://github.com/pypa/pip",
+            "Changelog, https://pip.pypa.io/en/stable/news/"
+          ],
+          "requires_dist": [],
+          "requires_python": ">=3.8",
+          "top_level": [
+            "pip"
+          ],
+          "version": "25.0.1"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.12/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.12/site-packages/platformdirs-4.14.10.dist-info/METADATA",
+          "name": "platformdirs",
+          "project_urls": [
+            "Changelog, https://platformdirs.readthedocs.io/en/latest/changelog.html",
+            "Documentation, https://platformdirs.readthedocs.io",
+            "Homepage, https://github.com/tox-dev/platformdirs",
+            "Source, https://github.com/tox-dev/platformdirs",
+            "Tracker, https://github.com/tox-dev/platformdirs/issues"
+          ],
+          "requires_dist": [],
+          "requires_python": ">=3.11",
+          "top_level": [
+            "platformdirs"
+          ],
+          "version": "4.14.10"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.12/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.12/site-packages/pluggy-1.7.0.dist-info/METADATA",
+          "name": "pluggy",
+          "project_urls": [
+            "Homepage, https://github.com/pytest-dev/pluggy",
+            "Documentation, https://pluggy.readthedocs.io/",
+            "Changelog, https://pluggy.readthedocs.io/en/latest/changelog.html",
+            "Repository, https://github.com/pytest-dev/pluggy",
+            "Issues, https://github.com/pytest-dev/pluggy/issues",
+            "Funding, https://tidelift.com/subscription/pkg/pypi-pluggy"
+          ],
+          "requires_dist": [],
+          "requires_python": ">=3.10",
+          "top_level": [
+            "pluggy"
+          ],
+          "version": "1.7.0"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.12/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.12/site-packages/pygments-2.21.0.dist-info/METADATA",
+          "name": "Pygments",
+          "project_urls": [
+            "Homepage, https://pygments.org",
+            "Documentation, https://pygments.org/docs",
+            "Source, https://github.com/pygments/pygments",
+            "Bug Tracker, https://github.com/pygments/pygments/issues",
+            "Changelog, https://github.com/pygments/pygments/blob/master/CHANGES"
+          ],
+          "requires_dist": [
+            "colorama>=0.4.6; extra == 'windows-terminal'"
+          ],
+          "requires_python": ">=3.9",
+          "top_level": [
+            "pygments"
+          ],
+          "version": "2.21.0"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.12/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.12/site-packages/pytest-9.2.0.dist-info/METADATA",
+          "name": "pytest",
+          "project_urls": [
+            "Changelog, https://docs.pytest.org/en/stable/changelog.html",
+            "Contact, https://docs.pytest.org/en/stable/contact.html",
+            "Funding, https://docs.pytest.org/en/stable/sponsor.html",
+            "Homepage, https://docs.pytest.org/en/latest/",
+            "Source, https://github.com/pytest-dev/pytest",
+            "Tracker, https://github.com/pytest-dev/pytest/issues"
+          ],
+          "requires_dist": [
+            "colorama>=0.4; sys_platform == \"win32\"",
+            "exceptiongroup>=1; python_version < \"3.11\"",
+            "iniconfig>=2",
+            "packaging>=24",
+            "pluggy<2,>=1.6",
+            "pygments>=2.15",
+            "tomli>=2; python_version < \"3.11\"",
+            "argcomplete; extra == \"dev\"",
+            "asynctest; python_version < \"3.11\" and extra == \"dev\"",
+            "attrs>=23.1; extra == \"dev\"",
+            "coverage>=7.5; extra == \"dev\"",
+            "hypothesis>=6.75; extra == \"dev\"",
+            "mock; extra == \"dev\"",
+            "numpy>=1.26; extra == \"dev\"",
+            "pexpect>=4.9; extra == \"dev\"",
+            "pytest-xdist>=3.5; extra == \"dev\"",
+            "pyyaml; extra == \"dev\"",
+            "requests; extra == \"dev\"",
+            "setuptools; extra == \"dev\"",
+            "xmlschema; extra == \"dev\""
+          ],
+          "requires_python": ">=3.10",
+          "top_level": [
+            "_pytest",
+            "py",
+            "pytest"
+          ],
+          "version": "9.2.0"
+        },
+        {
+          "direct_url_status": "absent",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.12/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.12/site-packages/pytest_cov-7.1.0.dist-info/METADATA",
+          "name": "pytest-cov",
+          "project_urls": [
+            "Sources, https://github.com/pytest-dev/pytest-cov",
+            "Documentation, https://pytest-cov.readthedocs.io/",
+            "Changelog, https://pytest-cov.readthedocs.io/en/latest/changelog.html",
+            "Issue Tracker, https://github.com/pytest-dev/pytest-cov/issues"
+          ],
+          "requires_dist": [
+            "coverage[toml]>=7.10.6",
+            "pluggy>=1.2",
+            "pytest>=7",
+            "process-tests; extra == 'testing'",
+            "pytest-xdist; extra == 'testing'",
+            "virtualenv; extra == 'testing'"
+          ],
+          "requires_python": ">=3.9",
+          "top_level": [
+            "pytest_cov"
+          ],
+          "version": "7.1.0"
+        },
+        {
+          "direct_url": {
+            "dir_info": {},
+            "url": "file:///workspace"
+          },
+          "direct_url_status": "recorded",
+          "homepage": "",
+          "install_location": "/opt/venv/lib/python3.12/site-packages",
+          "metadata_fields_truncated": false,
+          "metadata_path": "/opt/venv/lib/python3.12/site-packages/yapf-0.42.0.dist-info/METADATA",
+          "name": "yapf",
+          "project_urls": [
+            "Home, https://github.com/google/yapf",
+            "Changelog, https://github.com/google/yapf/blob/main/CHANGELOG.md",
+            "Docs, https://github.com/google/yapf/blob/main/README.md#yapf",
+            "Issues, https://github.com/google/yapf/issues"
+          ],
+          "requires_dist": [
+            "platformdirs>=3.5.1",
+            "tomli>=2.0.1; python_version < \"3.11\""
+          ],
+          "requires_python": ">=3.7",
+          "top_level": [
+            "yapf",
+            "yapf_third_party",
+            "yapftests"
+          ],
+          "version": "0.42.0"
+        }
+      ]
+    },
+    "environment_package_aliases": {
+      "/opt/tools/pip/lib64/python3.12/site-packages": "/opt/tools/pip/lib/python3.12/site-packages",
+      "/opt/venv/lib64/python3.12/site-packages": "/opt/venv/lib/python3.12/site-packages"
+    },
+    "system_packages": [
+      "adduser=3.134",
+      "apt=2.6.2",
+      "base-files=12.4+deb12u15",
+      "base-passwd=3.6.1",
+      "bash=5.2.15-2+b13",
+      "binutils-common=2.40-2",
+      "binutils-x86-64-linux-gnu=2.40-2",
+      "binutils=2.40-2",
+      "bsdutils=1:2.38.1-5+deb12u3",
+      "build-essential=12.9",
+      "bzip2=1.0.8-5+b1",
+      "ca-certificates=20250419~deb12u2",
+      "coreutils=9.1-1",
+      "cpp-12=12.2.0-14+deb12u1",
+      "cpp=4:12.2.0-3",
+      "dash=0.5.12-2",
+      "debconf=1.5.82",
+      "debian-archive-keyring=2023.3+deb12u2",
+      "debianutils=5.7-0.5~deb12u1",
+      "diffutils=1:3.8-4",
+      "dpkg-dev=1.21.23",
+      "dpkg=1.21.23",
+      "e2fsprogs=1.47.0-2+b2",
+      "findutils=4.9.0-4",
+      "g++-12=12.2.0-14+deb12u1",
+      "g++=4:12.2.0-3",
+      "gcc-12-base=12.2.0-14+deb12u1",
+      "gcc-12=12.2.0-14+deb12u1",
+      "gcc=4:12.2.0-3",
+      "git-man=1:2.39.5-0+deb12u3",
+      "git=1:2.39.5-0+deb12u3",
+      "gpgv=2.2.40-1.1+deb12u2",
+      "grep=3.8-5",
+      "gzip=1.12-1",
+      "hostname=3.23+nmu1",
+      "init-system-helpers=1.65.2+deb12u1",
+      "libacl1=2.3.1-3",
+      "libapt-pkg6.0=2.6.2",
+      "libasan8=12.2.0-14+deb12u1",
+      "libatomic1=12.2.0-14+deb12u1",
+      "libattr1=1:2.5.1-4",
+      "libaudit-common=1:3.0.9-1",
+      "libaudit1=1:3.0.9-1",
+      "libbinutils=2.40-2",
+      "libblkid1=2.38.1-5+deb12u3",
+      "libbrotli1=1.0.9-2+deb12u1",
+      "libbz2-1.0=1.0.8-5+b1",
+      "libc-bin=2.36-9+deb12u15",
+      "libc-dev-bin=2.36-9+deb12u15",
+      "libc6-dev=2.36-9+deb12u15",
+      "libc6=2.36-9+deb12u15",
+      "libcap-ng0=0.8.3-1+b3",
+      "libcap2=1:2.66-4+deb12u3+b1",
+      "libcc1-0=12.2.0-14+deb12u1",
+      "libcom-err2=1.47.0-2+b2",
+      "libcrypt-dev=1:4.4.33-2",
+      "libcrypt1=1:4.4.33-2",
+      "libctf-nobfd0=2.40-2",
+      "libctf0=2.40-2",
+      "libcurl3-gnutls=7.88.1-10+deb12u15",
+      "libdb5.3=5.3.28+dfsg2-1",
+      "libdebconfclient0=0.270",
+      "libdpkg-perl=1.21.23",
+      "liberror-perl=0.17029-2",
+      "libexpat1=2.5.0-1+deb12u5",
+      "libext2fs2=1.47.0-2+b2",
+      "libffi8=3.4.4-1",
+      "libgcc-12-dev=12.2.0-14+deb12u1",
+      "libgcc-s1=12.2.0-14+deb12u1",
+      "libgcrypt20=1.10.1-3+deb12u1",
+      "libgdbm-compat4=1.23-3",
+      "libgdbm6=1.23-3",
+      "libgmp10=2:6.2.1+dfsg1-1.1",
+      "libgnutls30=3.7.9-2+deb12u7",
+      "libgomp1=12.2.0-14+deb12u1",
+      "libgpg-error0=1.46-1",
+      "libgprofng0=2.40-2",
+      "libgssapi-krb5-2=1.20.1-2+deb12u5",
+      "libhogweed6=3.8.1-2",
+      "libidn2-0=2.3.3-1+b1",
+      "libisl23=0.25-1.1",
+      "libitm1=12.2.0-14+deb12u1",
+      "libjansson4=2.14-2",
+      "libk5crypto3=1.20.1-2+deb12u5",
+      "libkeyutils1=1.6.3-2",
+      "libkrb5-3=1.20.1-2+deb12u5",
+      "libkrb5support0=1.20.1-2+deb12u5",
+      "libldap-2.5-0=2.5.13+dfsg-5",
+      "liblsan0=12.2.0-14+deb12u1",
+      "liblz4-1=1.9.4-1",
+      "liblzma5=5.4.1-1+deb12u2",
+      "libmd0=1.0.4-2",
+      "libmount1=2.38.1-5+deb12u3",
+      "libmpc3=1.3.1-1",
+      "libmpfr6=4.2.0-1",
+      "libncursesw6=6.4-4",
+      "libnettle8=3.8.1-2",
+      "libnghttp2-14=1.52.0-1+deb12u3",
+      "libnsl-dev=1.3.0-2",
+      "libnsl2=1.3.0-2",
+      "libp11-kit0=0.24.1-2",
+      "libpam-modules-bin=1.5.2-6+deb12u2",
+      "libpam-modules=1.5.2-6+deb12u2",
+      "libpam-runtime=1.5.2-6+deb12u2",
+      "libpam0g=1.5.2-6+deb12u2",
+      "libpcre2-8-0=10.42-1+deb12u2",
+      "libperl5.36=5.36.0-7+deb12u4",
+      "libpkgconf3=1.8.1-1",
+      "libpsl5=0.21.2-1",
+      "libquadmath0=12.2.0-14+deb12u1",
+      "libreadline8=8.2-1.3",
+      "librtmp1=2.4+20151223.gitfa8646d.1-2+b2",
+      "libsasl2-2=2.1.28+dfsg-10+deb12u1",
+      "libsasl2-modules-db=2.1.28+dfsg-10+deb12u1",
+      "libseccomp2=2.5.4-1+deb12u1",
+      "libselinux1=3.4-1+b6",
+      "libsemanage-common=3.4-1",
+      "libsemanage2=3.4-1+b5",
+      "libsepol2=3.4-2.1",
+      "libsmartcols1=2.38.1-5+deb12u3",
+      "libsqlite3-0=3.40.1-2+deb12u2",
+      "libss2=1.47.0-2+b2",
+      "libssh2-1=1.10.0-3+deb12u1",
+      "libssl3=3.0.22-1~deb12u2",
+      "libstdc++-12-dev=12.2.0-14+deb12u1",
+      "libstdc++6=12.2.0-14+deb12u1",
+      "libsystemd0=252.39-1~deb12u2",
+      "libtasn1-6=4.19.0-2+deb12u1",
+      "libtinfo6=6.4-4",
+      "libtirpc-common=1.3.3+ds-1",
+      "libtirpc-dev=1.3.3+ds-1",
+      "libtirpc3=1.3.3+ds-1",
+      "libtsan2=12.2.0-14+deb12u1",
+      "libubsan1=12.2.0-14+deb12u1",
+      "libudev1=252.39-1~deb12u2",
+      "libunistring2=1.0-2",
+      "libuuid1=2.38.1-5+deb12u3",
+      "libxxhash0=0.8.1-1",
+      "libzstd1=1.5.4+dfsg2-5",
+      "linux-libc-dev=6.1.194-1",
+      "login=1:4.13+dfsg1-1+deb12u2",
+      "logsave=1.47.0-2+b2",
+      "make=4.3-4.1",
+      "mawk=1.3.4.20200120-3.1",
+      "mount=2.38.1-5+deb12u3",
+      "ncurses-base=6.4-4",
+      "ncurses-bin=6.4-4",
+      "netbase=6.4",
+      "openssl=3.0.22-1~deb12u2",
+      "passwd=1:4.13+dfsg1-1+deb12u2",
+      "patch=2.7.6-7+deb12u1",
+      "perl-base=5.36.0-7+deb12u4",
+      "perl-modules-5.36=5.36.0-7+deb12u4",
+      "perl=5.36.0-7+deb12u4",
+      "pkg-config=1.8.1-1",
+      "pkgconf-bin=1.8.1-1",
+      "pkgconf=1.8.1-1",
+      "readline-common=8.2-1.3",
+      "rpcsvc-proto=1.4.3-1",
+      "sed=4.9-1+deb12u1",
+      "sysvinit-utils=3.06-4",
+      "tar=1.34+dfsg-1.2+deb12u1",
+      "tzdata=2026f-0+deb12u1",
+      "usr-is-merged=37~deb12u1",
+      "util-linux-extra=2.38.1-5+deb12u3",
+      "util-linux=2.38.1-5+deb12u3",
+      "xz-utils=5.4.1-1+deb12u2",
+      "zlib1g=1:1.2.13.dfsg-1"
+    ],
+    "probe_observation": {
+      "kind": "inventory"
+    },
+    "metadata_observation": {
+      "complete": true,
+      "environment_limit_bytes": 8388608,
+      "environments": {
+        "/opt/tools/pip/lib/python3.12/site-packages": {
+          "complete": true,
+          "limit_bytes": 8388608,
+          "package_count": 1,
+          "remaining_bytes": 8388078,
+          "used_bytes": 530
+        },
+        "/opt/venv/lib/python3.12/site-packages": {
+          "complete": true,
+          "limit_bytes": 8388608,
+          "package_count": 10,
+          "remaining_bytes": 8381482,
+          "used_bytes": 7126
+        },
+        "main": {
+          "complete": true,
+          "limit_bytes": 8388608,
+          "package_count": 10,
+          "remaining_bytes": 8381482,
+          "used_bytes": 7126
+        }
+      },
+      "file_limit_bytes": 2097152,
+      "issues": [],
+      "limit_bytes": 67108864,
+      "limit_scope": "serialized_package_records",
+      "remaining_bytes": 67094082,
+      "used_bytes": 14782
+    },
+    "inventory_scope_observation": {
+      "complete": true,
+      "directory_aliases": {
+        "/opt/tools/pip/lib64/python3.12/site-packages": {
+          "alias_realpath": "/opt/tools/pip/lib/python3.12/site-packages",
+          "alias_stat": {
+            "device": 63,
+            "inode": 582517
+          },
+          "method": "samefile",
+          "primary": "/opt/tools/pip/lib/python3.12/site-packages",
+          "primary_realpath": "/opt/tools/pip/lib/python3.12/site-packages",
+          "primary_stat": {
+            "device": 63,
+            "inode": 582517
+          }
+        },
+        "/opt/venv/lib64/python3.12/site-packages": {
+          "alias_realpath": "/opt/venv/lib/python3.12/site-packages",
+          "alias_stat": {
+            "device": 63,
+            "inode": 583503
+          },
+          "method": "samefile",
+          "primary": "/opt/venv/lib/python3.12/site-packages",
+          "primary_realpath": "/opt/venv/lib/python3.12/site-packages",
+          "primary_stat": {
+            "device": 63,
+            "inode": 583503
+          }
+        }
+      },
+      "editable_eggs": {},
+      "environments": {
+        "/opt/tools/pip/lib/python3.12/site-packages": {
+          "kind": "physical_site"
+        },
+        "/opt/venv/lib/python3.12/site-packages": {
+          "kind": "physical_site"
+        }
+      },
+      "issues": [],
+      "main": {
+        "kind": "interpreter_search_path",
+        "paths": [
+          "/tmp/rea-check-20cebf9910d445ee9d730dc756fefb02",
+          "/usr/local/lib/python312.zip",
+          "/usr/local/lib/python3.12",
+          "/usr/local/lib/python3.12/lib-dynload",
+          "/opt/venv/lib/python3.12/site-packages"
+        ],
+        "python": "/opt/venv/bin/python"
+      }
+    },
+    "runtime_asset_observation": {
+      "complete": true,
+      "issues": []
+    },
+    "system_package_observation": {
+      "command": [
+        "dpkg-query",
+        "-W",
+        "-f=${Package}=${Version}\\n"
+      ],
+      "complete": true,
+      "drain_truncated": false,
+      "output_truncated": false,
+      "returncode": 0,
+      "stderr": "",
+      "timed_out": false
+    }
+  }
+}
