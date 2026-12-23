@@ -1,0 +1,534 @@
+{
+  "proposal": {
+    "rationale": "Collection fails on tests/test_crossenc.py:2 `import torch` (ModuleNotFoundError). torch and transformers are declared in rerankers pyproject optional-dependencies (transformers, all, llmlayerwise, monovlm) but NOT in [dev], which is the only extra installed by `install -e '.[dev]'`. The test module also imports rerankers.models.transformer_ranker, which unconditionally imports transformers at line 7, so transformers is the next L1 missing import after torch. Fix: install torch into the persistent reporter via dependency_updates (the rejected transformers pin is removed because transformers is not in the reporter's allowed/installed/coupled package set, so it cannot be pinned via dependency_updates), and install transformers as a new prerequisite into /opt/venv via an append step consumed by the unchanged test interpreter. torch==2.5.1 was published 2024-10-29 with Requires-Python >=3.8 (compatible with the observed 3.11.18); transformers==4.46.3 is the version contemporaneous with the 2024-12-10 checkout and compatible with torch 2.5.1 and numpy 2.x. These are bounded environment experiments anchored in the repository's declared optional dependencies.",
+    "addresses": [
+      "import:torch@/opt/venv/bin/python",
+      "static_missing_import",
+      "diagnosis:ef4a0f49b0488696",
+      "diagnosis:04d2ad22a8ee8c54",
+      "diagnosis:89584adaf82d2003"
+    ],
+    "dependency_updates": [
+      {
+        "python": "/opt/venv/bin/python",
+        "requirements": [
+          "torch==2.5.1"
+        ]
+      }
+    ],
+    "append_steps": [
+      {
+        "id": "install-transformers-prereq",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install transformers==4.46.3",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "behavior_reviews": [
+      {
+        "behavior_id": "behavior:865e973bb4d63048",
+        "status": "planned",
+        "failure_refs": [
+          "collect:0"
+        ],
+        "hypothesis": "tests/test_crossenc.py imports torch unconditionally (line 2) and rerankers.models.transformer_ranker imports transformers (line 7), but neither is installed because `install -e '.[dev]'` selects only the dev extra, which omits torch/transformers (declared under transformers/all/llmlayerwise/monovlm extras). The collection error `ModuleNotFoundError: No module named 'torch'` confirms torch is a true runtime prerequisite of the unchanged test.",
+        "prediction": "Installing torch==2.5.1 into /opt/venv and transformers==4.46.3 via the project interpreter resolves both L1 import sites; tests/test_crossenc.py collection will proceed past the import errors. Verified by the unchanged full pytest run.",
+        "target_python": "/opt/venv/bin/python"
+      }
+    ],
+    "service_diagnoses": []
+  },
+  "candidate": {
+    "python_version": "3.11",
+    "manager": "pip",
+    "rationale": "Collection fails on tests/test_crossenc.py:2 `import torch` (ModuleNotFoundError). torch and transformers are declared in rerankers pyproject optional-dependencies (transformers, all, llmlayerwise, monovlm) but NOT in [dev], which is the only extra installed by `install -e '.[dev]'`. The test module also imports rerankers.models.transformer_ranker, which unconditionally imports transformers at line 7, so transformers is the next L1 missing import after torch. Fix: install torch into the persistent reporter via dependency_updates (the rejected transformers pin is removed because transformers is not in the reporter's allowed/installed/coupled package set, so it cannot be pinned via dependency_updates), and install transformers as a new prerequisite into /opt/venv via an append step consumed by the unchanged test interpreter. torch==2.5.1 was published 2024-10-29 with Requires-Python >=3.8 (compatible with the observed 3.11.18); transformers==4.46.3 is the version contemporaneous with the 2024-12-10 checkout and compatible with torch 2.5.1 and numpy 2.x. These are bounded environment experiments anchored in the repository's declared optional dependencies.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v2",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-cpu-framework",
+        "command": "# REA_CPU_PROFILE_V1\n/opt/tools/pip/bin/python - <<'REA_CPU'\ndef locked_poetry_selection(args, executable):\n    import re\n    import subprocess\n    from pathlib import Path\n    from poetry.factory import Factory\n    from packaging.utils import canonicalize_name\n\n    poetry = Factory().create_poetry(Path.cwd())\n    if not poetry.locker.is_locked():\n        return poetry, None  # A preview without a lock would resolve new versions.\n    if not executable:\n        raise RuntimeError('Locked dependency selection requires a Poetry executable')\n    command = [executable, '--no-ansi', 'install',\n               '--dry-run', '-vv', '--no-root', *[a for a in args if a not in\n                   {'--no-root', '-q', '--quiet', '-v', '-vv', '-vvv', '--no-ansi'}]]\n    preview = subprocess.run(command,\n        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)\n    if preview.returncode:\n        print(preview.stdout, flush=True)\n        raise subprocess.CalledProcessError(preview.returncode, command, output=preview.stdout)\n    packages = poetry.locker.locked_repository().packages\n    selected = {}\n    for line in preview.stdout.splitlines():\n        operation = re.search(r'(?:Installing|Updating|Downgrading) ([A-Za-z0-9_.-]+) \\(([^)]+)\\)', line)\n        if not operation or re.search(r'(?i)Skipped', line):\n            continue\n        name, display = operation.groups()\n        version = display.split(' -> ')[-1].split()[0]\n        name = canonicalize_name(name)\n        matches = [p for p in packages if p.name == name and str(p.version) == version]\n        if len(matches) != 1 or name in selected and selected[name] != matches[0]:\n            raise RuntimeError('Ambiguous locked selection for ' + name)\n        selected[name] = matches[0]\n    no_operations = re.search(r'No dependencies to install or update|Package operations: 0 installs, 0 updates, \\d+ removals?', preview.stdout)\n    if not selected and packages and not no_operations:\n        raise RuntimeError('Poetry preview did not expose its locked selection')\n    return poetry, selected\n\ndef locked_requirement(package):\n    import re\n    from pathlib import PurePosixPath\n    from urllib.parse import urlsplit, quote\n    if package.source_type == 'git':\n        url = urlsplit(package.source_url)\n        revision = package.source_resolved_reference\n        subdirectory = package.source_subdirectory\n        if (url.scheme != 'https' or not url.hostname or url.username or url.password or url.query or url.fragment or\n                not re.fullmatch(r'[0-9a-f]{40}', revision or '') or\n                subdirectory and (PurePosixPath(subdirectory).is_absolute() or '..' in PurePosixPath(subdirectory).parts)):\n            raise RuntimeError('CPU projection requires an immutable HTTPS Git source for ' + package.name)\n        requirement = package.name + ' @ git+' + package.source_url + '@' + revision\n        if subdirectory:\n            requirement += '#subdirectory=' + quote(subdirectory, safe='/')\n        return requirement\n    if package.source_type not in {None, 'legacy'}:\n        raise RuntimeError('CPU projection needs an adapter for direct source: ' + package.name)\n    return package.name + '==' + str(package.version)\n\ndef runtime_cpu_profile(config, installer_prefix=()):\n    # This function is embedded verbatim in the installation recipe.\n    import hashlib\n    import importlib.metadata\n    import json\n    import os\n    from pathlib import Path\n    import shutil\n    import subprocess\n    import sys\n    try:\n        from packaging.requirements import Requirement\n        from packaging.markers import default_environment\n    except ImportError:\n        from pip._vendor.packaging.requirements import Requirement\n        from pip._vendor.packaging.markers import default_environment\n    profile_id = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:16]\n    profile = Path('/opt/env-agent-profiles') / profile_id\n    profile.mkdir(parents=True, exist_ok=True)\n    frozen = Path('/opt/env-agent-inputs/profiles') / profile_id\n    if (frozen / 'profile.json').is_file():\n        saved = json.loads((frozen / 'profile.json').read_text())\n        if saved['config'] != config:\n            raise RuntimeError('Frozen dependency profile does not match installation recipe')\n        shutil.copytree(frozen, profile, dirs_exist_ok=True)\n    receipt_file = profile / 'profile.json'\n    pip = ['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python']\n    pip_env = dict(os.environ)\n    if config.get('previous_profile'):\n        previous = profile.parent / config['previous_profile']\n        for key, owned in [('PIP_CONSTRAINT', previous / 'constraints.txt'), ('PIP_FIND_LINKS', previous / 'wheels')]:\n            pip_env[key] = ' '.join(value for value in pip_env.get(key, '').split() if value != str(owned))\n    def run(argv, **kwargs):\n        print('[dependency-profile]', ' '.join(str(x) for x in argv), flush=True)\n        if argv[:len(pip)] == pip and not kwargs:\n            # A truncated PEP 691 index response can be cached by pip. Retry\n            # that specific failure once without the cache; other transport\n            # retries remain governed by the controller's shared budget.\n            for attempt in range(2):\n                command = [str(x) for x in argv]\n                if attempt:\n                    command.append('--no-cache-dir')\n                env = pip_env\n                if 'download' in argv:\n                    # A project-wide extra index must not compete with the CPU\n                    # index for these framework artifacts. Keep its settings on\n                    # ordinary dependency installation, as well as proxy/retry\n                    # settings here, but disable alternative artifact sources.\n                    env = {**pip_env, 'PIP_CONFIG_FILE': os.devnull, 'PIP_EXTRA_INDEX_URL': '',\n                           'PIP_FIND_LINKS': '', 'PIP_NO_INDEX': ''}\n                if installer_prefix and argv[len(pip)] == 'install':\n                    # The locked projection also writes direct wheel references\n                    # into its generated requirements file, one PEP 508 entry\n                    # per line. Observe these inputs without changing pip's argv.\n                    inputs = []\n                    if '--requirement' in argv:\n                        requirements_file = Path(argv[argv.index('--requirement') + 1])\n                        for requirement in requirements_file.read_text().splitlines():\n                            if ' @ file:' in requirement:\n                                inputs.extend(['--wheel-input', requirement])\n                    command = [*installer_prefix, *inputs, *command]\n                child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)\n                tail = ''\n                for line in child.stdout:\n                    print(line, end='', flush=True)\n                    tail = (tail + line)[-20000:]\n                child.stdout.close()\n                code = child.wait()\n                if not code:\n                    return subprocess.CompletedProcess(command, code)\n                if attempt or not ('pip/_internal/index/' in tail and 'JSONDecodeError:' in tail):\n                    raise subprocess.CalledProcessError(code, command)\n                print('[dependency-profile] Truncated package index; retry once without cached response', flush=True)\n        return subprocess.run([str(x) for x in argv], check=True, **kwargs)\n    if config['mode'] == 'pip':\n        specs = config['requirements']\n        if receipt_file.is_file():\n            specs = json.loads(receipt_file.read_text())['selected_requirements']\n        environment = default_environment()\n        environment.update(json.loads(subprocess.check_output(['/opt/venv/bin/python', '-c',\n            'import json,sys; print(json.dumps({\"python_version\":\"%s.%s\"%sys.version_info[:2],\"python_full_version\":\"%s.%s.%s\"%sys.version_info[:3]}))'], text=True)))\n        specs = [str(r) for s in specs for r in [Requirement(s)] if not r.marker or r.marker.evaluate(environment)]\n        if not specs:\n            return\n        # Apply repository bounds during transitive resolution without pulling\n        # an unrelated framework package into a later installation.\n        constraint_args = []\n        if config.get('constraints'):\n            bounds = []\n            for value in config['constraints']:\n                req = Requirement(value)\n                if not req.marker or req.marker.evaluate(environment):\n                    bounds.append(req.name + str(req.specifier))\n            declared = profile / 'repository-constraints.txt'\n            declared.write_text('\\n'.join(bounds) + '\\n')\n            constraint_args = ['--constraint', str(declared)]\n        # Download just framework wheels from the CPU index. Their ordinary\n        # dependencies still use the repository's regular package indexes.\n        wheelhouse = profile / 'wheels'\n        wheelhouse.mkdir(exist_ok=True)\n        if not receipt_file.is_file() or not list(wheelhouse.glob('*.whl')):\n            run(pip + ['download', '--no-deps', '--only-binary=:all:', '--index-url', config['index'], '--dest', str(wheelhouse), *constraint_args, *specs])\n            # torchvision/torchaudio themselves depend on torch. Resolve the\n            # complete framework family from wheel metadata before the regular\n            # installer can select a CUDA torch from the ordinary index.\n            import email\n            import zipfile\n            family = {'torch', 'torchvision', 'torchaudio'}\n            for _ in range(len(family)):\n                needed = set(specs)\n                for wheel in wheelhouse.glob('*.whl'):\n                    with zipfile.ZipFile(wheel) as archive:\n                        metadata = next(n for n in archive.namelist() if n.endswith('.dist-info/METADATA'))\n                        message = email.message_from_bytes(archive.read(metadata))\n                    for value in message.get_all('Requires-Dist', []):\n                        req = Requirement(value)\n                        if req.name.lower() in family and (not req.marker or req.marker.evaluate(environment)):\n                            if req.url:\n                                raise RuntimeError('CPU framework dependency requires an explicit artifact URL')\n                            needed.add(str(req))\n                if needed == set(specs):\n                    break\n                specs = sorted(needed)\n                # Remove obsolete selections before resolving intersecting\n                # original and transitive version constraints together.\n                for wheel in wheelhouse.glob('*.whl'):\n                    wheel.unlink()\n                run(pip + ['download', '--no-deps', '--only-binary=:all:', '--index-url', config['index'], '--dest', str(wheelhouse), *constraint_args, *specs])\n        wheels = sorted(wheelhouse.glob('*.whl'))\n        if config.get('previous_profile'):\n            # A later authored pip invocation owns the actual transition,\n            # including its --no-deps, resolver and installation options.\n            import email\n            import zipfile\n            versions = {}\n            for wheel in wheels:\n                with zipfile.ZipFile(wheel) as archive:\n                    dist = next(n for n in archive.namelist() if n.endswith('.dist-info/METADATA'))\n                    metadata = email.message_from_bytes(archive.read(dist))\n                versions[metadata['Name']] = metadata['Version']\n            # Retain unrelated previously selected CPU builds and their local\n            # wheels for later reinstallations. New transitive selections take\n            # precedence along with explicitly requested packages.\n            present = {name.lower() for name in versions}\n            if (previous / 'constraints.txt').is_file():\n                for line in (previous / 'constraints.txt').read_text().splitlines():\n                    req = Requirement(line)\n                    if req.name.lower() not in present:\n                        source, = (previous / 'wheels').glob(req.name.lower() + '-*.whl')\n                        try:\n                            os.link(source, wheelhouse / source.name)\n                        except OSError:\n                            shutil.copy2(source, wheelhouse / source.name)\n                        versions[req.name] = next(iter(req.specifier)).version\n        else:\n            run(pip + ['install', *wheels])\n            query = 'import json,importlib.metadata as m; print(json.dumps({n:m.version(n) for n in ' + repr([Requirement(r).name for r in specs]) + '}))'\n            versions = json.loads(subprocess.check_output(['/opt/venv/bin/python', '-c', query], text=True))\n        specs = [name + '==' + version for name, version in sorted(versions.items())]\n        constraints = profile / 'constraints.txt'\n        constraints.write_text('\\n'.join(specs) + '\\n')\n        import shlex\n        with open('/opt/env-agent-runtime.env', 'a') as stream:\n            prior = pip_env.get('PIP_CONSTRAINT', '').split()\n            value = ' '.join(dict.fromkeys([*prior, str(constraints)]))\n            stream.write('export PIP_CONSTRAINT=' + shlex.quote(value) + '\\n')\n            # Later authored installs (including --force-reinstall) must be\n            # able to resolve the same constrained artifacts. Keep the CPU\n            # index package-scoped; publish only its downloaded local wheels.\n            links = pip_env.get('PIP_FIND_LINKS', '').split()\n            value = ' '.join(dict.fromkeys([*links, str(wheelhouse)]))\n            stream.write('export PIP_FIND_LINKS=' + shlex.quote(value) + '\\n')\n        receipt_file.write_text(json.dumps({'config': config, 'selected_requirements': specs,\n                                            'mode': 'cpu_artifacts', 'original_source_unchanged': True}, indent=2))\n        return\n\n    original = Path.cwd()\n    manager = '/opt/tools/poetry/bin/poetry'\n    args = config['args']\n    pyproject = original / 'pyproject.toml'\n    lock = original / 'poetry.lock'\n    source_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (pyproject, lock) if p.is_file()}\n    if receipt_file.is_file():\n        saved = json.loads(receipt_file.read_text())\n        if saved.get('source_hashes') != source_hashes:\n            raise RuntimeError('CPU dependency profile belongs to different repository inputs')\n    else:\n        # Use Poetry's actual installation selection for this interpreter and\n        # group/extra set. Export's independent dependency walker can reject\n        # otherwise installable historical locks with overlapping markers.\n        poetry, packages = locked_poetry_selection(args, manager)\n        import re\n        operations = [(p.name, str(p.version)) for p in packages.values()]\n        selected = {}\n        for name, version in operations:\n            if name not in {'torch', 'torchvision', 'torchaudio'}:\n                continue\n            version = version.split(' -> ')[-1]\n            if name in selected and selected[name] != version:\n                raise RuntimeError('Ambiguous active lock versions for ' + name)\n            selected[name] = version\n        if not selected:\n            receipt_file.write_text(json.dumps({'config': config, 'source_hashes': source_hashes,\n                'mode': 'repository', 'reason': 'No active framework dependencies in selected groups'}))\n        else:\n            # Poetry already resolved its immutable lock for the actual target.\n            # Preserve that selection as exact pip requirements. Only NVIDIA's\n            # transitive CUDA distributions are omitted from the root list:\n            # pip still resolves every selected package's real metadata, so any\n            # remaining dependency on NVIDIA is installed rather than ignored.\n            # Explicit accelerator dependencies opt out at controller selection.\n            requirements, omitted = [], []\n            for name, version in operations:\n                package = packages[name]\n                if package.source_type == 'git':\n                    requirements.append(locked_requirement(package))\n                    continue\n                if package.source_type == 'file':\n                    artifact = Path(package.source_url).resolve()\n                    profiles = Path('/opt/env-agent-profiles')\n                    if not artifact.is_relative_to(profiles) or artifact.suffix != '.whl':\n                        raise RuntimeError('CPU projection needs a verified compatibility wheel: ' + name)\n                    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()\n                    if 'sha256:' + digest not in {f['hash'] for f in package.files}:\n                        raise RuntimeError('Compatibility wheel differs from its projected lock: ' + name)\n                    requirements.append(name + ' @ ' + artifact.as_uri() + '#sha256=' + digest)\n                    continue\n                if package.source_type not in {None, 'legacy'}:\n                    raise RuntimeError('CPU projection needs an adapter for direct source: ' + name)\n                version = version.split(' -> ')[-1]\n                if not re.fullmatch(r'[0-9][A-Za-z0-9.!+_-]*', version):\n                    raise RuntimeError('CPU projection cannot preserve this non-index artifact: ' + name + ' ' + version)\n                if name in selected:\n                    continue\n                if name.lower().startswith('nvidia-') or name.lower() in {'triton', 'pytorch-triton'}:\n                    omitted.append(name + '==' + version)\n                else:\n                    requirements.append(name + '==' + version)\n            requirements = sorted(set(requirements))\n            (profile / 'requirements.txt').write_text('\\n'.join(requirements) + '\\n')\n            wheelhouse = profile / 'wheels'\n            wheelhouse.mkdir(exist_ok=True)\n            specs = [name + '==' + version for name, version in sorted(selected.items())]\n            run(pip + ['download', '--no-deps', '--only-binary=:all:', '--index-url', config['index'],\n                       '--dest', str(wheelhouse), *specs])\n            receipt_file.write_text(json.dumps({'config': config, 'source_hashes': source_hashes,\n                'mode': 'locked_cpu_projection', 'selected_framework_versions': selected,\n                'repository_versions_preserved': requirements, 'omitted_cuda_roots': omitted,\n                'resolver_checks_remaining_dependencies': True, 'original_source_unchanged': True}, indent=2))\n    saved = json.loads(receipt_file.read_text())\n    if saved['mode'] == 'repository':\n        run([manager, 'install', *args])\n        return\n    if saved['mode'] != 'locked_cpu_projection':\n        raise RuntimeError('Unsupported frozen CPU dependency profile')\n    wheels = sorted((profile / 'wheels').glob('*.whl'))\n    if len(wheels) != len(saved['selected_framework_versions']):\n        raise RuntimeError('Incomplete frozen CPU framework wheels')\n    run(pip + ['install', '--requirement', str(profile / 'requirements.txt'), *wheels])\n    if '--no-root' not in args:\n        run(pip + ['install', '--no-deps', '-e', str(original)])\n    if {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (pyproject, lock) if p.is_file()} != source_hashes:\n        raise RuntimeError('Repository dependency inputs changed during CPU preparation')\n\nruntime_cpu_profile({'mode': 'pip', 'packages': ['torch'], 'requirements': ['torch==2.5.1'], 'index': 'https://download.pytorch.org/whl/cpu'})\nREA_CPU",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "environment:/opt/tools/pip",
+          "environment:/opt/venv"
+        ],
+        "provides": [
+          "cpu-framework"
+        ]
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[dev]'",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "cpu-framework"
+        ]
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '11']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.8']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-transformers-prereq",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install transformers==4.46.3",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "cpu-framework"
+        ]
+      },
+      {
+        "id": "repair-dependencies-09bdeac570d2",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --editable /workspace torch==2.5.1 --dry-run --report /tmp/rea-resolution-09bdeac570d2.json && /opt/venv/bin/python -c 'import json; d=json.load(open('\"'\"'/tmp/rea-resolution-09bdeac570d2.json'\"'\"')); print(\"REA_RESOLUTION: \"+json.dumps({\"executed\":False,\"packages\":[{\"name\":i[\"metadata\"][\"name\"],\"version\":i[\"metadata\"][\"version\"]} for i in d.get(\"install\",[])]},sort_keys=True))' && /opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --editable /workspace torch==2.5.1",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "cpu-framework"
+        ]
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "pytest",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative."
+    ]
+  },
+  "review": {
+    "review_id": "e40c6f5c2bb53786e49290226d1a7fa933ea36426105ab8603d0a89c30f6d417",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction"
+    ],
+    "reviewed_actions": [
+      "step:prepare-cpu-framework",
+      "step:install-transformers-prereq",
+      "step:repair-dependencies-09bdeac570d2",
+      "step_order"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.rationale",
+        "quote": "the rejected transformers pin is removed because transformers is not in the reporter's allowed/installed/coupled package set, so it cannot be pinned via dependency_updates",
+        "action": "step:install-transformers-prereq",
+        "reason": "The proposal correctly removes transformers from dependency_updates per the prior rejection, but installing transformers==4.46.3 via a separate step addresses a predicted import failure (transformer_ranker.py line 7) rather than the only currently observed failure (torch ModuleNotFoundError at test_crossenc.py:2). Whether transformers is the next failure after torch, and whether it introduces additional transitive dependency resolution issues in /opt/venv, remains unverified."
+      },
+      {
+        "claim": "proposal.behavior_reviews[0].prediction",
+        "quote": "Installing torch==2.5.1 into /opt/venv and transformers==4.46.3 via the project interpreter resolves both L1 import sites",
+        "action": "step:repair-dependencies-09bdeac570d2",
+        "reason": "torch==2.5.1 is pinned in both step:prepare-cpu-framework (via CPU wheelhouse install) and step:repair-dependencies-09bdeac570d2 (explicit torch==2.5.1 in pip command). This is redundant but version-consistent. The repair step also re-specifies --editable /workspace which was already installed by the retained install-project step, creating an unnecessary reinstallation cycle."
+      }
+    ],
+    "experiment": {
+      "prediction": "Installing torch==2.5.1 from PyTorch CPU index into /opt/venv resolves the observed ModuleNotFoundError at tests/test_crossenc.py:2. transformers==4.46.3 should resolve the predicted next import in transformer_ranker.py. Remaining uncertainty: whether the full collection of tests/test_crossenc.py succeeds past both imports without additional transitive failures, and whether the test body's TransformerRanker instantiation with mock patching produces correct assertions.",
+      "validation": "original_full_suite"
+    },
+    "causal_assessment": {
+      "providers": [
+        {
+          "obligation_id": "fb328af8d93061cbe277050dc89df6dde967214a3387cbe5664ab638312343a6",
+          "action": "step:repair-dependencies-09bdeac570d2",
+          "mechanism": "supply_provider",
+          "consumer_identity": "The test module tests/test_crossenc.py line 2 requires the torch Python module (import torch), which provides tensor operations needed by TransformerRanker in the test",
+          "provider_identity": "torch==2.5.1 from PyTorch CPU wheelhouse (https://download.pytorch.org/whl/cpu), providing the torch distribution which maps directly to the torch import namespace; cp311 manylinux1 wheel exists for the target interpreter",
+          "reason": "The repair step explicitly installs torch==2.5.1 into /opt/venv/bin/python (the failing interpreter). The CPU profile prerequisite downloads and installs the same version from the CPU index into /opt/venv. The observed traceback confirms torch is absent and directly required by the test import. torch==2.5.1 has Requires-Python >=3.8.0 compatible with the observed 3.11.18, and cp311-manylinux1 wheels are published.",
+          "consumer_evidence": [
+            {
+              "evidence_id": "consumer:fb328af8d93061cbe277050dc89df6dde967214a3387cbe5664ab638312343a6",
+              "quote": "ImportError while importing test module '/workspace/tests/test_crossenc.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.11/importlib/__init__.py:126: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/test_crossenc.py:2: in <module>\n    import torch\nE   ModuleNotFoundError: No module named 'torch'"
+            }
+          ],
+          "provider_evidence": [
+            {
+              "evidence_id": "cfee1057935379f1b51205d350de97f80e9aa3a04395b6b4c1311d5a12eda145",
+              "quote": "{\"environment\": \"/opt/venv\", \"package\": \"torch\", \"release\": {\"development_release\": false, \"prerelease\": false, \"requires_python\": [\">=3.8.0\"], \"uploaded\": \"2024-10-29T17:32:34.081220Z\", \"version\": \"2.5.1\"}, \"scope\": \"publisher_release_summary_not_artifact_or_installed_state\", \"source_url\": \"https://pypi.org/pypi/torch/json\"}"
+            },
+            {
+              "evidence_id": "76a0cb9a54b3ca383737b19ee670c98809591d82c25b64c74184d1437372f305",
+              "quote": "{\"environment\": \"/opt/venv\", \"package\": \"torch\", \"requires_dist\": [\"filelock\", \"typing-extensions>=4.8.0\", \"networkx\", \"jinja2\", \"fsspec\", \"nvidia-cuda-nvrtc-cu12==12.4.127; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cuda-runtime-cu12==12.4.127; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cuda-cupti-cu12==12.4.127; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cudnn-cu12==9.1.0.70; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cublas-cu12==12.4.5.8; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cufft-cu12==11.2.1.3; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-curand-cu12==10.3.5.147; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cusolver-cu12==11.6.1.9; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cusparse-cu12==12.3.1.170; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-nccl-cu12==2.21.5; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-nvtx-cu12==12.4.127; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-nvjitlink-cu12==12.4.127; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"triton==3.1.0; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\" and python_version < \\\"3.13\\\"\", \"sympy==1.12.1; python_version == \\\"3.8\\\"\", \"setuptools; python_version >= \\\"3.12\\\"\", \"sympy==1.13.1; python_version >= \\\"3.9\\\"\", \"opt-einsum>=3.3; extra == \\\"opt-einsum\\\"\", \"optree>=0.12.0; extra == \\\"optree\\\"\"], \"requires_python\": \">=3.8.0\", \"scope\": \"publisher_release_requirements_not_installed_or_api_compatibility\", \"source_url\": \"https://pypi.org/pypi/torch/2.5.1/json\", \"version\": \"2.5.1\"}"
+            }
+          ]
+        }
+      ],
+      "branches": []
+    },
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "step:repair-dependencies-09bdeac570d2",
+      "failure_ref": "collect:0",
+      "evidence_quote": "ModuleNotFoundError: No module named 'torch'",
+      "mechanism": "The repair step runs pip install --editable /workspace torch==2.5.1 targeting /opt/venv/bin/python, providing the torch distribution that supplies the torch module imported at tests/test_crossenc.py line 2. The CPU framework prerequisite pre-installs the same version from the PyTorch CPU wheelhouse, ensuring the cp311 manylinux wheel is available. This directly resolves the observed ModuleNotFoundError during collection.",
+      "prediction": "After execution, tests/test_crossenc.py collection should proceed past line 2's import torch without raising ModuleNotFoundError, changing the collect error count for that module from 1 to 0 for the torch import, though the predicted transformers import at transformer_ranker.py line 7 may surface next."
+    }
+  },
+  "review_id": "e40c6f5c2bb53786e49290226d1a7fa933ea36426105ab8603d0a89c30f6d417",
+  "correction": {
+    "path": "/causal_assessment/providers/0/provider_evidence/0",
+    "failure": "role_or_owner_unavailable",
+    "message": "invalid citation (role_or_owner_unavailable) for cfee1057935379f1b51205d350de97f80e9aa3a04395b6b4c1311d5a12eda145",
+    "evidence_id": "cfee1057935379f1b51205d350de97f80e9aa3a04395b6b4c1311d5a12eda145",
+    "allowed_roles": [
+      "provider"
+    ],
+    "required_role": "provider",
+    "environment": "/opt/venv/bin/python",
+    "quote_length": 327,
+    "max_quote_length": 4000,
+    "available_roles": [
+      "intervention"
+    ],
+    "valid_text_indices": [],
+    "exact_texts": [],
+    "errors": [
+      {
+        "path": "/causal_assessment/providers/0/provider_evidence/0",
+        "failure": "role_or_owner_unavailable",
+        "message": "invalid citation (role_or_owner_unavailable) for cfee1057935379f1b51205d350de97f80e9aa3a04395b6b4c1311d5a12eda145",
+        "evidence_id": "cfee1057935379f1b51205d350de97f80e9aa3a04395b6b4c1311d5a12eda145",
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_role": "provider",
+        "environment": "/opt/venv/bin/python",
+        "quote_length": 327,
+        "max_quote_length": 4000,
+        "available_roles": [
+          "intervention"
+        ],
+        "valid_text_indices": [],
+        "exact_texts": []
+      },
+      {
+        "path": "/causal_assessment/providers/0/provider_evidence/1",
+        "failure": "role_or_owner_unavailable",
+        "message": "invalid citation (role_or_owner_unavailable) for 76a0cb9a54b3ca383737b19ee670c98809591d82c25b64c74184d1437372f305",
+        "evidence_id": "76a0cb9a54b3ca383737b19ee670c98809591d82c25b64c74184d1437372f305",
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_role": "provider",
+        "environment": "/opt/venv/bin/python",
+        "quote_length": 1829,
+        "max_quote_length": 4000,
+        "available_roles": [
+          "intervention"
+        ],
+        "valid_text_indices": [],
+        "exact_texts": []
+      },
+      {
+        "path": "/causal_assessment/providers/0/provider_evidence",
+        "failure": "missing_required_evidence_role",
+        "message": "requires exact owner-bound provider evidence",
+        "environment": "/opt/venv/bin/python",
+        "missing_roles": [
+          "provider"
+        ],
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_roles": [
+          "provider"
+        ],
+        "min_citations": 1,
+        "max_citations": 4
+      }
+    ],
+    "review_id": "e40c6f5c2bb53786e49290226d1a7fa933ea36426105ab8603d0a89c30f6d417",
+    "required_provider_obligation_ids": [
+      "fb328af8d93061cbe277050dc89df6dde967214a3387cbe5664ab638312343a6"
+    ],
+    "required_branch_record_ids": [],
+    "allowed_changed_actions": [
+      "step:install-transformers-prereq",
+      "step:prepare-cpu-framework",
+      "step:repair-dependencies-09bdeac570d2",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:bootstrap-pip",
+      "retained:configure-debian-https",
+      "retained:controller-artifact-tools",
+      "retained:create-project-env",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-native-build-prerequisites"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "0c8198da3810709585d3570d0dd240aaa0cf7e4f8c2908d455ca365718a16f97",
+      "candidate_plan_sha256": "31a354549a259948bb2e288d2fca975082e21dd84d56ada88773ee7c373553f0",
+      "proposal_sha256": "96181971b033db5f86a5ef2bc264764733868bd313b39d2946842f1a151272d5"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "e40c6f5c2bb53786e49290226d1a7fa933ea36426105ab8603d0a89c30f6d417",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction"
+      ],
+      "reviewed_actions": [
+        "step:prepare-cpu-framework",
+        "step:install-transformers-prereq",
+        "step:repair-dependencies-09bdeac570d2",
+        "step_order"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.rationale",
+          "quote": "the rejected transformers pin is removed because transformers is not in the reporter's allowed/installed/coupled package set, so it cannot be pinned via dependency_updates",
+          "action": "step:install-transformers-prereq",
+          "reason": "The proposal correctly removes transformers from dependency_updates per the prior rejection, but installing transformers==4.46.3 via a separate step addresses a predicted import failure (transformer_ranker.py line 7) rather than the only currently observed failure (torch ModuleNotFoundError at test_crossenc.py:2). Whether transformers is the next failure after torch, and whether it introduces additional transitive dependency resolution issues in /opt/venv, remains unverified."
+        },
+        {
+          "claim": "proposal.behavior_reviews[0].prediction",
+          "quote": "Installing torch==2.5.1 into /opt/venv and transformers==4.46.3 via the project interpreter resolves both L1 import sites",
+          "action": "step:repair-dependencies-09bdeac570d2",
+          "reason": "torch==2.5.1 is pinned in both step:prepare-cpu-framework (via CPU wheelhouse install) and step:repair-dependencies-09bdeac570d2 (explicit torch==2.5.1 in pip command). This is redundant but version-consistent. The repair step also re-specifies --editable /workspace which was already installed by the retained install-project step, creating an unnecessary reinstallation cycle."
+        }
+      ],
+      "experiment": {
+        "prediction": "Installing torch==2.5.1 from PyTorch CPU index into /opt/venv resolves the observed ModuleNotFoundError at tests/test_crossenc.py:2. transformers==4.46.3 should resolve the predicted next import in transformer_ranker.py. Remaining uncertainty: whether the full collection of tests/test_crossenc.py succeeds past both imports without additional transitive failures, and whether the test body's TransformerRanker instantiation with mock patching produces correct assertions.",
+        "validation": "original_full_suite"
+      },
+      "causal_assessment": {
+        "providers": [
+          {
+            "obligation_id": "fb328af8d93061cbe277050dc89df6dde967214a3387cbe5664ab638312343a6",
+            "action": "step:repair-dependencies-09bdeac570d2",
+            "mechanism": "supply_provider",
+            "consumer_identity": "The test module tests/test_crossenc.py line 2 requires the torch Python module (import torch), which provides tensor operations needed by TransformerRanker in the test",
+            "provider_identity": "torch==2.5.1 from PyTorch CPU wheelhouse (https://download.pytorch.org/whl/cpu), providing the torch distribution which maps directly to the torch import namespace; cp311 manylinux1 wheel exists for the target interpreter",
+            "reason": "The repair step explicitly installs torch==2.5.1 into /opt/venv/bin/python (the failing interpreter). The CPU profile prerequisite downloads and installs the same version from the CPU index into /opt/venv. The observed traceback confirms torch is absent and directly required by the test import. torch==2.5.1 has Requires-Python >=3.8.0 compatible with the observed 3.11.18, and cp311-manylinux1 wheels are published.",
+            "consumer_evidence": [
+              {
+                "evidence_id": "consumer:fb328af8d93061cbe277050dc89df6dde967214a3387cbe5664ab638312343a6",
+                "quote": "ImportError while importing test module '/workspace/tests/test_crossenc.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.11/importlib/__init__.py:126: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/test_crossenc.py:2: in <module>\n    import torch\nE   ModuleNotFoundError: No module named 'torch'"
+              }
+            ],
+            "provider_evidence": [
+              {
+                "evidence_id": "cfee1057935379f1b51205d350de97f80e9aa3a04395b6b4c1311d5a12eda145",
+                "quote": "{\"environment\": \"/opt/venv\", \"package\": \"torch\", \"release\": {\"development_release\": false, \"prerelease\": false, \"requires_python\": [\">=3.8.0\"], \"uploaded\": \"2024-10-29T17:32:34.081220Z\", \"version\": \"2.5.1\"}, \"scope\": \"publisher_release_summary_not_artifact_or_installed_state\", \"source_url\": \"https://pypi.org/pypi/torch/json\"}"
+              },
+              {
+                "evidence_id": "76a0cb9a54b3ca383737b19ee670c98809591d82c25b64c74184d1437372f305",
+                "quote": "{\"environment\": \"/opt/venv\", \"package\": \"torch\", \"requires_dist\": [\"filelock\", \"typing-extensions>=4.8.0\", \"networkx\", \"jinja2\", \"fsspec\", \"nvidia-cuda-nvrtc-cu12==12.4.127; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cuda-runtime-cu12==12.4.127; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cuda-cupti-cu12==12.4.127; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cudnn-cu12==9.1.0.70; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cublas-cu12==12.4.5.8; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cufft-cu12==11.2.1.3; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-curand-cu12==10.3.5.147; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cusolver-cu12==11.6.1.9; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-cusparse-cu12==12.3.1.170; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-nccl-cu12==2.21.5; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-nvtx-cu12==12.4.127; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"nvidia-nvjitlink-cu12==12.4.127; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\"\", \"triton==3.1.0; platform_system == \\\"Linux\\\" and platform_machine == \\\"x86_64\\\" and python_version < \\\"3.13\\\"\", \"sympy==1.12.1; python_version == \\\"3.8\\\"\", \"setuptools; python_version >= \\\"3.12\\\"\", \"sympy==1.13.1; python_version >= \\\"3.9\\\"\", \"opt-einsum>=3.3; extra == \\\"opt-einsum\\\"\", \"optree>=0.12.0; extra == \\\"optree\\\"\"], \"requires_python\": \">=3.8.0\", \"scope\": \"publisher_release_requirements_not_installed_or_api_compatibility\", \"source_url\": \"https://pypi.org/pypi/torch/2.5.1/json\", \"version\": \"2.5.1\"}"
+              }
+            ]
+          }
+        ],
+        "branches": []
+      },
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "step:repair-dependencies-09bdeac570d2",
+        "failure_ref": "collect:0",
+        "evidence_quote": "ModuleNotFoundError: No module named 'torch'",
+        "mechanism": "The repair step runs pip install --editable /workspace torch==2.5.1 targeting /opt/venv/bin/python, providing the torch distribution that supplies the torch module imported at tests/test_crossenc.py line 2. The CPU framework prerequisite pre-installs the same version from the PyTorch CPU wheelhouse, ensuring the cp311 manylinux wheel is available. This directly resolves the observed ModuleNotFoundError during collection.",
+        "prediction": "After execution, tests/test_crossenc.py collection should proceed past line 2's import torch without raising ModuleNotFoundError, changing the collect error count for that module from 1 to 0 for the torch import, though the predicted transformers import at transformer_ranker.py line 7 may surface next."
+      }
+    },
+    "correction": {
+      "path": "/causal_assessment/providers/0/provider_evidence/0",
+      "failure": "role_or_owner_unavailable",
+      "message": "invalid citation (role_or_owner_unavailable) for cfee1057935379f1b51205d350de97f80e9aa3a04395b6b4c1311d5a12eda145",
+      "evidence_id": "cfee1057935379f1b51205d350de97f80e9aa3a04395b6b4c1311d5a12eda145",
+      "allowed_roles": [
+        "provider"
+      ],
+      "required_role": "provider",
+      "environment": "/opt/venv/bin/python",
+      "quote_length": 327,
+      "max_quote_length": 4000,
+      "available_roles": [
+        "intervention"
+      ],
+      "valid_text_indices": [],
+      "exact_texts": [],
+      "errors": [
+        {
+          "path": "/causal_assessment/providers/0/provider_evidence/0",
+          "failure": "role_or_owner_unavailable",
+          "message": "invalid citation (role_or_owner_unavailable) for cfee1057935379f1b51205d350de97f80e9aa3a04395b6b4c1311d5a12eda145",
+          "evidence_id": "cfee1057935379f1b51205d350de97f80e9aa3a04395b6b4c1311d5a12eda145",
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_role": "provider",
+          "environment": "/opt/venv/bin/python",
+          "quote_length": 327,
+          "max_quote_length": 4000,
+          "available_roles": [
+            "intervention"
+          ],
+          "valid_text_indices": [],
+          "exact_texts": []
+        },
+        {
+          "path": "/causal_assessment/providers/0/provider_evidence/1",
+          "failure": "role_or_owner_unavailable",
+          "message": "invalid citation (role_or_owner_unavailable) for 76a0cb9a54b3ca383737b19ee670c98809591d82c25b64c74184d1437372f305",
+          "evidence_id": "76a0cb9a54b3ca383737b19ee670c98809591d82c25b64c74184d1437372f305",
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_role": "provider",
+          "environment": "/opt/venv/bin/python",
+          "quote_length": 1829,
+          "max_quote_length": 4000,
+          "available_roles": [
+            "intervention"
+          ],
+          "valid_text_indices": [],
+          "exact_texts": []
+        },
+        {
+          "path": "/causal_assessment/providers/0/provider_evidence",
+          "failure": "missing_required_evidence_role",
+          "message": "requires exact owner-bound provider evidence",
+          "environment": "/opt/venv/bin/python",
+          "missing_roles": [
+            "provider"
+          ],
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_roles": [
+            "provider"
+          ],
+          "min_citations": 1,
+          "max_citations": 4
+        }
+      ],
+      "review_id": "e40c6f5c2bb53786e49290226d1a7fa933ea36426105ab8603d0a89c30f6d417",
+      "required_provider_obligation_ids": [
+        "fb328af8d93061cbe277050dc89df6dde967214a3387cbe5664ab638312343a6"
+      ],
+      "required_branch_record_ids": [],
+      "allowed_changed_actions": [
+        "step:install-transformers-prereq",
+        "step:prepare-cpu-framework",
+        "step:repair-dependencies-09bdeac570d2",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:bootstrap-pip",
+        "retained:configure-debian-https",
+        "retained:controller-artifact-tools",
+        "retained:create-project-env",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-native-build-prerequisites"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "causal_assessment: invalid citation (role_or_owner_unavailable) for cfee1057935379f1b51205d350de97f80e9aa3a04395b6b4c1311d5a12eda145 (3 errors; correct all listed paths)",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "e40c6f5c2bb53786e49290226d1a7fa933ea36426105ab8603d0a89c30f6d417",
+        "error": "causal_assessment: invalid citation (role_or_owner_unavailable) for cfee1057935379f1b51205d350de97f80e9aa3a04395b6b4c1311d5a12eda145 (3 errors; correct all listed paths)",
+        "paths": [
+          "/causal_assessment/providers/0/provider_evidence/0",
+          "/causal_assessment/providers/0/provider_evidence/1",
+          "/causal_assessment/providers/0/provider_evidence"
+        ]
+      }
+    ],
+    "review_id": "e40c6f5c2bb53786e49290226d1a7fa933ea36426105ab8603d0a89c30f6d417",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}
