@@ -1,0 +1,115 @@
+{
+  "controller": {
+    "host_architecture": "arm64",
+    "requested_platform": null,
+    "requested_python": null,
+    "target_platform": "linux/amd64"
+  },
+  "remote_actions": {
+    "github/codeql-action/analyze@v2": {
+      "reason": "Remote Action file is incomplete: Content-Length mismatch",
+      "status": "unavailable",
+      "uses": "github/codeql-action/analyze@v2"
+    },
+    "github/codeql-action/autobuild@v2": {
+      "files": {
+        "autobuild/action.yml": {
+          "content": "name: 'CodeQL: Autobuild'\ndescription: 'Attempt to automatically build the code. Only used for analyzing languages that require a build. Use the `build-mode: autobuild` input in the `init` action instead.'\nauthor: 'GitHub'\ninputs:\n  token:\n    description: \"GitHub token to use for authenticating with this instance of GitHub. The token needs the `security-events: write` permission.\"\n    required: false\n    default: ${{ github.token }}\n  matrix:\n    default: ${{ toJson(matrix) }}\n  working-directory:\n    description: >-\n      Run the autobuilder using this path (relative to $GITHUB_WORKSPACE) as\n      working directory. If this input is not set, the autobuilder runs with\n      $GITHUB_WORKSPACE as its working directory.\n    required: false\nruns:\n  using: node16\n  main: '../lib/autobuild-action.js'\n",
+          "sha256": "1294336228f2fb4d4e71e24167f23375bd5f39cdb14e80a298d433110a545cf0",
+          "url": "https://raw.githubusercontent.com/github/codeql-action/v2/autobuild/action.yml"
+        },
+        "lib/autobuild-action.js": {
+          "content": "\"use strict\";\nvar __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {\n    if (k2 === undefined) k2 = k;\n    var desc = Object.getOwnPropertyDescriptor(m, k);\n    if (!desc || (\"get\" in desc ? !m.__esModule : desc.writable || desc.configurable)) {\n      desc = { enumerable: true, get: function() { return m[k]; } };\n    }\n    Object.defineProperty(o, k2, desc);\n}) : (function(o, m, k, k2) {\n    if (k2 === undefined) k2 = k;\n    o[k2] = m[k];\n}));\nvar __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {\n    Object.defineProperty(o, \"default\", { enumerable: true, value: v });\n}) : function(o, v) {\n    o[\"default\"] = v;\n});\nvar __importStar = (this && this.__importStar) || (function () {\n    var ownKeys = function(o) {\n        ownKeys = Object.getOwnPropertyNames || function (o) {\n            var ar = [];\n            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;\n            return ar;\n        };\n        return ownKeys(o);\n    };\n    return function (mod) {\n        if (mod && mod.__esModule) return mod;\n        var result = {};\n        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== \"default\") __createBinding(result, mod, k[i]);\n        __setModuleDefault(result, mod);\n        return result;\n    };\n})();\nObject.defineProperty(exports, \"__esModule\", { value: true });\nconst core = __importStar(require(\"@actions/core\"));\nconst actions_util_1 = require(\"./actions-util\");\nconst api_client_1 = require(\"./api-client\");\nconst autobuild_1 = require(\"./autobuild\");\nconst codeql_1 = require(\"./codeql\");\nconst config_utils_1 = require(\"./config-utils\");\nconst environment_1 = require(\"./environment\");\nconst logging_1 = require(\"./logging\");\nconst status_report_1 = require(\"./status-report\");\nconst tracer_config_1 = require(\"./tracer-config\");\nconst util_1 = require(\"./util\");\nasync function sendCompletedStatusReport(config, logger, startedAt, allLanguages, failingLanguage, cause) {\n    (0, util_1.initializeEnvironment)((0, actions_util_1.getActionVersion)());\n    const status = (0, status_report_1.getActionsStatus)(cause, failingLanguage);\n    const statusReportBase = await (0, status_report_1.createStatusReportBase)(status_report_1.ActionName.Autobuild, status, startedAt, config, await (0, util_1.checkDiskUsage)(logger), logger, cause?.message, cause?.stack);\n    if (statusReportBase !== undefined) {\n        const statusReport = {\n            ...statusReportBase,\n            autobuild_languages: allLanguages.join(\",\"),\n            autobuild_failure: failingLanguage,\n        };\n        await (0, status_report_1.sendStatusReport)(statusReport);\n    }\n}\nasync function run() {\n    const startedAt = new Date();\n    const logger = (0, logging_1.getActionsLogger)();\n    let config;\n    let currentLanguage;\n    let languages;\n    try {\n        const statusReportBase = await (0, status_report_1.createStatusReportBase)(status_report_1.ActionName.Autobuild, \"starting\", startedAt, config, await (0, util_1.checkDiskUsage)(logger), logger);\n        if (statusReportBase !== undefined) {\n            await (0, status_report_1.sendStatusReport)(statusReportBase);\n        }\n        const gitHubVersion = await (0, api_client_1.getGitHubVersion)();\n        (0, util_1.checkGitHubVersionInRange)(gitHubVersion, logger);\n        (0, util_1.checkActionVersion)((0, actions_util_1.getActionVersion)(), gitHubVersion);\n        config = await (0, config_utils_1.getConfig)((0, actions_util_1.getTemporaryDirectory)(), logger);\n        if (config === undefined) {\n            throw new Error(\"Config file could not be found at expected location. Has the 'init' action been called?\");\n        }\n        const codeql = await (0, codeql_1.getCodeQL)(config.codeQLCmd);\n        languages = await (0, autobuild_1.determineAutobuildLanguages)(codeql, config, logger);\n        if (languages !== undefined) {\n            const workingDirectory = (0, actions_util_1.getOptionalInput)(\"working-directory\");\n            if (workingDirectory) {\n                logger.info(`Changing autobuilder working directory to ${workingDirectory}`);\n                process.chdir(workingDirectory);\n            }\n            for (const language of languages) {\n                currentLanguage = language;\n                await (0, autobuild_1.runAutobuild)(config, language, logger);\n            }\n        }\n        // End tracing early to avoid tracing analyze. This improves the performance and reliability of\n        // the analyze step.\n        await (0, tracer_config_1.endTracingForCluster)(codeql, config, logger);\n    }\n    catch (unwrappedError) {\n        const error = (0, util_1.wrapError)(unwrappedError);\n        core.setFailed(`We were unable to automatically build your code. Please replace the call to the autobuild action with your custom build steps. ${error.message}`);\n        await sendCompletedStatusReport(config, logger, startedAt, languages ?? [], currentLanguage, error);\n        return;\n    }\n    core.exportVariable(environment_1.EnvVar.AUTOBUILD_DID_COMPLETE_SUCCESSFULLY, \"true\");\n    await sendCompletedStatusReport(config, logger, startedAt, languages ?? []);\n}\nasync function runWrapper() {\n    try {\n        await run();\n    }\n    catch (error) {\n        core.setFailed(`autobuild action failed. ${(0, util_1.getErrorMessage)(error)}`);\n    }\n}\nvoid runWrapper();\n//# sourceMappingURL=autobuild-action.js.map",
+          "sha256": "713d0cbc3aa5303c07d450c823becd2d6419d51fbff9e1ccd6fa0051883cf3b5",
+          "url": "https://raw.githubusercontent.com/github/codeql-action/v2/lib/autobuild-action.js"
+        }
+      },
+      "identity": "sha256_of_downloaded_contents",
+      "implementation_collected": true,
+      "implementation_resources": [
+        "lib/autobuild-action.js"
+      ],
+      "path_basis": "repository",
+      "status": "collected",
+      "uses": "github/codeql-action/autobuild@v2"
+    },
+    "github/codeql-action/init@v2": {
+      "reason": "Remote Action file is incomplete: Content-Length mismatch",
+      "status": "unavailable",
+      "uses": "github/codeql-action/init@v2"
+    },
+    "peaceiris/actions-gh-pages@v3": {
+      "reason": "Remote Action file is incomplete: Content-Length mismatch",
+      "status": "unavailable",
+      "uses": "peaceiris/actions-gh-pages@v3"
+    },
+    "pre-commit/action@v3.0.0": {
+      "files": {
+        "action.yml": {
+          "content": "name: pre-commit\ndescription: run pre-commit\ninputs:\n  extra_args:\n    description: options to pass to pre-commit run\n    required: false\n    default: '--all-files'\nruns:\n  using: composite\n  steps:\n  - run: python -m pip install pre-commit\n    shell: bash\n  - run: python -m pip freeze --local\n    shell: bash\n  - uses: actions/cache@v3\n    with:\n      path: ~/.cache/pre-commit\n      key: pre-commit-3|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml') }}\n  - run: pre-commit run --show-diff-on-failure --color=always ${{ inputs.extra_args }}\n    shell: bash\n",
+          "sha256": "450c9d900c3e9f0ed803ef6cee8027008a5989e135aec5e7f533d07cc2c11eaa",
+          "url": "https://raw.githubusercontent.com/pre-commit/action/v3.0.0/action.yml"
+        }
+      },
+      "identity": "sha256_of_downloaded_contents",
+      "implementation_collected": false,
+      "status": "collected",
+      "uses": "pre-commit/action@v3.0.0"
+    }
+  },
+  "remote_workflows": {},
+  "schema_version": 1,
+  "source": {
+    "commit": "55d8d2e119aa1147166994d57fbdbe10931cc748",
+    "git_history": {
+      "acquisition": {
+        "cancelled": false,
+        "commit": "55d8d2e119aa1147166994d57fbdbe10931cc748",
+        "complete": true,
+        "head_unchanged": true,
+        "log": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-jageo/logs/run.log",
+        "mandatory": true,
+        "requested_complete": true,
+        "requested_tags": true,
+        "returncode": 0,
+        "status": "prepared",
+        "tags_complete": true,
+        "timed_out": false
+      },
+      "ci_requirements": {
+        "checkout_origin": "https://github.com/jageo/lobsterpy",
+        "complete": false,
+        "recursive_submodules": false,
+        "sources": [],
+        "submodules": false,
+        "tags": false
+      },
+      "complete": true,
+      "scm_required": true,
+      "tag_count": 42,
+      "tag_refs_sha256": "1e98091c2ec6f113f8ccccf6c61d0e6ac79cfef94a72b5875283752875d06700",
+      "tags_complete": true,
+      "version_source": {
+        "consumers": [],
+        "declared_scm": true,
+        "diagnostics": [],
+        "evidence": [],
+        "providers": [],
+        "requires_git": true,
+        "requires_history": true,
+        "requires_tags": true,
+        "status": "scm"
+      }
+    },
+    "repository": "https://github.com/jageo/lobsterpy.git",
+    "requested_version": "55d8d2e119aa1147166994d57fbdbe10931cc748",
+    "submodules": {
+      "initialized": false,
+      "recursive": false,
+      "requested": false,
+      "source": "none"
+    }
+  },
+  "source_manifest_sha256": "aa8eab1c56731b0d83a120b394dbbf3b72a0dc8d04883a830f5ed32340c6f6dc",
+  "tool_versions": {}
+}
