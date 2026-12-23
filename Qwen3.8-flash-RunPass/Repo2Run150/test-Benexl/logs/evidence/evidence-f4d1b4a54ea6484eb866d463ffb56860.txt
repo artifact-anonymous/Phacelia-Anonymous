@@ -1,0 +1,373 @@
+{
+  "proposal": {
+    "rationale": "pyright 1.1.388 uses nodeenv to download Node.js at runtime. The nodejs.org version index download fails with IncompleteRead. Installing pyright[nodejs] bundles Node.js, eliminating the runtime download that nodeenv needs.",
+    "addresses": [
+      "unclassified_failure",
+      "runtime_dns_configuration"
+    ],
+    "append_steps": [
+      {
+        "id": "install-pyright-nodejs",
+        "command": "uv pip install --python /opt/venv/bin/python \"pyright[nodejs]\"",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "behavior_reviews": [
+      {
+        "failure_refs": [
+          "collect:0"
+        ],
+        "status": "planned",
+        "hypothesis": "pyright invokes nodeenv which downloads the Node.js version index from nodejs.org; that HTTP response is truncated (IncompleteRead: 194507 of 341328 bytes). The pyright[nodejs] extra bundles a Node.js binary, removing nodeenv's need to fetch version lists at runtime.",
+        "prediction": "ci-runtime-02 (uv run pyright) completes without invoking nodeenv's network download path; collection succeeds.",
+        "target_python": "/opt/venv/bin/python3"
+      }
+    ]
+  },
+  "candidate": {
+    "python_version": "3.11",
+    "manager": "uv",
+    "rationale": "pyright 1.1.388 uses nodeenv to download Node.js at runtime. The nodejs.org version index download fails with IncompleteRead. Installing pyright[nodejs] bundles Node.js, eliminating the runtime download that nodeenv needs.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/env-agent-tools/bin:/opt/venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "UV_PROJECT_ENVIRONMENT": "/opt/venv",
+      "UV_TOOL_BIN_DIR": "/opt/env-agent-tools/bin",
+      "UV_TOOL_DIR": "/opt/tools/uv-installed",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-uv",
+        "command": "/usr/local/bin/python -m venv /opt/tools/uv && /opt/tools/pip/bin/python -m pip --python /opt/tools/uv/bin/python install --no-input uv==0.6.17 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/uv/bin/uv /opt/env-agent-tools/bin/uv",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "uv sync --all-extras --dev",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "UV_PROJECT_ENVIRONMENT": "/opt/venv",
+          "UV_PYTHON": "/usr/local/bin/python",
+          "UV_PYTHON_DOWNLOADS": "never"
+        },
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '11']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.10']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels hatchling",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-pyright-nodejs",
+        "command": "uv pip install --python /opt/venv/bin/python \"pyright[nodejs]\"",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "setup": [
+        {
+          "id": "ci-runtime-01",
+          "command": "uv run ruff check --output-format=github",
+          "cwd": ".",
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true"
+          },
+          "provides": [
+            "ci-step:5"
+          ]
+        },
+        {
+          "id": "ci-runtime-02",
+          "command": "uv run pyright",
+          "cwd": ".",
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true"
+          },
+          "provides": [
+            "ci-step:6"
+          ]
+        }
+      ],
+      "runner": "command",
+      "command": "/opt/tools/uv/bin/uv run pytest tests",
+      "per_test_timeout": 300,
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "UV_NO_SYNC": "1"
+      },
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/test.yml: uv run pytest tests"
+    ]
+  },
+  "review": {
+    "review_id": "220f79d3ec24fddecda7b3919cca61eafa440bd58f38337ec1063b374fc4f6f4",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction"
+    ],
+    "reviewed_actions": [
+      "step:install-pyright-nodejs",
+      "step_order"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.behavior_reviews[0].prediction",
+        "quote": "ci-runtime-02 (uv run pyright) completes without invoking nodeenv's network download path",
+        "action": "step:install-pyright-nodejs",
+        "reason": "The bundled Node.js from pyright[nodejs] must be discoverable by pyright's _resolve_strategy before the NodeenvStrategy fallback is reached; the recommendation in the error message is strong but the actual binary path detection in version 1.1.388 remains unobserved at runtime."
+      }
+    ],
+    "experiment": {
+      "prediction": "uv run pyright resolves Node.js from the bundled binary installed by pyright[nodejs] and skips the nodeenv download path, completing ci-runtime-02 without IncompleteRead; collection proceeds to pytest. Remaining uncertainty: whether the specific Node.js binary path provided by the extra satisfies pyright's strategy detection logic at runtime.",
+      "validation": "original_full_suite"
+    },
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "step:install-pyright-nodejs",
+      "failure_ref": "collect:0",
+      "evidence_quote": "nodeenv failed; for more reliable node.js binaries try `pip install pyright[nodejs]`",
+      "mechanism": "pyright's node.py _resolve_strategy falls through to NodeenvStrategy which invokes nodeenv to download the Node.js version index from nodejs.org. The IncompleteRead truncates that HTTP response causing failure. The pyright[nodejs] extra installs a bundled Node.js binary that satisfies an earlier strategy check in _resolve_strategy, bypassing the nodeenv network fetch path entirely.",
+      "prediction": "After installation, uv run pyright finds the bundled Node.js binary during strategy resolution and never invokes nodeenv, so the ci-runtime-02 setup step completes without the IncompleteRead error and pytest collection proceeds."
+    }
+  },
+  "review_id": "220f79d3ec24fddecda7b3919cca61eafa440bd58f38337ec1063b374fc4f6f4",
+  "correction": {
+    "path": "/configuration_intervention/evidence_quote",
+    "failure": "non_exact_failure_quote",
+    "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+    "failure_ref": "collect:0",
+    "exact_texts": [
+      "Traceback (most recent call last):",
+      "File \"<frozen runpy>\", line 198, in _run_module_as_main",
+      "File \"<frozen runpy>\", line 88, in _run_code"
+    ],
+    "errors": [
+      {
+        "path": "/configuration_intervention/evidence_quote",
+        "failure": "non_exact_failure_quote",
+        "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+        "failure_ref": "collect:0",
+        "exact_texts": [
+          "Traceback (most recent call last):",
+          "File \"<frozen runpy>\", line 198, in _run_module_as_main",
+          "File \"<frozen runpy>\", line 88, in _run_code"
+        ]
+      }
+    ],
+    "review_id": "220f79d3ec24fddecda7b3919cca61eafa440bd58f38337ec1063b374fc4f6f4",
+    "required_provider_obligation_ids": [],
+    "required_branch_record_ids": [],
+    "allowed_changed_actions": [
+      "step:install-pyright-nodejs",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:bootstrap-pip",
+      "retained:bootstrap-uv",
+      "retained:ci-test-prereq-01",
+      "retained:configure-debian-https",
+      "retained:controller-artifact-tools",
+      "retained:controller-ensure-pytest",
+      "retained:controller-verify-python",
+      "retained:create-project-env",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-build-wheels",
+      "retained:prepare-native-build-prerequisites"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "4fcb158bda8649e40fcef426e9194128ace07ef7eb3db9ef5a57680d0ec1bbe6",
+      "candidate_plan_sha256": "ee49f13a69d5770327d437de74018634b404c6bd72996e558c4b2f2a6af07ce8",
+      "proposal_sha256": "b0588f29655d7f7b2d49dd4a2c0242581c055eb001a8ce0577bd282d5319a5ef"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "220f79d3ec24fddecda7b3919cca61eafa440bd58f38337ec1063b374fc4f6f4",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction"
+      ],
+      "reviewed_actions": [
+        "step:install-pyright-nodejs",
+        "step_order"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.behavior_reviews[0].prediction",
+          "quote": "ci-runtime-02 (uv run pyright) completes without invoking nodeenv's network download path",
+          "action": "step:install-pyright-nodejs",
+          "reason": "The bundled Node.js from pyright[nodejs] must be discoverable by pyright's _resolve_strategy before the NodeenvStrategy fallback is reached; the recommendation in the error message is strong but the actual binary path detection in version 1.1.388 remains unobserved at runtime."
+        }
+      ],
+      "experiment": {
+        "prediction": "uv run pyright resolves Node.js from the bundled binary installed by pyright[nodejs] and skips the nodeenv download path, completing ci-runtime-02 without IncompleteRead; collection proceeds to pytest. Remaining uncertainty: whether the specific Node.js binary path provided by the extra satisfies pyright's strategy detection logic at runtime.",
+        "validation": "original_full_suite"
+      },
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "step:install-pyright-nodejs",
+        "failure_ref": "collect:0",
+        "evidence_quote": "nodeenv failed; for more reliable node.js binaries try `pip install pyright[nodejs]`",
+        "mechanism": "pyright's node.py _resolve_strategy falls through to NodeenvStrategy which invokes nodeenv to download the Node.js version index from nodejs.org. The IncompleteRead truncates that HTTP response causing failure. The pyright[nodejs] extra installs a bundled Node.js binary that satisfies an earlier strategy check in _resolve_strategy, bypassing the nodeenv network fetch path entirely.",
+        "prediction": "After installation, uv run pyright finds the bundled Node.js binary during strategy resolution and never invokes nodeenv, so the ci-runtime-02 setup step completes without the IncompleteRead error and pytest collection proceeds."
+      }
+    },
+    "correction": {
+      "path": "/configuration_intervention/evidence_quote",
+      "failure": "non_exact_failure_quote",
+      "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+      "failure_ref": "collect:0",
+      "exact_texts": [
+        "Traceback (most recent call last):",
+        "File \"<frozen runpy>\", line 198, in _run_module_as_main",
+        "File \"<frozen runpy>\", line 88, in _run_code"
+      ],
+      "errors": [
+        {
+          "path": "/configuration_intervention/evidence_quote",
+          "failure": "non_exact_failure_quote",
+          "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+          "failure_ref": "collect:0",
+          "exact_texts": [
+            "Traceback (most recent call last):",
+            "File \"<frozen runpy>\", line 198, in _run_module_as_main",
+            "File \"<frozen runpy>\", line 88, in _run_code"
+          ]
+        }
+      ],
+      "review_id": "220f79d3ec24fddecda7b3919cca61eafa440bd58f38337ec1063b374fc4f6f4",
+      "required_provider_obligation_ids": [],
+      "required_branch_record_ids": [],
+      "allowed_changed_actions": [
+        "step:install-pyright-nodejs",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:bootstrap-pip",
+        "retained:bootstrap-uv",
+        "retained:ci-test-prereq-01",
+        "retained:configure-debian-https",
+        "retained:controller-artifact-tools",
+        "retained:controller-ensure-pytest",
+        "retained:controller-verify-python",
+        "retained:create-project-env",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-build-wheels",
+        "retained:prepare-native-build-prerequisites"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "configuration_intervention: Configuration intervention requires exact observed evidence, mechanism and prediction",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "220f79d3ec24fddecda7b3919cca61eafa440bd58f38337ec1063b374fc4f6f4",
+        "error": "configuration_intervention: Configuration intervention requires exact observed evidence, mechanism and prediction",
+        "paths": [
+          "/configuration_intervention/evidence_quote"
+        ]
+      }
+    ],
+    "review_id": "220f79d3ec24fddecda7b3919cca61eafa440bd58f38337ec1063b374fc4f6f4",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}
