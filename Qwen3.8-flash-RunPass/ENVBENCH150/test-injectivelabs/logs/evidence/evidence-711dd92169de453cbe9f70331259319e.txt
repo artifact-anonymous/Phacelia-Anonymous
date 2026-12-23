@@ -1,0 +1,257 @@
+{
+  "section": "repair attempt",
+  "value": {
+    "plan_sha256": "5791339927d2f31b98806469718b5bfdb4c3690d34a8770ae0b162dd1991a29a",
+    "source": "llm",
+    "progress": {
+      "score": 55.0,
+      "level": "imports",
+      "details": {
+        "completed_steps": 21,
+        "total_steps": 21,
+        "transition_bonus_diagnostic_only": 0.0,
+        "resolved_previous_targets": []
+      }
+    },
+    "failure": {
+      "stage": "verification",
+      "category": "dependency_conflict",
+      "targets": [
+        "dependency_conflict"
+      ],
+      "failed_step": "",
+      "evidence": "python-discovery 1.9.10 has requirement filelock>=3.16.1, but you have filelock 3.14.0.",
+      "fingerprint": "c963ec967ecdc70cf124",
+      "failure_count": 7,
+      "failure_set_sha256": "289a838bca82cbb24ad5648782f798f52a74699f264e837330637305d07319fb"
+    },
+    "accepted_as_best": true,
+    "repetition_scope": {
+      "kind": "ordinary"
+    },
+    "action_outcome": {
+      "plan_sha256": "5791339927d2f31b98806469718b5bfdb4c3690d34a8770ae0b162dd1991a29a",
+      "application": "observed",
+      "validation": "observed",
+      "conclusion": "improved",
+      "next_action": "reuse_checkpoint"
+    },
+    "startup_failure": "",
+    "repair_changes": {
+      "python_before": "3.9",
+      "python_after": "3.9",
+      "manager_before": "poetry",
+      "manager_after": "poetry",
+      "steps": [
+        {
+          "id": "controller-poetry-preflight-ci-test-prereq-02-3cae1c73",
+          "command": "# REA_POETRY_PREFLIGHT_V1\n# poetry-executable: \"/opt/tools/poetry/bin/poetry\"\nexport REA_PREFLIGHT_POETRY_EXECUTABLE=\"$(command -v /opt/tools/poetry/bin/poetry)\"\n\"$(/usr/local/bin/python -I -c 'import os, pathlib, shlex, shutil\npath = shutil.which('\"'\"'/opt/tools/poetry/bin/poetry'\"'\"')\nif not path: raise RuntimeError(\"Poetry executable is unavailable\")\nhead = pathlib.Path(path).read_text().splitlines()[0]\nargv = shlex.split(head[2:]) if head.startswith(\"#!\") else []\nif len(argv) != 1 or not os.path.isabs(argv[0]) or not pathlib.Path(argv[0]).is_file():\n    raise RuntimeError(\"Poetry preflight requires an explicit Python shebang: \" + path)\nprint(argv[0])\n')\" -I - <<'REA_PREFLIGHT'\ndef official_artifact_status(name, version, locked_files):\n    \"\"\"Absence in an authoritative release listing, never a wheel-tag inference.\"\"\"\n    import json\n    import re\n    import urllib.error\n    import urllib.parse\n    import urllib.request\n    url = 'https://pypi.org/pypi/' + urllib.parse.quote(name, safe='') + '/' + urllib.parse.quote(version, safe='') + '/json'\n    result = {'url': url, 'package': name, 'version': version, 'locked_files': locked_files,\n              'scope': 'official_release_listing', 'direct_artifact_availability': 'unchecked'}\n    try:\n        with urllib.request.urlopen(url, timeout=20) as response:\n            release = json.load(response)\n        files = release['urls']\n        if not isinstance(files, list) or any(not isinstance(f, dict) or not isinstance(f.get('digests'), dict)\n                or not isinstance(f['digests'].get('sha256'), str)\n                or not re.fullmatch(r'[a-fA-F0-9]{64}', f['digests']['sha256']) for f in files):\n            raise ValueError('Invalid official release listing')\n        hashes = {f['digests']['sha256'].lower() for f in files}\n        expected = {f['hash'][len('sha256:'):].lower() for f in locked_files\n                    if isinstance(f.get('hash'), str) and re.fullmatch(r'sha256:[a-fA-F0-9]{64}', f['hash'])}\n        status = ('release_files_absent' if not files else 'locked_artifacts_absent'\n                  if expected and not expected.intersection(hashes) else 'original_artifact_present')\n        # A release can publish files with different interpreter requirements.\n        # An omitted file constraint leaves that artifact unrestricted.\n        from packaging.utils import canonicalize_name, canonicalize_version\n        info = release.get('info') or {}\n        metadata = {}\n        if (status == 'original_artifact_present' and canonicalize_name(info.get('name') or '') == canonicalize_name(name)\n                and isinstance(info.get('version'), str) and canonicalize_version(info['version']) == canonicalize_version(version)):\n            eligible = [f for f in files if not expected or f['digests']['sha256'].lower() in expected]\n            ranges = [f.get('requires_python') or '' for f in eligible]\n            if ranges and all(isinstance(value, str) and value for value in ranges):\n                metadata['file_python_constraints'] = sorted(set(ranges))\n        return {**result, 'status': status, 'published_files': len(files),\n                'missing_confirmed': status != 'original_artifact_present', **metadata}\n    except urllib.error.HTTPError as exc:\n        if exc.code == 404:\n            return {**result, 'status': 'release_absent', 'http_status': 404, 'missing_confirmed': True}\n        return {**result, 'status': 'unconfirmed', 'http_status': exc.code, 'missing_confirmed': False}\n    except (OSError, ValueError, KeyError, TypeError) as exc:\n        return {**result, 'status': 'unconfirmed', 'error': type(exc).__name__, 'missing_confirmed': False}\n\n\ndef locked_poetry_selection(args, executable):\n    import re\n    import subprocess\n    from pathlib import Path\n    from poetry.factory import Factory\n    from packaging.utils import canonicalize_name\n\n    poetry = Factory().create_poetry(Path.cwd())\n    if not poetry.locker.is_locked():\n        return poetry, None  # A preview without a lock would resolve new versions.\n    if not executable:\n        raise RuntimeError('Locked dependency selection requires a Poetry executable')\n    command = [executable, '--no-ansi', 'install',\n               '--dry-run', '-vv', '--no-root', *[a for a in args if a not in\n                   {'--no-root', '-q', '--quiet', '-v', '-vv', '-vvv', '--no-ansi'}]]\n    preview = subprocess.run(command,\n        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)\n    if preview.returncode:\n        print(preview.stdout, flush=True)\n        raise subprocess.CalledProcessError(preview.returncode, command, output=preview.stdout)\n    packages = poetry.locker.locked_repository().packages\n    selected = {}\n    for line in preview.stdout.splitlines():\n        operation = re.search(r'(?:Installing|Updating|Downgrading) ([A-Za-z0-9_.-]+) \\(([^)]+)\\)', line)\n        if not operation or re.search(r'(?i)Skipped', line):\n            continue\n        name, display = operation.groups()\n        version = display.split(' -> ')[-1].split()[0]\n        name = canonicalize_name(name)\n        matches = [p for p in packages if p.name == name and str(p.version) == version]\n        if len(matches) != 1 or name in selected and selected[name] != matches[0]:\n            raise RuntimeError('Ambiguous locked selection for ' + name)\n        selected[name] = matches[0]\n    no_operations = re.search(r'No dependencies to install or update|Package operations: 0 installs, 0 updates, \\d+ removals?', preview.stdout)\n    if not selected and packages and not no_operations:\n        raise RuntimeError('Poetry preview did not expose its locked selection')\n    return poetry, selected\n\n\ndef poetry_artifact_context(package, pool):\n    from urllib.parse import urlsplit, urlunsplit\n\n    def safe_url(value):\n        if not isinstance(value, str):\n            return None\n        try:\n            parts = urlsplit(value)\n            return urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', ''))\n        except ValueError:\n            return None\n\n    result = {'name': package.name, 'version': str(package.version),\n              'source_type': package.source_type or 'index',\n              'source_reference': package.source_reference,\n              'locked_files': [dict(f) for f in package.files[:100]],\n              'locked_files_total': len(package.files)}\n    if package.source_type in {'git', 'directory', 'file', 'url'}:\n        result['source_url'] = safe_url(getattr(package, 'source_url', None))\n        return result, None\n    if package.source_reference:\n        repository = pool.repository(package.source_reference)\n    elif pool.has_repository('pypi'):\n        repository = pool.repository('pypi')\n    else:\n        repository = pool.repositories[0]\n    name = getattr(repository, 'name', None)\n    result.update(repository=name if isinstance(name, str) else None,\n                  source_url=safe_url(getattr(repository, 'url', None)))\n    return result, repository\n\n\ndef poetry_link_hashes(link, locked_kinds):\n    \"\"\"Compare index metadata without downloading an archive for missing hashes.\"\"\"\n    reported = getattr(link, 'hashes', None)\n    if reported is None:\n        # Older poetry-core stores a single digest in the URL fragment.\n        kind, value = link.hash_name, link.hash\n        reported = {kind: value} if kind and value else {}\n        comparable = kind + ':' + value if kind in locked_kinds and value else None\n    else:\n        from poetry.utils.helpers import get_highest_priority_hash_type\n        common = locked_kinds.intersection(reported)\n        kind = get_highest_priority_hash_type(common, link.filename) if common else None\n        comparable = kind + ':' + reported[kind] if kind else None\n    return {k + ':' + v for k, v in reported.items()}, comparable\n\n\ndef inspect_poetry_artifact(package, pool, env, config=None):\n    import logging\n    import threading\n    from poetry.installation.chooser import Chooser, Wheel\n    from requests.exceptions import HTTPError\n    result, repository = poetry_artifact_context(package, pool)\n    if repository is None:\n        # Direct artifacts retain their source and defer validation to installation.\n        return {**result, 'status': 'direct_source'}\n    # Poetry's legacy repository swallows 401/403 and returns no links. Keep\n    # that authentication failure distinct from an absent release, per worker.\n    class AccessFailure(logging.Handler):\n        denied = False\n\n        def emit(self, record):\n            if record.thread == owner and 'Authorization error accessing ' in record.getMessage():\n                self.denied = True\n\n    owner = threading.get_ident()\n    handler, logger = AccessFailure(), logging.getLogger('poetry.repositories')\n    logger.addHandler(handler)\n    try:\n        links = repository.find_links_for_package(package)\n    finally:\n        logger.removeHandler(handler)\n    if handler.denied:\n        error = HTTPError('Poetry repository denied metadata access')\n        error.preflight_authentication_failure = True\n        raise error\n    # Reuse the installed Poetry version's policy objects without choose_for:\n    # that method can download whole archives to compute missing index hashes.\n    chooser = Chooser(pool, env, config)\n    no_binary = chooser._no_binary_policy\n    only_binary = getattr(chooser, '_only_binary_policy', None)\n    exact_no = getattr(no_binary, 'has_exact_package', lambda name: False)(package.name)\n    exact_only = bool(only_binary and getattr(only_binary, 'has_exact_package', lambda name: False)(package.name))\n    reject_wheel = exact_no or not no_binary.allows(package.name) and not exact_only\n    reject_sdist = bool(only_binary and (exact_only or not only_binary.allows(package.name) and not exact_no))\n    locked_hashes = {f['hash'] for f in package.files}\n    locked_kinds = {value.split(':', 1)[0] for value in locked_hashes}\n    candidates, records, rejected = [], [], {}\n    for link in links:\n        hashes, comparable = poetry_link_hashes(link, locked_kinds)\n        reason = ('binary_policy' if link.is_wheel and reject_wheel or link.is_sdist and reject_sdist\n                  else 'wheel_platform_mismatch' if link.is_wheel and not Wheel(link.filename).is_supported_by_environment(env)\n                  else 'unsupported_format' if not link.is_wheel and not link.is_sdist\n                  else 'lock_hash_mismatch' if comparable and comparable not in locked_hashes\n                  else None)\n        if reason:\n            rejected[reason] = rejected.get(reason, 0) + 1\n        else:\n            candidates.append(link)\n        if len(records) < 50:\n            records.append({'filename': link.filename, 'reported_hashes': sorted(hashes),\n                            'decision': reason or 'candidate',\n                            'hash_check': 'metadata_match' if comparable in locked_hashes\n                            else 'metadata_mismatch' if comparable else 'deferred_to_installer'})\n    official = {}\n    if not candidates and (result.get('source_url') or '').rstrip('/') in {'https://pypi.org/simple', 'https://pypi.org'}:\n        official['official_availability'] = official_artifact_status(result['name'], result['version'], [dict(f) for f in package.files])\n    return {**result, **official, 'candidates': len(candidates), 'raw_candidates': len(links),\n            'candidate_records': records, 'candidate_records_truncated': len(links) > len(records),\n            'rejected_candidates': rejected,\n            'reason': 'no_index_candidates' if not links else 'all_candidates_rejected' if not candidates else None,\n            'status': 'available' if candidates else 'unavailable',\n            'source_build': bool(candidates) and not any(link.is_wheel for link in candidates)}\n\n\ndef failed_request_settings(causes):\n    \"\"\"Read the adapter arguments of the failed request, including redirects.\"\"\"\n    import os\n    from urllib.parse import urlsplit\n    from requests import adapters\n    from requests.utils import select_proxy\n\n    for cause in causes:\n        trace = cause.__traceback__\n        while trace is not None:\n            frame = trace.tb_frame\n            trace = trace.tb_next\n            if frame.f_code.co_name != 'send' or frame.f_globals.get('__name__') != adapters.__name__:\n                continue\n            args = frame.f_locals\n            url = getattr(args.get('request'), 'url', None)\n            if not isinstance(url, str):\n                continue\n            try:\n                host = urlsplit(url).hostname\n                proxy = select_proxy(url, args.get('proxies') or {})\n            except (TypeError, ValueError):\n                continue\n            request = {'host': host, 'proxy_used': bool(proxy)}\n            if proxy:\n                try:\n                    endpoint = urlsplit(proxy)\n                    request.update(proxy_host=endpoint.hostname, proxy_port=endpoint.port)\n                except ValueError:\n                    pass\n            verify = args.get('verify')\n            if verify is True:\n                request['verification'] = 'requests_default'\n                bundle = adapters.DEFAULT_CA_BUNDLE_PATH\n            elif isinstance(verify, str):\n                request['verification'] = 'custom_bundle'\n                bundle = verify\n            else:\n                request['verification'] = 'disabled' if verify is False else 'unknown'\n                bundle = None\n            if bundle and '://' not in bundle:\n                request.update(ca_bundle=bundle, ca_bundle_exists=os.path.exists(bundle))\n            return request\n    return None\n\n\ndef poetry_transport_failure(exc):\n    \"\"\"Describe the failure without issuing another request or logging credentials.\"\"\"\n    import errno\n    import re\n    import ssl\n    from requests.exceptions import RequestException, SSLError\n\n    # urllib3 preserves some causes in MaxRetryError.reason, ProxyError.original_error\n    # or exception arguments, even when Python's explicit chain ends at the wrapper.\n    causes, pending = [], [exc]\n    while pending and len(causes) < 16:\n        cause = pending.pop(0)\n        if any(cause is seen for seen in causes):\n            continue\n        causes.append(cause)\n        children = (cause.__cause__ or cause.__context__, getattr(cause, 'reason', None),\n                    getattr(cause, 'original_error', None), *cause.args[:4])\n        pending.extend(child for child in children if isinstance(child, BaseException))\n\n    status = next((e.response.status_code for e in causes\n                   if getattr(getattr(e, 'response', None), 'status_code', None) is not None), None)\n    evidence = {'exception_type': type(exc).__name__, 'http_status': status,\n                'exception_chain': [type(e).__name__ for e in causes]}\n    # Only retain structured OpenSSL diagnostics. Wrapper text can contain\n    # authenticated URLs, query strings, headers and proxy credentials.\n    ssl_reasons = []\n    for cause in causes:\n        reason = getattr(cause, 'reason', None)\n        if isinstance(cause, ssl.SSLError) and isinstance(reason, str):\n            ssl_reasons.append(reason)\n        elif isinstance(cause, SSLError) or type(cause).__name__ == 'SSLError':\n            ssl_reasons.extend(re.findall(r'\\[SSL: ([A-Z0-9_]{1,96})\\]', str(cause)[:4096]))\n        if isinstance(cause, ssl.SSLCertVerificationError):\n            evidence['verify_code'] = getattr(cause, 'verify_code', None)\n            evidence['verify_message'] = (getattr(cause, 'verify_message', '') or '')[:256]\n    if ssl_reasons:\n        evidence['ssl_reasons'] = list(dict.fromkeys(ssl_reasons))\n\n    request = failed_request_settings(causes)\n    if request:\n        evidence['request'] = request\n    denied = status in {401, 403, 407} or any(getattr(e, 'preflight_authentication_failure', False) for e in causes)\n    tls = any(isinstance(e, (SSLError, ssl.SSLError)) for e in causes)\n    interrupted = ('UNEXPECTED_EOF_WHILE_READING' in ssl_reasons or any(\n        isinstance(e, (ssl.SSLEOFError, TimeoutError)) or\n        isinstance(e, OSError) and e.errno in {errno.ECONNRESET, errno.EPIPE} for e in causes))\n    missing_bundle = evidence.get('request', {}).get('ca_bundle_exists') is False\n    verify_failed = 'verify_code' in evidence or 'CERTIFICATE_VERIFY_FAILED' in ssl_reasons\n    if denied or missing_bundle or verify_failed or (tls and not interrupted):\n        category = 'authentication_or_certificate_failure'\n    elif any(isinstance(e, (RequestException, OSError)) for e in causes):\n        category = 'network_failure'\n    else:\n        category = 'adapter_failure'\n    return category, evidence\n\n\ndef runtime_poetry_preflight(args, skip_packages, receipt):\n    import json\n    import os\n    import re\n    import signal\n    import subprocess\n    import sys\n    import traceback\n    from concurrent.futures import ThreadPoolExecutor, as_completed\n    try:\n        from importlib import metadata\n    except ImportError:\n        import importlib_metadata as metadata\n    from pathlib import Path\n\n    results, selected, environment = [], {}, {}\n    executable = os.environ.get('REA_PREFLIGHT_POETRY_EXECUTABLE')\n    tool = {'python': sys.executable, 'prefix': sys.prefix, 'versions': {}}\n    for distribution in ('poetry', 'poetry-core'):\n        try:\n            tool['versions'][distribution] = metadata.version(distribution)\n        except metadata.PackageNotFoundError:\n            tool['versions'][distribution] = None\n\n    def record(status, failure=None):\n        document = {'status': status, 'packages': list(results), 'selected_count': len(selected),\n                    'selection': {'args': args, 'cwd': str(Path.cwd()),\n                                  'poetry_executable': executable,\n                                  'tool': tool, 'environment': environment},\n                    'checked_count': len(results),\n                    'deferred_packages': sorted(set(selected).intersection(skip_packages)),\n                    'source_builds': [p['name'] for p in results if p.get('source_build')]}\n        if failure:\n            document['failure'] = failure\n        try:\n            target = Path(receipt)\n            target.parent.mkdir(parents=True, exist_ok=True)\n            target.write_text(json.dumps(document), encoding='utf-8')\n            receipt_status = 'written'\n        except OSError as exc:\n            receipt_status = type(exc).__name__\n        if status != 'metadata_checked':\n            # Export failure evidence before terminating worker threads. Container\n            # cleanup must not erase the only copy of candidate/source diagnostics.\n            print('[dependency-preflight] evidence: ' + json.dumps({\n                key: value for key, value in {**document, 'receipt_status': receipt_status}.items()\n                if key != 'packages'}), flush=True)\n        elif receipt_status != 'written':\n            raise RuntimeError('Cannot persist preflight receipt: ' + receipt_status)\n\n    def expired(*unused):\n        record('network_failure', {'reason': 'metadata_timeout', 'availability': 'unconfirmed'})\n        print('[dependency-preflight] network_failure: metadata inspection exceeded 180 seconds; '\n              'artifact availability remains unconfirmed', flush=True)\n        os._exit(75)\n\n    def failed_exception(exc, package=None):\n        # A failed package-manager command is not a broken metadata adapter.\n        # Keep its output verbatim above the receipt and preserve the original\n        # status/command so the host can classify the underlying installer error.\n        if package is None and isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):\n            timed_out = isinstance(exc, subprocess.TimeoutExpired)\n            category = 'timeout' if timed_out else 'package_manager_failure'\n            if timed_out and exc.output:\n                print(exc.output.decode('utf-8', errors='replace') if isinstance(exc.output, bytes)\n                      else exc.output, flush=True)\n            record(category, {'exception_type': type(exc).__name__, 'manager': 'poetry',\n                              'command': exc.cmd, 'returncode': getattr(exc, 'returncode', None),\n                              'timeout_seconds': getattr(exc, 'timeout', None),\n                              'availability': 'unconfirmed'})\n            print('[dependency-preflight] ' + category + ': poetry install --dry-run ' +\n                  ('exceeded its timeout' if timed_out else 'exited with code ' + str(exc.returncode)), flush=True)\n            os._exit(75)\n        category, transport = poetry_transport_failure(exc)\n        context = {}\n        if package is not None:\n            try:\n                context, _ = poetry_artifact_context(package, poetry.pool)\n            except Exception:\n                context = {'name': package.name, 'version': str(package.version)}\n        reason = transport.get('verify_message') or ', '.join(transport.get('ssl_reasons', []))\n        if category == 'adapter_failure':\n            # No source lines or locals: they can contain repository credentials.\n            message = re.sub(r'(?i)\\b[a-z][a-z0-9+.-]*://[^\\s\\x27\"<>]+', '[redacted URL]', str(exc))\n            message = re.sub(r'(?i)\\b(authorization|cookie|set-cookie)\\s*:[^\\r\\n]+', r'\\1: [redacted]', message)\n            message = re.sub(r'(?i)\\b([\\w.-]*(?:token|password|secret|signature)|api[_-]?key)'\n                             r'([\\x27\"]?\\s*[=:]\\s*[\\x27\"]?)[^\\s\\x27\",;}&]+', r'\\1\\2[redacted]', message)\n            reason = ' '.join(message.splitlines())[:1000]\n            transport.update(message=reason, traceback=[\n                {'file': frame.f_code.co_filename, 'function': frame.f_code.co_name, 'line': line}\n                for frame, line in traceback.walk_tb(exc.__traceback__)])\n        record(category, {**context, **transport, 'availability': 'unconfirmed'})\n        print('[dependency-preflight] ' + category + ': cannot inspect ' +\n              (package.name if package is not None else 'locked selection') +\n              ' (' + type(exc).__name__ + (': ' + reason if reason else '') + '); availability unconfirmed', flush=True)\n        os._exit(75)\n\n    # Bound repository retries and thread shutdowns, including a slow repository.\n    signal.signal(signal.SIGALRM, expired)\n    signal.alarm(180)\n    try:\n        from poetry.utils.env import EnvManager\n        poetry, selected = locked_poetry_selection(args, executable)\n    except Exception as exc:\n        failed_exception(exc)\n        return\n    if selected is None:\n        selected = {}\n        record('selection_unchecked', {'reason': 'no_lockfile', 'availability': 'unconfirmed'})\n        signal.alarm(0)\n        print('[dependency-preflight] selection_unchecked: no existing Poetry lock; original installation will resolve dependencies', flush=True)\n        return\n    if skip_packages:\n        skip_packages = [*skip_packages, *[name for name in selected if name.startswith('nvidia-') or name in {'triton', 'pytorch-triton'}]]\n    try:\n        env = EnvManager(poetry).get()\n        environment = {'path': str(env.path), 'python': str(env.python)}\n    except Exception as exc:\n        failed_exception(exc)\n        return\n    print('[dependency-preflight] Checking selected dependency metadata: ' + str(len(selected)), flush=True)\n    with ThreadPoolExecutor(max_workers=4) as pool:\n        futures = {pool.submit(inspect_poetry_artifact, p, poetry.pool, env, poetry.config): p\n                   for name, p in selected.items() if name not in skip_packages}\n        for future in as_completed(futures):\n            package = futures[future]\n            try:\n                item = future.result()\n            except Exception as exc:\n                failed_exception(exc, package)\n                return\n            # Keep full candidate evidence for failures, compact successful checks.\n            results.append({key: value for key, value in item.items()\n                            if key not in {'candidate_records', 'locked_files'}})\n            if item['status'] == 'unavailable':\n                record('unavailable', item)\n                print('Unable to find installation candidates for ' + package.name + ' (' + str(package.version) +\n                      ') during metadata preflight; immutable lock and configured source retained', flush=True)\n                os._exit(1)\n    record('metadata_checked')\n    signal.alarm(0)\n    print('[dependency-preflight] Metadata checks completed before dependency downloads', flush=True)\n\nruntime_poetry_preflight([], [], '/opt/env-agent-preflight/ci-test-prereq-02-3cae1c73.json')\nREA_PREFLIGHT",
+          "cwd": ".",
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true",
+            "OS": "ubuntu-latest",
+            "POETRY_VIRTUALENVS_CREATE": "false",
+            "PYTHON": "3.9",
+            "PYTHONHOME": "",
+            "PYTHONNOUSERSITE": "1",
+            "PYTHONPATH": "",
+            "VIRTUAL_ENV": "/opt/venv"
+          },
+          "requires": [
+            "environment:/opt/tools/poetry",
+            "environment:/opt/venv"
+          ]
+        },
+        {
+          "id": "prepare-source-build-tools-ci-test-prereq-02-3cae1c73",
+          "command": "if /usr/local/bin/python -I -c 'import json,sys; sys.exit(0 if json.load(open('\"'\"'/opt/env-agent-preflight/ci-test-prereq-02-3cae1c73.json'\"'\"'))['\"'\"'source_builds'\"'\"'] else 1)'; then mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential)); fi",
+          "cwd": ".",
+          "env": {}
+        },
+        {
+          "id": "ci-test-prereq-02",
+          "command": "/opt/tools/poetry/bin/poetry install",
+          "cwd": ".",
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true",
+            "OS": "ubuntu-latest",
+            "POETRY_VIRTUALENVS_CREATE": "false",
+            "PYTHON": "3.9",
+            "VIRTUAL_ENV": "/opt/venv"
+          },
+          "provides": [
+            "ci-step:5"
+          ]
+        }
+      ],
+      "removed_steps": [],
+      "env_updates": {},
+      "test_env_updates": {},
+      "native_dependencies": [],
+      "test_runtime_updates": {}
+    },
+    "failure_excerpt": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\npython-discovery 1.9.10 has requirement filelock>=3.16.1, but you have filelock 3.14.0.\npoetry 2.2.1 has requirement packaging>=24.2, but you have packaging 24.1.\npoetry 2.2.1 has requirement virtualenv>=20.26.6, but you have virtualenv 20.26.2.\nfindpython 0.7.1 has requirement platformdirs>=4.3.6, but you have platformdirs 4.2.2.\ndulwich 0.24.10 has requirement urllib3>=2.2.2, but you have urllib3 2.2.1.\ncryptography 51.0.1 has requirement cffi>=2.0.0; platform_python_implementation != \"PyPy\", but you have cffi 1.16.0.\ncryptography 51.0.1 has requirement typing-extensions>=4.13.2; python_full_version < \"3.11\", but you have typing-extensions 4.12.2.\n\n\nUnresolved top-level imports: amino, cosmos, cosmos, cosmos, cosmos, cosmos, cosmos, cosmos, cosmos, cosmos, cosmos, cosmos, cosmos, cosmos, cosmos, cosmos, cosmos_proto, cosmwasm, exchange, gogoproto, google, injective, injective, injective, injective, injective, injective, injective, injective, tendermint. These are scoped static hints; confirm necessity with actual execution.",
+    "observed_environment": {
+      "python": {
+        "executable": "/opt/venv/bin/python",
+        "implementation": "CPython",
+        "prefix": "/opt/venv",
+        "version": "3.9.25"
+      },
+      "package_changes": [
+        {
+          "python": "/opt/venv/bin/python",
+          "name": "injective-py",
+          "before": null,
+          "after": "1.5.3"
+        },
+        {
+          "python": "/opt/venv/bin/python",
+          "name": "safe-pysha3",
+          "before": null,
+          "after": "1.0.4"
+        }
+      ],
+      "startup_failures": [],
+      "package_changes_truncated": false,
+      "failing_environments": [],
+      "inventory_available": true,
+      "native_dependencies": {},
+      "failures": [],
+      "instruction": "Package versions belong ONLY to their named interpreter. Installed versions are not proof that a failing test executed them. Inventory is a separate pre-test snapshot; prefer failure-time dependency_distribution_evidence and repair_effect when a runner recreated its environment. An unchanged tox/nox snapshot does not establish that a main-venv pin tested the hypothesis. A rollback does not erase these observations; a successful install is not evidence of API compatibility."
+    },
+    "attempted_python": "3.9.25",
+    "repair_effect": {
+      "checks": [
+        {
+          "python": "/opt/venv/bin/python",
+          "name": "poetry",
+          "requirement": "poetry",
+          "step": "install-poetry-into-project-env",
+          "origin": "retained_step",
+          "install_python": "/opt/venv/bin/python",
+          "is_install_environment": true,
+          "is_failing_environment": false,
+          "before": "2.2.1",
+          "after": "2.2.1",
+          "version_source": "recorded_inventory",
+          "before_version_source": "recorded_inventory",
+          "changed": false,
+          "constraint_satisfied": true,
+          "status": "constraint_observed"
+        }
+      ],
+      "total_checks": 1,
+      "truncated": false,
+      "native_dependency_repairs": {},
+      "dependency_lifecycle": [
+        {
+          "python": "/opt/venv/bin/python",
+          "name": "virtualenv",
+          "requirement": "virtualenv>=20.26.6",
+          "step": "upgrade-virtualenv-for-poetry",
+          "environment": "/opt/venv",
+          "layer": "inventory",
+          "prepared_versions": [
+            "20.26.2"
+          ],
+          "runtime_versions": [],
+          "runtime_evidence_refs": [],
+          "status": "not_satisfied_after_preparation",
+          "compatibility_disproven": false,
+          "instruction": "The final prepared inventory does not satisfy this explicit request. It does not prove the requested version was ever installed or which later operation changed it. Inspect preparation order before repeating or rejecting the version hypothesis."
+        }
+      ],
+      "policy_effects": [],
+      "resolver_effects": [],
+      "dependency_combinations": [],
+      "full_regression": {
+        "status": "incomplete",
+        "original_scope_preserved": true,
+        "collection_matches_run": false,
+        "new_behavior_ids": [],
+        "remaining_behavior_ids": [],
+        "test_transitions": {
+          "verified": false,
+          "proof": "insufficient_per_test_outcome_evidence",
+          "resolved_tests": [],
+          "newly_failing_tests": [],
+          "remaining_failing_tests": [],
+          "instruction": "Resolved tests passed in this candidate; new failures are separate obligations. A partially successful combination is not globally disproven. Preserve its verified gains while repairing the new or remaining failures, then repeat the original full suite."
+        },
+        "counts": {}
+      },
+      "hypothesis_outcomes": [],
+      "uninspected_steps": [
+        "controller-poetry-preflight-ci-test-prereq-02-3cae1c73",
+        "prepare-source-build-tools-ci-test-prereq-02-3cae1c73"
+      ],
+      "uninspected_step_count": 2,
+      "instruction": "These compare explicit requested constraints with recorded versions, not test causality. Only failure-distribution evidence describes a failure-time version; recorded_inventory is a separate pre-test snapshot. A missing constraint is not proof that the compatibility hypothesis was tested; inspect later reinstalls and isolated resolvers. Conflicting versions remain unknown. constraint_observed does not prove compatibility. retained_constraint_regressed means a previously observed bound in an unchanged step no longer matches the resulting environment; inspect later installs before rejecting the hypothesis. Constraint files, markers, environment updates and unknown shell forms need separate evidence."
+    },
+    "verified_repair_provenance": {
+      "plan_sha256": "5791339927d2f31b98806469718b5bfdb4c3690d34a8770ae0b162dd1991a29a",
+      "newly_verified": [],
+      "regressed_targets": []
+    },
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-52e8a6c88360435eb260cbf8e313a8a0",
+        "kind": "validation",
+        "name": "candidate-05-validation",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-injectivelabs/logs/evidence/evidence-52e8a6c88360435eb260cbf8e313a8a0.txt",
+        "sha256": "fbda02b7b68a962e31642dc69a1e5312469a4f82a049bb5aa9bb748466212076",
+        "bytes": 475962,
+        "original_bytes": 475962,
+        "truncated": false,
+        "candidate": "5791339927d2f31b98806469718b5bfdb4c3690d34a8770ae0b162dd1991a29a",
+        "stage": "verification"
+      },
+      {
+        "artifact_id": "evidence-4b93aaf7322d4c9385b1d9d26c677ba3",
+        "kind": "feedback",
+        "name": "candidate-05-feedback",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-injectivelabs/logs/evidence/evidence-4b93aaf7322d4c9385b1d9d26c677ba3.txt",
+        "sha256": "e65cad7c6ed68b3c01548461937e6355297d787dead6b7aa1d654908cb9688d4",
+        "bytes": 815790,
+        "original_bytes": 815790,
+        "truncated": false,
+        "candidate": "5791339927d2f31b98806469718b5bfdb4c3690d34a8770ae0b162dd1991a29a",
+        "stage": "verification"
+      }
+    ],
+    "partial_progress": false,
+    "test_scope_check": {
+      "ok": true,
+      "reasons": [],
+      "outcome_comparison": "not_comparable",
+      "corrected_fixture_count": 0,
+      "baseline_selection_sha256": null,
+      "candidate_selection_sha256": null
+    },
+    "branch_continuation": {
+      "allowed": false,
+      "depth": 0,
+      "best_checkpoint_retained": false,
+      "guarded_test_ids": [],
+      "test_transitions": {
+        "verified": false,
+        "proof": "insufficient_per_test_outcome_evidence",
+        "resolved_tests": [],
+        "newly_failing_tests": [],
+        "remaining_failing_tests": [],
+        "instruction": "Resolved tests passed in this candidate; new failures are separate obligations. A partially successful combination is not globally disproven. Preserve its verified gains while repairing the new or remaining failures, then repeat the original full suite."
+      },
+      "reason": "best_candidate_promoted",
+      "budget": "At most two consecutive non-best continuations; existing repair/time budgets remain unchanged.",
+      "failure_regression": {
+        "regressed": false,
+        "proof": "not_established",
+        "newly_failing_nodeids": []
+      }
+    },
+    "historical_only": false
+  }
+}
