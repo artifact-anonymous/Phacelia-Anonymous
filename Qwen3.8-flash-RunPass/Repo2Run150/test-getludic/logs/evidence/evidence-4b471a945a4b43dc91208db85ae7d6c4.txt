@@ -1,0 +1,618 @@
+{
+  "proposal": {
+    "rationale": "The install-project step uses hatch env create default which honors [tool.hatch.envs.default] python='3.12' from pyproject.toml, producing a Python 3.12 venv despite HATCH_PYTHON being set. The actual CI workflow (test.yaml) uses setup-python + pip directly, not hatch env create. Replacing with /usr/local/bin/python -m venv /opt/venv creates a Python 3.13 venv matching the plan and CI matrix, and the subsequent pip steps already use --python /opt/venv/bin/python.",
+    "addresses": [
+      "unknown_provisioning_failure",
+      "diagnosis:c263aecf13ca5f5a"
+    ],
+    "replace_steps": [
+      {
+        "id": "install-project",
+        "command": "rm -rf /opt/venv && /usr/local/bin/python -m venv /opt/venv",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      }
+    ],
+    "behavior_reviews": [
+      {
+        "failure_refs": [
+          "controller-verify-python"
+        ],
+        "hypothesis": "hatch env create default resolves Python from [tool.hatch.envs.default] python='3.12' in pyproject.toml, overriding HATCH_PYTHON. The venv is created with 3.12.8 (base_prefix=/root/.local/share/hatch/env/virtual/.pythons/3.12/python).",
+        "prediction": "Replacing with /usr/local/bin/python -m venv /opt/venv directly creates the venv using the system Python 3.13 (matching CI's setup-python). controller-verify-python will see platform.python_version()=3.13.x and pass.",
+        "status": "planned"
+      }
+    ]
+  },
+  "candidate": {
+    "python_version": "3.13",
+    "manager": "hatch",
+    "rationale": "The install-project step uses hatch env create default which honors [tool.hatch.envs.default] python='3.12' from pyproject.toml, producing a Python 3.12 venv despite HATCH_PYTHON being set. The actual CI workflow (test.yaml) uses setup-python + pip directly, not hatch env create. Replacing with /usr/local/bin/python -m venv /opt/venv creates a Python 3.13 venv matching the plan and CI matrix, and the subsequent pip steps already use --python /opt/venv/bin/python.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v2",
+    "env": {
+      "PATH": "/opt/env-agent-tools/bin:/opt/venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "version-source-git"
+        ]
+      },
+      {
+        "id": "controller-version-source",
+        "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': 'e4b31d74c8c43c9a0856eb599fd138cbd1a1e23915f01cb1be18984677e138ad', 'commit': 'a6db96340602a4bd8a507e70d3e8321b1a1bcde1'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "version-source-git"
+        ],
+        "provides": [
+          "version-source-ready"
+        ]
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "bootstrap-hatch",
+        "command": "/usr/local/bin/python -m venv /opt/tools/hatch && /opt/tools/pip/bin/python -m pip --python /opt/tools/hatch/bin/python install --no-input hatch==1.14.0 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/hatch/bin/hatch /opt/env-agent-tools/bin/hatch",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "pin-virtualenv-for-hatch-tools",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/tools/hatch/bin/python install --no-input virtualenv==20.35.4",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "rm -rf /opt/venv && /usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {
+          "HATCH_ENV": "default",
+          "HATCH_ENV_TYPE_VIRTUAL_PATH": "/opt/venv",
+          "HATCH_PYTHON": "/usr/local/bin/python",
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --upgrade setuptools setuptools_scm",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install .[full,test,django]",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '13']: raise RuntimeError(('Python version changed', version))\nconstraints = ['>=3.12']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels hatch-vcs && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels hatchling",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-tool-keypath-hatch",
+        "command": "/opt/tools/hatch/bin/python -I -c 'def runtime_tool_probe(tool, modules, installer_python=None):\n    \"\"\"Observe this interpreter and exercise its installed tool/plugin cohort.\n\n    Self-contained for delivery to an isolated tool interpreter. Probe files are\n    temporary; repository configuration, commands and tests are never replaced.\n    A passing probe covers only the named capabilities, not project acceptance.\n    \"\"\"\n    import hashlib\n    import importlib\n    try:\n        import importlib.metadata as metadata\n    except ImportError:\n        import importlib_metadata as metadata\n    import json\n    import os\n    from pathlib import Path\n    import platform\n    import signal\n    import subprocess\n    import sys\n    import tempfile\n    import traceback\n\n    def digest(value):\n        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()\n\n    groups = {'\"'\"'tox'\"'\"': ['\"'\"'tox'\"'\"'], '\"'\"'nox'\"'\"': [], '\"'\"'pdm'\"'\"': ['\"'\"'pdm'\"'\"'],\n              '\"'\"'poetry'\"'\"': ['\"'\"'poetry.plugin'\"'\"', '\"'\"'poetry.application.plugin'\"'\"'],\n              '\"'\"'hatch'\"'\"': ['\"'\"'hatch'\"'\"'], '\"'\"'pipenv'\"'\"': []}.get(tool, [])\n    packages, plugins = [], []\n    for dist in metadata.distributions():\n        package = {'\"'\"'name'\"'\"': dist.metadata.get('\"'\"'Name'\"'\"'), '\"'\"'version'\"'\"': dist.version}\n        if not package['\"'\"'name'\"'\"']:\n            continue\n        packages.append(package)\n        for entry in dist.entry_points:\n            if entry.group in groups:\n                plugins.append({**package, '\"'\"'group'\"'\"': entry.group, '\"'\"'entry_point'\"'\"': entry.name,\n                                '\"'\"'value'\"'\"': entry.value, '\"'\"'requires_dist'\"'\"': list(dist.requires or [])})\n    packages.sort(key=lambda value: (value['\"'\"'name'\"'\"'].lower(), value['\"'\"'version'\"'\"']))\n    plugins.sort(key=lambda value: (value['\"'\"'group'\"'\"'], value['\"'\"'name'\"'\"'], value['\"'\"'entry_point'\"'\"']))\n    policy = {key: value for key, value in os.environ.items()\n              if key.startswith(('\"'\"'PIP_'\"'\"', '\"'\"'UV_'\"'\"', '\"'\"'TOX_'\"'\"', '\"'\"'NOX_'\"'\"', '\"'\"'PDM_'\"'\"', '\"'\"'POETRY_'\"'\"', '\"'\"'HATCH_'\"'\"', '\"'\"'PIPENV_'\"'\"',\n                                 '\"'\"'PYTHON'\"'\"', '\"'\"'VIRTUALENV_'\"'\"')) or key in {'\"'\"'PATH'\"'\"', '\"'\"'VIRTUAL_ENV'\"'\"'}}\n    identity = {'\"'\"'tool'\"'\"': tool, '\"'\"'python'\"'\"': sys.executable, '\"'\"'environment'\"'\"': sys.prefix,\n                '\"'\"'python_version'\"'\"': platform.python_version(), '\"'\"'platform'\"'\"': sys.platform,\n                '\"'\"'machine'\"'\"': platform.machine(), '\"'\"'packages_sha256'\"'\"': digest(packages),\n                '\"'\"'policy_sha256'\"'\"': digest(policy), '\"'\"'probe_schema'\"'\"': 1}\n    record = {'\"'\"'kind'\"'\"': '\"'\"'tool_compatibility'\"'\"', **identity, '\"'\"'combination_id'\"'\"': digest([identity, plugins]),\n              '\"'\"'plugins'\"'\"': plugins, '\"'\"'capabilities'\"'\"': [], '\"'\"'status'\"'\"': '\"'\"'checking'\"'\"',\n              '\"'\"'scope'\"'\"': '\"'\"'temporary_capability_probe_not_repository_test_result'\"'\"'}\n    print(json.dumps({'\"'\"'kind'\"'\"': '\"'\"'tool_dependency_inventory'\"'\"', **identity, '\"'\"'packages'\"'\"': packages}), flush=True)\n    print(json.dumps(record), flush=True)\n    stage = '\"'\"'tool_metadata'\"'\"'\n\n    def invoke(argv, directory, *, environment=None, capability, plugin_receipt=None):\n        nonlocal stage\n        stage = capability\n        with subprocess.Popen(argv, cwd=directory, env=environment, start_new_session=True,\n                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:\n            try:\n                stdout, stderr = process.communicate(timeout=60)\n            except subprocess.TimeoutExpired:\n                # Native tools create children too; a timed-out check must not\n                # leave installers or environment creation running behind it.\n                try:\n                    os.killpg(process.pid, signal.SIGKILL)\n                except ProcessLookupError:\n                    pass\n                stdout, stderr = process.communicate()\n                record['\"'\"'native_error_tail'\"'\"'] = (stdout + stderr)[-6000:]\n                raise\n            result = subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)\n        if result.stdout:\n            print(result.stdout, end='\"'\"''\"'\"' if result.stdout.endswith('\"'\"'\\n'\"'\"') else '\"'\"'\\n'\"'\"', flush=True)\n        if result.stderr:\n            print(result.stderr, end='\"'\"''\"'\"' if result.stderr.endswith('\"'\"'\\n'\"'\"') else '\"'\"'\\n'\"'\"', file=sys.stderr, flush=True)\n        observed = {'\"'\"'capability'\"'\"': capability, '\"'\"'returncode'\"'\"': result.returncode,\n                    '\"'\"'status'\"'\"': '\"'\"'passed'\"'\"' if result.returncode == 0 else '\"'\"'failed'\"'\"'}\n        if plugin_receipt is not None:\n            if plugin_receipt.is_file():\n                observed['\"'\"'loaded_plugins'\"'\"'] = json.loads(plugin_receipt.read_text())\n            elif result.returncode == 0:\n                raise RuntimeError('\"'\"'Native tool exited without completing the plugin observation'\"'\"')\n        record['\"'\"'capabilities'\"'\"'].append(observed)\n        if result.returncode:\n            record['\"'\"'native_error_tail'\"'\"'] = (result.stdout + result.stderr)[-6000:]\n            raise RuntimeError('\"'\"'Tool capability failed: '\"'\"' + capability + '\"'\"' (exit '\"'\"' + str(result.returncode) + '\"'\"')'\"'\"')\n\n    try:\n        dist = metadata.distribution(tool)\n        record['\"'\"'version'\"'\"'] = dist.version\n        files = {str(path) for path in dist.files or []}\n        selected = [name for name in modules if name.replace('\"'\"'.'\"'\"', '\"'\"'/'\"'\"') + '\"'\"'.py'\"'\"' in files\n                    or name.replace('\"'\"'.'\"'\"', '\"'\"'/'\"'\"') + '\"'\"'/__init__.py'\"'\"' in files]\n        stage = '\"'\"'keypath_imports'\"'\"'\n        for name in selected:\n            importlib.import_module(name)\n        record['\"'\"'capabilities'\"'\"'].append({'\"'\"'capability'\"'\"': stage, '\"'\"'modules'\"'\"': selected,\n                                      '\"'\"'status'\"'\"': '\"'\"'passed'\"'\"' if selected else '\"'\"'unverified'\"'\"'})\n        with tempfile.TemporaryDirectory(prefix='\"'\"'rea-tool-probe-'\"'\"', dir='\"'\"'/tmp'\"'\"') as folder:\n            root = Path(folder)\n            if installer_python:\n                invoke([installer_python, '\"'\"'-m'\"'\"', '\"'\"'pip'\"'\"', '\"'\"'--python'\"'\"', sys.executable, '\"'\"'check'\"'\"'], root,\n                       capability='\"'\"'declared_dependency_consistency'\"'\"')\n            # Plugin discovery belongs to the host CLI. Observe modules actually\n            # loaded by that process, rather than calling entry points ourselves.\n            launcher = root / '\"'\"'observe_tool.py'\"'\"'\n            receipt = root / '\"'\"'loaded-plugins.json'\"'\"'\n            launcher.write_text('\"'\"'import json, runpy, sys\\n'\"'\"'\n                '\"'\"'tool, receipt, plugins = sys.argv[1:4]\\n'\"'\"'\n                '\"'\"'sys.argv = [tool] + sys.argv[4:]\\n'\"'\"'\n                '\"'\"'try:\\n    runpy.run_module(tool, run_name=\"__main__\", alter_sys=True)\\n'\"'\"'\n                '\"'\"'finally:\\n'\"'\"'\n                '\"'\"'    loaded = [p for p in json.loads(plugins) if p[\"value\"].split(\":\", 1)[0] in sys.modules]\\n'\"'\"'\n                '\"'\"'    with open(receipt, \"w\") as f: json.dump(loaded, f)\\n'\"'\"')\n            environment = dict(os.environ)\n            # The synthetic operation must not be redirected into a checkout\n            # by user-level native configuration selectors. Actual repository\n            # execution still receives its original configuration/environment.\n            removed = [key for key in environment if key.startswith(('\"'\"'TOX_'\"'\"', '\"'\"'NOX_'\"'\"')) or key == '\"'\"'TOXENV'\"'\"']\n            for key in removed:\n                environment.pop(key)\n            record['\"'\"'probe_only_removed_selectors'\"'\"'] = sorted(removed)\n            environment.update(PIP_NO_INDEX='\"'\"'1'\"'\"', PIP_DISABLE_PIP_VERSION_CHECK='\"'\"'1'\"'\"',\n                               VIRTUALENV_DOWNLOAD='\"'\"'0'\"'\"', VIRTUALENV_OVERRIDE_APP_DATA=str(root / '\"'\"'virtualenv-cache'\"'\"'))\n            environment['\"'\"'PATH'\"'\"'] = str(Path(sys.executable).parent) + os.pathsep + environment.get('\"'\"'PATH'\"'\"', '\"'\"''\"'\"')\n            argv = [sys.executable, str(launcher), tool, str(receipt), json.dumps(plugins)]\n            native_report = root / '\"'\"'native-report.json'\"'\"'\n            if tool == '\"'\"'tox'\"'\"':\n                config = root / '\"'\"'tox.ini'\"'\"'\n                config.write_text('\"'\"'[tox]\\nenvlist = rea-probe\\nskipsdist = true\\n'\"'\"'\n                    '\"'\"'[testenv]\\nbasepython = '\"'\"' + sys.executable + '\"'\"'\\n'\"'\"'\n                    '\"'\"'skip_install = true\\npackage = skip\\n'\"'\"')\n                invoke([*argv, '\"'\"'-c'\"'\"', str(config), '\"'\"'-e'\"'\"', '\"'\"'rea-probe'\"'\"', '\"'\"'--notest'\"'\"',\n                        '\"'\"'--result-json'\"'\"', str(native_report)], root, environment=environment,\n                       capability='\"'\"'environment_setup_and_dependency_report'\"'\"', plugin_receipt=receipt)\n                stage = '\"'\"'native_report_validation'\"'\"'\n                report = json.loads(native_report.read_text())\n                native = report['\"'\"'testenvs'\"'\"']['\"'\"'rea-probe'\"'\"']\n                # Older tox reports commands rather than an aggregate result.\n                result = native.get('\"'\"'result'\"'\"')\n                if (not native.get('\"'\"'python'\"'\"') or '\"'\"'installed_packages'\"'\"' not in native\n                        or result is not None and (result.get('\"'\"'success'\"'\"') is not True or result.get('\"'\"'skipped'\"'\"'))):\n                    raise RuntimeError('\"'\"'Native tool report does not prove completed environment preparation'\"'\"')\n            elif tool == '\"'\"'nox'\"'\"':\n                config = root / '\"'\"'noxfile.py'\"'\"'\n                config.write_text('\"'\"'import nox, sys\\n@nox.session(python=False)\\n'\"'\"'\n                    '\"'\"'def compatibility(session):\\n'\"'\"'\n                    '\"'\"'    session.run(sys.executable, \"-c\", \"print(42)\", external=True)\\n'\"'\"')\n                invoke([*argv, '\"'\"'-f'\"'\"', str(config), '\"'\"'-s'\"'\"', '\"'\"'compatibility'\"'\"', '\"'\"'--report'\"'\"', str(native_report)], root,\n                       environment=environment, capability='\"'\"'native_session_dispatch'\"'\"', plugin_receipt=receipt)\n                stage = '\"'\"'native_report_validation'\"'\"'\n                sessions = json.loads(native_report.read_text()).get('\"'\"'sessions'\"'\"', [])\n                if not sessions or any(session.get('\"'\"'result'\"'\"') != '\"'\"'success'\"'\"' for session in sessions):\n                    raise RuntimeError('\"'\"'Native tool report does not prove completed session dispatch'\"'\"')\n            else:\n                invoke([*argv, '\"'\"'--version'\"'\"'], root, environment=environment,\n                       capability='\"'\"'cli_startup'\"'\"', plugin_receipt=receipt)\n        record['\"'\"'status'\"'\"'] = '\"'\"'passed'\"'\"' if selected else '\"'\"'unverified'\"'\"'\n    except Exception as exc:\n        record.update(status='\"'\"'unverified'\"'\"' if isinstance(exc, subprocess.TimeoutExpired) else '\"'\"'failed'\"'\"',\n                      failed_capability=stage, error_type=type(exc).__name__, error=str(exc))\n        traceback.print_exc()\n        print(json.dumps(record), flush=True)\n        raise SystemExit(1)\n    print(json.dumps(record), flush=True)\n\nruntime_tool_probe('\"'\"'hatch'\"'\"', ['\"'\"'hatch.env.virtual'\"'\"'], installer_python=\"/opt/tools/pip/bin/python\")'",
+        "cwd": ".",
+        "env": {
+          "PYTHONHOME": "",
+          "PYTHONNOUSERSITE": "1",
+          "PYTHONPATH": ""
+        },
+        "requires": [
+          "tool-install-boundary:hatch:pin-virtualenv-for-hatch-tools"
+        ]
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [
+        "tests"
+      ],
+      "imports": [],
+      "runner": "command",
+      "command": "pytest --cov --cov-report xml:coverage.xml",
+      "per_test_timeout": 300,
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true"
+      },
+      "services": []
+    },
+    "warnings": [
+      "Hatch starter selects one environment; custom scripts, matrices and alternate test runners require an explicit plan",
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/test.yaml: pytest --cov --cov-report xml:coverage.xml"
+    ]
+  },
+  "review": {
+    "review_id": "0e32e5e2169fb558e4fbc67feda6d8eba93db9691b72be96068ff6ca0b5790af",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction"
+    ],
+    "reviewed_actions": [
+      "step:install-project",
+      "step:ci-test-prereq-01",
+      "step:ci-test-prereq-02",
+      "step:controller-verify-python",
+      "step:controller-ensure-pytest",
+      "step:prepare-build-wheels",
+      "step:controller-tool-keypath-hatch",
+      "step_order"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.behavior_reviews[0].prediction",
+        "quote": "controller-verify-python will see platform.python_version()=3.13.x and pass",
+        "action": "step:install-project",
+        "reason": "The python -m venv command will create a venv from /usr/local/bin/python (3.13), satisfying the version check. However, whether the resulting venv has all runtime and test dependencies needed by the unchanged pytest suite remains unverified; ci-test-prereq-02 installs .[full,test,django] but not the 'dev' extra that hatch features=['dev','full','django','test'] would have included."
+      },
+      {
+        "claim": "proposal.rationale",
+        "quote": "Replacing with /usr/local/bin/python -m venv /opt/venv creates a Python 3.13 venv matching the plan and CI matrix",
+        "action": "step_order",
+        "reason": "Moving controller-tool-keypath-hatch after prepare-build-wheels is logically consistent since install-project no longer invokes hatch, but the probe still exercises hatch.env.virtual import which depends on the retained virtualenv==20.35.4 pin. Full suite execution will confirm no regressions from the reordered step."
+      }
+    ],
+    "experiment": {
+      "prediction": "controller-verify-python will pass because /usr/local/bin/python is 3.13 on the base image and python -m venv copies its interpreter into /opt/venv/bin/python. The full pytest suite outcome remains uncertain: the venv lacks hatch-managed 'dev' extra packages (mypy, django-stubs, types-pygments) that the original hatch env create would have installed, though ci-test-prereq-02 covers .[full,test,django] which should satisfy the test command pytest --cov.",
+      "validation": "original_full_suite"
+    },
+    "causal_assessment": {
+      "providers": [],
+      "branches": [
+        {
+          "record_id": "a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78",
+          "action": "step:install-project",
+          "disposition": "not_reintroduced",
+          "reason": "The historical AttributeError from virtualenv.discovery.builtin.propose_interpreters was triggered by hatch env create default calling virtualenv discovery. The current delta replaces that command with python -m venv, eliminating that code path entirely. The retained pin-virtualenv-for-hatch-tools step still installs virtualenv==20.35.4 for the controller-tool-keypath-hatch probe, but the failing hatch venv creation is no longer invoked.",
+          "evidence": [
+            {
+              "evidence_id": "completed:a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78:pin-virtualenv-for-hatch-tools",
+              "quote": "virtualenv==20.35.4"
+            },
+            {
+              "evidence_id": "f87e2b111f2f06e33c7046271ddae9e84bea178b18f0bc617c912ee4e832d502",
+              "quote": "AttributeError: module 'virtualenv.discovery.builtin' has no attribute"
+            }
+          ]
+        },
+        {
+          "record_id": "5e6f13af073ddde577d4437f7dd89f992b94adb9112477bd5efcf098b49eb31b",
+          "action": "step:install-project",
+          "disposition": "addressed",
+          "reason": "The current candidate's controller-verify-python failed because /opt/venv/bin/python reported 3.12.8 with base_prefix pointing to a hatch-managed 3.12 interpreter, caused by hatch resolving python='3.12' from pyproject.toml. The delta replaces /opt/tools/hatch/bin/hatch env create default with rm -rf /opt/venv && /usr/local/bin/python -m venv /opt/venv, which creates the venv directly from the system 3.13 interpreter, bypassing hatch's Python version resolution.",
+          "evidence": [
+            {
+              "evidence_id": "execution:5e6f13af073ddde577d4437f7dd89f992b94adb9112477bd5efcf098b49eb31b:0",
+              "quote": "RuntimeError: ('Python version changed', '3.12.8')"
+            },
+            {
+              "evidence_id": "c74807481d6ebfe30878bd0e984f09e15ca0d3747be92616d396757f8b177548",
+              "quote": "[tool.hatch.envs.default]\npython = \"3.12\""
+            },
+            {
+              "evidence_id": "installation-inventory:82388c5c5433df3df5a745fc7879c315e465cf80f1c410411fc675cbe95dba0f",
+              "quote": "\"base_prefix\": \"/root/.local/share/hatch/env/virtual/.pythons/3.12/python\""
+            }
+          ]
+        },
+        {
+          "record_id": "779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7",
+          "action": "step:install-project",
+          "disposition": "addressed",
+          "reason": "The rejected candidate attempted HATCH_ENV_TYPE_VIRTUAL_PYTHON=/usr/local/bin/python to override hatch's Python resolution, but controller-verify-python still saw 3.12.8. The current candidate uses a fundamentally different mechanism: python -m venv directly invokes the system interpreter to create the venv without any hatch involvement, eliminating the possibility that hatch's config-based Python selection can override the interpreter choice.",
+          "evidence": [
+            {
+              "evidence_id": "completed:779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7:install-project",
+              "quote": "HATCH_ENV_TYPE_VIRTUAL_PYTHON\":\"/usr/local/bin/python\""
+            },
+            {
+              "evidence_id": "execution:779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7:0",
+              "quote": "RuntimeError: ('Python version changed', '3.12.8')"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "review_id": "0e32e5e2169fb558e4fbc67feda6d8eba93db9691b72be96068ff6ca0b5790af",
+  "correction": {
+    "path": "/causal_assessment/branches/0/evidence/0/evidence_id",
+    "failure": "unknown_evidence_id",
+    "evidence_id": "completed:a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78:pin-virtualenv-for-hatch-tools",
+    "matching_evidence_ids": [
+      "observed-completed:a43416a3db4906674783487555cf3294eae2559b0b7513df6bac1eb874036d42",
+      "completed:5e6f13af073ddde577d4437f7dd89f992b94adb9112477bd5efcf098b49eb31b:pin-virtualenv-for-hatch-tools",
+      "completed:779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7:pin-virtualenv-for-hatch-tools",
+      "retained:pin-virtualenv-for-hatch-tools"
+    ],
+    "matches_truncated": false,
+    "errors": [
+      {
+        "path": "/causal_assessment/branches/0/evidence/0/evidence_id",
+        "failure": "unknown_evidence_id",
+        "evidence_id": "completed:a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78:pin-virtualenv-for-hatch-tools",
+        "matching_evidence_ids": [
+          "observed-completed:a43416a3db4906674783487555cf3294eae2559b0b7513df6bac1eb874036d42",
+          "completed:5e6f13af073ddde577d4437f7dd89f992b94adb9112477bd5efcf098b49eb31b:pin-virtualenv-for-hatch-tools",
+          "completed:779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7:pin-virtualenv-for-hatch-tools",
+          "retained:pin-virtualenv-for-hatch-tools"
+        ],
+        "matches_truncated": false
+      },
+      {
+        "path": "/causal_assessment/branches/0/evidence/0",
+        "failure": "role_or_owner_unavailable",
+        "message": "invalid citation (role_or_owner_unavailable) for completed:a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78:pin-virtualenv-for-hatch-tools",
+        "evidence_id": "completed:a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78:pin-virtualenv-for-hatch-tools",
+        "allowed_roles": [
+          "intervention"
+        ],
+        "required_role": "intervention",
+        "environment": null,
+        "quote_length": 19,
+        "max_quote_length": 4000,
+        "available_roles": [],
+        "valid_text_indices": [],
+        "exact_texts": []
+      },
+      {
+        "path": "/causal_assessment/branches/2/evidence/0",
+        "failure": "non_exact_quote",
+        "message": "invalid citation (non_exact_quote) for completed:779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7:install-project",
+        "evidence_id": "completed:779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7:install-project",
+        "allowed_roles": [
+          "intervention"
+        ],
+        "required_role": "intervention",
+        "environment": null,
+        "quote_length": 54,
+        "max_quote_length": 4000,
+        "available_roles": [
+          "intervention"
+        ],
+        "valid_text_indices": [
+          0
+        ],
+        "exact_texts": [
+          "{\"candidate_plan_sha256\": \"51ae2df9f90d526b3bfefe17d47e3aaa563f3dd78a7a7b0fd1f722e0e966bda8\", \"command_completed\": true, \"instruction\": \"Historical completed command, not current installed state. Do not infer individual shell branches executed or package versions from requests.\", \"runtime_environment\": {\"env\": {\"PATH\": \"/opt/env-agent-tools/bin:/opt/venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin\", \"SHELL\": \"/bin/bash\", \"VIRTUAL_ENV\": \"/opt/venv\"}, \"job_container\": null, \"manager\": \"hatch\", \"python_version\": \"3.13\"}, \"step\": {\"command\": \"/opt/tools/hatch/bin/hatch env create default\", \"cwd\": \".\", \"env\": {\"HATCH_ENV\": \"default\", \"HATCH_ENV_TYPE_VIRTUAL_PATH\": \"/opt/venv\", \"HATCH_ENV_TYPE_VIRTUAL_PYTHON\": \"/usr/local/bin/python\", \"HATCH_PYTHON\": \"/usr/local/bin/python\", \"VIRTUAL_ENV\": \"\"}, \"id\": \"install-project\"}}"
+        ]
+      }
+    ],
+    "review_id": "0e32e5e2169fb558e4fbc67feda6d8eba93db9691b72be96068ff6ca0b5790af",
+    "required_provider_obligation_ids": [],
+    "required_branch_record_ids": [
+      "a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78",
+      "5e6f13af073ddde577d4437f7dd89f992b94adb9112477bd5efcf098b49eb31b",
+      "779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7"
+    ],
+    "allowed_changed_actions": [
+      "step:install-project",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:bootstrap-hatch",
+      "retained:bootstrap-pip",
+      "retained:configure-debian-https",
+      "retained:controller-version-source",
+      "retained:install-evidence-system-tools",
+      "retained:pin-virtualenv-for-hatch-tools",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-native-build-prerequisites"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [
+      {
+        "record_id": "a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78",
+        "step_id": "install-project",
+        "completed_evidence_id": "observed-completed:d94bdbadc5019fcad5b0905b8adcaa755922f7fefea70f6bc7b305a5a76f7e00",
+        "retained_action": null,
+        "retained_evidence_id": null,
+        "replay_required": true,
+        "changed_actions": [
+          "step:install-project"
+        ],
+        "instruction": "The named step completed in the observed candidate. This is not proof of its proposed execution or of resolution of every earlier cause. If replay_required, cite the completed receipt and assess the listed compiled delta; do not invent a retained action or reinstall merely to create an action. The branch remains mandatory until its causal assessment is validated."
+      }
+    ],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "1f02e2bff70eb45e4fadae07eff62776fd7de8e16201bd7a7e039c7218d3d1c2",
+      "candidate_plan_sha256": "2f55f69358c375f7a562982b78c2a06807cc5b00712f15bc6aaf05820faef4ff",
+      "proposal_sha256": "7c20a5e431b40ec3f30555df33b99625741594d79fea82662f1c9dceb1b96554"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "0e32e5e2169fb558e4fbc67feda6d8eba93db9691b72be96068ff6ca0b5790af",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction"
+      ],
+      "reviewed_actions": [
+        "step:install-project",
+        "step:ci-test-prereq-01",
+        "step:ci-test-prereq-02",
+        "step:controller-verify-python",
+        "step:controller-ensure-pytest",
+        "step:prepare-build-wheels",
+        "step:controller-tool-keypath-hatch",
+        "step_order"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.behavior_reviews[0].prediction",
+          "quote": "controller-verify-python will see platform.python_version()=3.13.x and pass",
+          "action": "step:install-project",
+          "reason": "The python -m venv command will create a venv from /usr/local/bin/python (3.13), satisfying the version check. However, whether the resulting venv has all runtime and test dependencies needed by the unchanged pytest suite remains unverified; ci-test-prereq-02 installs .[full,test,django] but not the 'dev' extra that hatch features=['dev','full','django','test'] would have included."
+        },
+        {
+          "claim": "proposal.rationale",
+          "quote": "Replacing with /usr/local/bin/python -m venv /opt/venv creates a Python 3.13 venv matching the plan and CI matrix",
+          "action": "step_order",
+          "reason": "Moving controller-tool-keypath-hatch after prepare-build-wheels is logically consistent since install-project no longer invokes hatch, but the probe still exercises hatch.env.virtual import which depends on the retained virtualenv==20.35.4 pin. Full suite execution will confirm no regressions from the reordered step."
+        }
+      ],
+      "experiment": {
+        "prediction": "controller-verify-python will pass because /usr/local/bin/python is 3.13 on the base image and python -m venv copies its interpreter into /opt/venv/bin/python. The full pytest suite outcome remains uncertain: the venv lacks hatch-managed 'dev' extra packages (mypy, django-stubs, types-pygments) that the original hatch env create would have installed, though ci-test-prereq-02 covers .[full,test,django] which should satisfy the test command pytest --cov.",
+        "validation": "original_full_suite"
+      },
+      "causal_assessment": {
+        "providers": [],
+        "branches": [
+          {
+            "record_id": "a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78",
+            "action": "step:install-project",
+            "disposition": "not_reintroduced",
+            "reason": "The historical AttributeError from virtualenv.discovery.builtin.propose_interpreters was triggered by hatch env create default calling virtualenv discovery. The current delta replaces that command with python -m venv, eliminating that code path entirely. The retained pin-virtualenv-for-hatch-tools step still installs virtualenv==20.35.4 for the controller-tool-keypath-hatch probe, but the failing hatch venv creation is no longer invoked.",
+            "evidence": [
+              {
+                "evidence_id": "completed:a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78:pin-virtualenv-for-hatch-tools",
+                "quote": "virtualenv==20.35.4"
+              },
+              {
+                "evidence_id": "f87e2b111f2f06e33c7046271ddae9e84bea178b18f0bc617c912ee4e832d502",
+                "quote": "AttributeError: module 'virtualenv.discovery.builtin' has no attribute"
+              }
+            ]
+          },
+          {
+            "record_id": "5e6f13af073ddde577d4437f7dd89f992b94adb9112477bd5efcf098b49eb31b",
+            "action": "step:install-project",
+            "disposition": "addressed",
+            "reason": "The current candidate's controller-verify-python failed because /opt/venv/bin/python reported 3.12.8 with base_prefix pointing to a hatch-managed 3.12 interpreter, caused by hatch resolving python='3.12' from pyproject.toml. The delta replaces /opt/tools/hatch/bin/hatch env create default with rm -rf /opt/venv && /usr/local/bin/python -m venv /opt/venv, which creates the venv directly from the system 3.13 interpreter, bypassing hatch's Python version resolution.",
+            "evidence": [
+              {
+                "evidence_id": "execution:5e6f13af073ddde577d4437f7dd89f992b94adb9112477bd5efcf098b49eb31b:0",
+                "quote": "RuntimeError: ('Python version changed', '3.12.8')"
+              },
+              {
+                "evidence_id": "c74807481d6ebfe30878bd0e984f09e15ca0d3747be92616d396757f8b177548",
+                "quote": "[tool.hatch.envs.default]\npython = \"3.12\""
+              },
+              {
+                "evidence_id": "installation-inventory:82388c5c5433df3df5a745fc7879c315e465cf80f1c410411fc675cbe95dba0f",
+                "quote": "\"base_prefix\": \"/root/.local/share/hatch/env/virtual/.pythons/3.12/python\""
+              }
+            ]
+          },
+          {
+            "record_id": "779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7",
+            "action": "step:install-project",
+            "disposition": "addressed",
+            "reason": "The rejected candidate attempted HATCH_ENV_TYPE_VIRTUAL_PYTHON=/usr/local/bin/python to override hatch's Python resolution, but controller-verify-python still saw 3.12.8. The current candidate uses a fundamentally different mechanism: python -m venv directly invokes the system interpreter to create the venv without any hatch involvement, eliminating the possibility that hatch's config-based Python selection can override the interpreter choice.",
+            "evidence": [
+              {
+                "evidence_id": "completed:779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7:install-project",
+                "quote": "HATCH_ENV_TYPE_VIRTUAL_PYTHON\":\"/usr/local/bin/python\""
+              },
+              {
+                "evidence_id": "execution:779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7:0",
+                "quote": "RuntimeError: ('Python version changed', '3.12.8')"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "correction": {
+      "path": "/causal_assessment/branches/0/evidence/0/evidence_id",
+      "failure": "unknown_evidence_id",
+      "evidence_id": "completed:a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78:pin-virtualenv-for-hatch-tools",
+      "matching_evidence_ids": [
+        "observed-completed:a43416a3db4906674783487555cf3294eae2559b0b7513df6bac1eb874036d42",
+        "completed:5e6f13af073ddde577d4437f7dd89f992b94adb9112477bd5efcf098b49eb31b:pin-virtualenv-for-hatch-tools",
+        "completed:779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7:pin-virtualenv-for-hatch-tools",
+        "retained:pin-virtualenv-for-hatch-tools"
+      ],
+      "matches_truncated": false,
+      "errors": [
+        {
+          "path": "/causal_assessment/branches/0/evidence/0/evidence_id",
+          "failure": "unknown_evidence_id",
+          "evidence_id": "completed:a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78:pin-virtualenv-for-hatch-tools",
+          "matching_evidence_ids": [
+            "observed-completed:a43416a3db4906674783487555cf3294eae2559b0b7513df6bac1eb874036d42",
+            "completed:5e6f13af073ddde577d4437f7dd89f992b94adb9112477bd5efcf098b49eb31b:pin-virtualenv-for-hatch-tools",
+            "completed:779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7:pin-virtualenv-for-hatch-tools",
+            "retained:pin-virtualenv-for-hatch-tools"
+          ],
+          "matches_truncated": false
+        },
+        {
+          "path": "/causal_assessment/branches/0/evidence/0",
+          "failure": "role_or_owner_unavailable",
+          "message": "invalid citation (role_or_owner_unavailable) for completed:a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78:pin-virtualenv-for-hatch-tools",
+          "evidence_id": "completed:a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78:pin-virtualenv-for-hatch-tools",
+          "allowed_roles": [
+            "intervention"
+          ],
+          "required_role": "intervention",
+          "environment": null,
+          "quote_length": 19,
+          "max_quote_length": 4000,
+          "available_roles": [],
+          "valid_text_indices": [],
+          "exact_texts": []
+        },
+        {
+          "path": "/causal_assessment/branches/2/evidence/0",
+          "failure": "non_exact_quote",
+          "message": "invalid citation (non_exact_quote) for completed:779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7:install-project",
+          "evidence_id": "completed:779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7:install-project",
+          "allowed_roles": [
+            "intervention"
+          ],
+          "required_role": "intervention",
+          "environment": null,
+          "quote_length": 54,
+          "max_quote_length": 4000,
+          "available_roles": [
+            "intervention"
+          ],
+          "valid_text_indices": [
+            0
+          ],
+          "exact_texts": [
+            "{\"candidate_plan_sha256\": \"51ae2df9f90d526b3bfefe17d47e3aaa563f3dd78a7a7b0fd1f722e0e966bda8\", \"command_completed\": true, \"instruction\": \"Historical completed command, not current installed state. Do not infer individual shell branches executed or package versions from requests.\", \"runtime_environment\": {\"env\": {\"PATH\": \"/opt/env-agent-tools/bin:/opt/venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin\", \"SHELL\": \"/bin/bash\", \"VIRTUAL_ENV\": \"/opt/venv\"}, \"job_container\": null, \"manager\": \"hatch\", \"python_version\": \"3.13\"}, \"step\": {\"command\": \"/opt/tools/hatch/bin/hatch env create default\", \"cwd\": \".\", \"env\": {\"HATCH_ENV\": \"default\", \"HATCH_ENV_TYPE_VIRTUAL_PATH\": \"/opt/venv\", \"HATCH_ENV_TYPE_VIRTUAL_PYTHON\": \"/usr/local/bin/python\", \"HATCH_PYTHON\": \"/usr/local/bin/python\", \"VIRTUAL_ENV\": \"\"}, \"id\": \"install-project\"}}"
+          ]
+        }
+      ],
+      "review_id": "0e32e5e2169fb558e4fbc67feda6d8eba93db9691b72be96068ff6ca0b5790af",
+      "required_provider_obligation_ids": [],
+      "required_branch_record_ids": [
+        "a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78",
+        "5e6f13af073ddde577d4437f7dd89f992b94adb9112477bd5efcf098b49eb31b",
+        "779b7643bfea1232522f73b34322d6a9618b70efd969ad97494351651af4b8d7"
+      ],
+      "allowed_changed_actions": [
+        "step:install-project",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:bootstrap-hatch",
+        "retained:bootstrap-pip",
+        "retained:configure-debian-https",
+        "retained:controller-version-source",
+        "retained:install-evidence-system-tools",
+        "retained:pin-virtualenv-for-hatch-tools",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-native-build-prerequisites"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [
+        {
+          "record_id": "a1b2b51022aca793574b3325c5b3d87ce4170571defdfa82fad80b7b19a9dd78",
+          "step_id": "install-project",
+          "completed_evidence_id": "observed-completed:d94bdbadc5019fcad5b0905b8adcaa755922f7fefea70f6bc7b305a5a76f7e00",
+          "retained_action": null,
+          "retained_evidence_id": null,
+          "replay_required": true,
+          "changed_actions": [
+            "step:install-project"
+          ],
+          "instruction": "The named step completed in the observed candidate. This is not proof of its proposed execution or of resolution of every earlier cause. If replay_required, cite the completed receipt and assess the listed compiled delta; do not invent a retained action or reinstall merely to create an action. The branch remains mandatory until its causal assessment is validated."
+        }
+      ],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "causal_assessment: unknown_evidence_id (3 errors; correct all listed paths)",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "0e32e5e2169fb558e4fbc67feda6d8eba93db9691b72be96068ff6ca0b5790af",
+        "error": "causal_assessment: unknown_evidence_id (3 errors; correct all listed paths)",
+        "paths": [
+          "/causal_assessment/branches/0/evidence/0/evidence_id",
+          "/causal_assessment/branches/0/evidence/0",
+          "/causal_assessment/branches/2/evidence/0"
+        ]
+      }
+    ],
+    "review_id": "0e32e5e2169fb558e4fbc67feda6d8eba93db9691b72be96068ff6ca0b5790af",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}
