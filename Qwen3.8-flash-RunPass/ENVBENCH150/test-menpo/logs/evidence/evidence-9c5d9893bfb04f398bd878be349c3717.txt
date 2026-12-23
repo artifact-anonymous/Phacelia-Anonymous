@@ -1,0 +1,507 @@
+{
+  "proposal": {
+    "rationale": "Two collection errors: (1) test_image_warp.py imports cv2_perspective_interpolation which is conditionally defined only when 'import cv2' succeeds in interpolation.py's try/except block; installing opencv-python-headless provides cv2. (2) test_black.py imports black which is declared in setup.py tests_require (black>=20.0) but not installed by the ci-test-prereq-01 step; installing black (which also provides its click dependency) resolves the ModuleNotFoundError.",
+    "addresses": [
+      "import:black@/opt/venv/bin/python",
+      "static_missing_import",
+      "behavior:44ed8d7fa89865f8",
+      "behavior:d575e9b5e982f0d5"
+    ],
+    "append_steps": [
+      {
+        "id": "install-opencv-headless",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install opencv-python-headless",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-black",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install 'black>=20.0'",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "behavior_reviews": [
+      {
+        "behavior_id": "behavior:44ed8d7fa89865f8",
+        "status": "planned",
+        "failure_refs": [
+          "collect:0"
+        ],
+        "hypothesis": "menpo/image/interpolation.py defines cv2_perspective_interpolation inside a try/except ImportError block around 'import cv2'. Without cv2 installed, the function is never defined, causing the test import to fail. Installing opencv-python-headless provides the cv2 module so the conditional definition executes.",
+        "prediction": "After installing opencv-python-headless, 'import cv2' succeeds in interpolation.py, cv2_perspective_interpolation is defined, and test_image_warp.py collects without ImportError.",
+        "target_python": "/opt/venv/bin/python"
+      },
+      {
+        "behavior_id": "behavior:d575e9b5e982f0d5",
+        "status": "planned",
+        "failure_refs": [
+          "collect:1"
+        ],
+        "hypothesis": "setup.py declares black>=20.0 in tests_require but ci-test-prereq-01 only installs pytest, mock, and pytest-mock. The test module test_black.py imports black unconditionally at line 5, causing ModuleNotFoundError. Installing black (which also provides click>=8.0.0 as its dependency) resolves both the direct import and the click.testing import.",
+        "prediction": "After installing black, test_black.py collects successfully without ModuleNotFoundError for black or click.",
+        "target_python": "/opt/venv/bin/python"
+      }
+    ],
+    "replace_steps": [],
+    "env_updates": {},
+    "test_updates": {},
+    "dependency_updates": [],
+    "resolver_updates": [],
+    "service_updates": [],
+    "service_hypotheses": [],
+    "dependency_replacements": [],
+    "tool_dependency_updates": [],
+    "artifact_updates": [],
+    "warnings": []
+  },
+  "candidate": {
+    "python_version": "3.11",
+    "manager": "pip",
+    "rationale": "Two collection errors: (1) test_image_warp.py imports cv2_perspective_interpolation which is conditionally defined only when 'import cv2' succeeds in interpolation.py's try/except block; installing opencv-python-headless provides cv2. (2) test_black.py imports black which is declared in setup.py tests_require (black>=20.0) but not installed by the ci-test-prereq-01 step; installing black (which also provides its click dependency) resolves the ModuleNotFoundError.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v1",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-evidence-system-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "version-source-git"
+        ]
+      },
+      {
+        "id": "controller-version-source",
+        "command": "/usr/local/bin/python - <<'PY'\nimport hashlib, json, os, shutil, subprocess, sys\nrequirements = {'requires_history': True, 'requires_tags': True, 'tags_complete': True, 'tag_refs_sha256': '8a58f434d1333f0573f66cb0d4ee7d48662b2aec11b9ed8c991443616c56b484', 'commit': 'bf08b913bb84ba5f5323e9b7d372a8349b9d1fa8'}\ndef fail(message):\n    print(json.dumps({'stage': 'version_source_preflight', 'status': 'unavailable', 'error': message}), flush=True)\n    raise SystemExit(2)\ndef git(*args):\n    result = subprocess.run(['git', *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    if result.returncode:\n        fail('Git metadata inspection failed: ' + result.stderr.strip())\n    return result.stdout.strip()\nif shutil.which('git') is None:\n    fail('Git is required by the package version source but is not installed.')\nif os.path.realpath(git('rev-parse', '--show-toplevel')) != os.path.realpath(os.getcwd()):\n    fail('The package version source must use this checkout, not an enclosing Git repository.')\nhead = git('rev-parse', 'HEAD')\nif requirements.get('commit') and head != requirements['commit']:\n    fail('The version-source checkout differs from the pinned commit.')\nshallow = git('rev-parse', '--is-shallow-repository')\nif requirements['requires_history'] and shallow != 'false':\n    fail('The package version source requires complete Git history. Reacquire the pinned source with its history and tags.')\ntags = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags')\ndigest = hashlib.sha256(tags.encode()).hexdigest()\nif requirements['requires_tags']:\n    if requirements.get('tags_complete') is False:\n        fail('Required version tags were not acquired. Reacquire the pinned source with its version metadata.')\n    if requirements.get('tag_refs_sha256') and digest != requirements['tag_refs_sha256']:\n        fail('Version tags differ from the acquired source snapshot.')\nprint(json.dumps({'stage': 'version_source_preflight', 'status': 'ready', 'commit': head,\n                  'shallow': shallow == 'true', 'tag_count': len(tags.splitlines()), 'tag_refs_sha256': digest}))\n\nPY",
+        "cwd": ".",
+        "env": {},
+        "requires": [
+          "version-source-git"
+        ],
+        "provides": [
+          "version-source-ready"
+        ]
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pytest mock pytest-mock",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '11']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels 'setuptools>=40.8.0' && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels wheel",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-opencv-headless",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install opencv-python-headless",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-black",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install 'black>=20.0'",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [],
+      "imports": [],
+      "runner": "command",
+      "command": "pytest .",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry README.md: pytest ."
+    ]
+  },
+  "review": {
+    "review_id": "5d4b5ede18d7f1c7088a7e4b12963d0e0419f24b96154c1f5bcc5f85666ab29e",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction",
+      "proposal.behavior_reviews[1].hypothesis",
+      "proposal.behavior_reviews[1].prediction"
+    ],
+    "reviewed_actions": [
+      "step:install-opencv-headless",
+      "step:install-black",
+      "step_order"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.behavior_reviews[1].hypothesis",
+        "quote": "Installing black (which also provides click>=8.0.0 as its dependency) resolves both the direct import and the click.testing import",
+        "action": "step:install-black",
+        "reason": "The click sub-dependency claim is not directly evidenced in the supplied publisher records; the black artifact metadata (c1fbfe4e) is detail_omitted and its requires_dist is not shown. The primary obligation is black itself; click compatibility remains untested."
+      }
+    ],
+    "experiment": {
+      "prediction": "test_black.py and test_image_warp.py collect without ImportError/ModuleNotFoundError; remaining uncertainty is whether black.main produces exit_code 0 via click.testing.CliRunner and whether cv2_perspective_interpolation returns correct warp matrices for the parametrized test cases.",
+      "validation": "original_full_suite"
+    },
+    "causal_assessment": {
+      "providers": [
+        {
+          "obligation_id": "a3e32c86d0204595b97282eee2c317c84e4e2e4d1199c8d0077e77417689bbfb",
+          "action": "step:install-black",
+          "mechanism": "supply_provider",
+          "consumer_identity": "black module providing black.main CLI entry and click.testing.CliRunner for test_black.py",
+          "provider_identity": "black>=20.0 (publisher 24.4.2, requires_python>=3.8, compatible with cpython 3.11.18)",
+          "reason": "setup.py declares black>=20.0 in tests_require but ci-test-prereq-01 only installs pytest, mock, pytest-mock. The traceback shows ModuleNotFoundError at import time. Installing black>=20.0 into /opt/venv/bin/python restores the declared distribution.",
+          "consumer_evidence": [
+            {
+              "evidence_id": "consumer:a3e32c86d0204595b97282eee2c317c84e4e2e4d1199c8d0077e77417689bbfb",
+              "quote": "ImportError while importing test module '/workspace/menpo/test/test_black.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.11/importlib/__init__.py:126: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nmenpo/test/test_black.py:5: in <module>\n    import black\nE   ModuleNotFoundError: No module named 'black'"
+            }
+          ],
+          "provider_evidence": [
+            {
+              "evidence_id": "e87cb8e23525d5576e6d894ded190baa26f633ebb0653a5ad668aeeca0075194",
+              "quote": "{\"environment\": \"/opt/venv\", \"package\": \"black\", \"release\": {\"development_release\": false, \"prerelease\": false, \"requires_python\": [\">=3.8\"], \"uploaded\": \"2024-04-26T00:32:12.495323Z\", \"version\": \"24.4.2\"}, \"scope\": \"publisher_release_summary_not_artifact_or_installed_state\", \"source_url\": \"https://pypi.org/pypi/black/json\"}"
+            }
+          ]
+        }
+      ],
+      "branches": [],
+      "deferred_imports": []
+    },
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "step:install-black",
+      "failure_ref": "collect:1",
+      "evidence_quote": "ModuleNotFoundError: No module named 'black'",
+      "mechanism": "The compiled step installs black>=20.0 into /opt/venv/bin/python which is the same interpreter pytest runs in. This provides the black module that test_black.py imports at line 5, resolving the collection-time ModuleNotFoundError.",
+      "prediction": "The original suite will show test_black.py collecting successfully with no ModuleNotFoundError for black; remaining uncertainty is whether click.testing.CliRunner works correctly with the installed black version."
+    }
+  },
+  "review_id": "5d4b5ede18d7f1c7088a7e4b12963d0e0419f24b96154c1f5bcc5f85666ab29e",
+  "correction": {
+    "path": "/causal_assessment/providers/0/provider_evidence/0",
+    "failure": "role_or_owner_unavailable",
+    "message": "invalid citation (role_or_owner_unavailable) for e87cb8e23525d5576e6d894ded190baa26f633ebb0653a5ad668aeeca0075194",
+    "evidence_id": "e87cb8e23525d5576e6d894ded190baa26f633ebb0653a5ad668aeeca0075194",
+    "allowed_roles": [
+      "provider"
+    ],
+    "required_role": "provider",
+    "environment": "/opt/venv/bin/python",
+    "quote_length": 326,
+    "max_quote_length": 4000,
+    "available_roles": [
+      "intervention"
+    ],
+    "valid_text_indices": [],
+    "exact_texts": [],
+    "errors": [
+      {
+        "path": "/causal_assessment/providers/0/provider_evidence/0",
+        "failure": "role_or_owner_unavailable",
+        "message": "invalid citation (role_or_owner_unavailable) for e87cb8e23525d5576e6d894ded190baa26f633ebb0653a5ad668aeeca0075194",
+        "evidence_id": "e87cb8e23525d5576e6d894ded190baa26f633ebb0653a5ad668aeeca0075194",
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_role": "provider",
+        "environment": "/opt/venv/bin/python",
+        "quote_length": 326,
+        "max_quote_length": 4000,
+        "available_roles": [
+          "intervention"
+        ],
+        "valid_text_indices": [],
+        "exact_texts": []
+      },
+      {
+        "path": "/causal_assessment/providers/0/provider_evidence",
+        "failure": "missing_required_evidence_role",
+        "message": "requires exact owner-bound provider evidence",
+        "environment": "/opt/venv/bin/python",
+        "missing_roles": [
+          "provider"
+        ],
+        "allowed_roles": [
+          "provider"
+        ],
+        "required_roles": [
+          "provider"
+        ],
+        "min_citations": 1,
+        "max_citations": 4
+      }
+    ],
+    "review_id": "5d4b5ede18d7f1c7088a7e4b12963d0e0419f24b96154c1f5bcc5f85666ab29e",
+    "required_provider_obligation_ids": [
+      "a3e32c86d0204595b97282eee2c317c84e4e2e4d1199c8d0077e77417689bbfb"
+    ],
+    "required_branch_record_ids": [],
+    "allowed_changed_actions": [
+      "step:install-black",
+      "step:install-opencv-headless",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:bootstrap-pip",
+      "retained:ci-test-prereq-01",
+      "retained:configure-debian-https",
+      "retained:controller-ensure-pytest",
+      "retained:controller-verify-python",
+      "retained:controller-version-source",
+      "retained:create-project-env",
+      "retained:install-evidence-system-tools",
+      "retained:install-project",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-build-wheels",
+      "retained:prepare-native-build-prerequisites"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "26ab52e23866d7c3d9436f9d1d5bee68d53b655c7a32823593db5722cd23458c",
+      "candidate_plan_sha256": "9fd4e9abf63a19abe11cc034bef1ae8d933cd8916c58128cf09080913fd03a0f",
+      "proposal_sha256": "ecb81fe5c11f115a02491419edd854074971e718096fda20761bca0c12aa871e"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "5d4b5ede18d7f1c7088a7e4b12963d0e0419f24b96154c1f5bcc5f85666ab29e",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction",
+        "proposal.behavior_reviews[1].hypothesis",
+        "proposal.behavior_reviews[1].prediction"
+      ],
+      "reviewed_actions": [
+        "step:install-opencv-headless",
+        "step:install-black",
+        "step_order"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.behavior_reviews[1].hypothesis",
+          "quote": "Installing black (which also provides click>=8.0.0 as its dependency) resolves both the direct import and the click.testing import",
+          "action": "step:install-black",
+          "reason": "The click sub-dependency claim is not directly evidenced in the supplied publisher records; the black artifact metadata (c1fbfe4e) is detail_omitted and its requires_dist is not shown. The primary obligation is black itself; click compatibility remains untested."
+        }
+      ],
+      "experiment": {
+        "prediction": "test_black.py and test_image_warp.py collect without ImportError/ModuleNotFoundError; remaining uncertainty is whether black.main produces exit_code 0 via click.testing.CliRunner and whether cv2_perspective_interpolation returns correct warp matrices for the parametrized test cases.",
+        "validation": "original_full_suite"
+      },
+      "causal_assessment": {
+        "providers": [
+          {
+            "obligation_id": "a3e32c86d0204595b97282eee2c317c84e4e2e4d1199c8d0077e77417689bbfb",
+            "action": "step:install-black",
+            "mechanism": "supply_provider",
+            "consumer_identity": "black module providing black.main CLI entry and click.testing.CliRunner for test_black.py",
+            "provider_identity": "black>=20.0 (publisher 24.4.2, requires_python>=3.8, compatible with cpython 3.11.18)",
+            "reason": "setup.py declares black>=20.0 in tests_require but ci-test-prereq-01 only installs pytest, mock, pytest-mock. The traceback shows ModuleNotFoundError at import time. Installing black>=20.0 into /opt/venv/bin/python restores the declared distribution.",
+            "consumer_evidence": [
+              {
+                "evidence_id": "consumer:a3e32c86d0204595b97282eee2c317c84e4e2e4d1199c8d0077e77417689bbfb",
+                "quote": "ImportError while importing test module '/workspace/menpo/test/test_black.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.11/importlib/__init__.py:126: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nmenpo/test/test_black.py:5: in <module>\n    import black\nE   ModuleNotFoundError: No module named 'black'"
+              }
+            ],
+            "provider_evidence": [
+              {
+                "evidence_id": "e87cb8e23525d5576e6d894ded190baa26f633ebb0653a5ad668aeeca0075194",
+                "quote": "{\"environment\": \"/opt/venv\", \"package\": \"black\", \"release\": {\"development_release\": false, \"prerelease\": false, \"requires_python\": [\">=3.8\"], \"uploaded\": \"2024-04-26T00:32:12.495323Z\", \"version\": \"24.4.2\"}, \"scope\": \"publisher_release_summary_not_artifact_or_installed_state\", \"source_url\": \"https://pypi.org/pypi/black/json\"}"
+              }
+            ]
+          }
+        ],
+        "branches": [],
+        "deferred_imports": []
+      },
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "step:install-black",
+        "failure_ref": "collect:1",
+        "evidence_quote": "ModuleNotFoundError: No module named 'black'",
+        "mechanism": "The compiled step installs black>=20.0 into /opt/venv/bin/python which is the same interpreter pytest runs in. This provides the black module that test_black.py imports at line 5, resolving the collection-time ModuleNotFoundError.",
+        "prediction": "The original suite will show test_black.py collecting successfully with no ModuleNotFoundError for black; remaining uncertainty is whether click.testing.CliRunner works correctly with the installed black version."
+      }
+    },
+    "correction": {
+      "path": "/causal_assessment/providers/0/provider_evidence/0",
+      "failure": "role_or_owner_unavailable",
+      "message": "invalid citation (role_or_owner_unavailable) for e87cb8e23525d5576e6d894ded190baa26f633ebb0653a5ad668aeeca0075194",
+      "evidence_id": "e87cb8e23525d5576e6d894ded190baa26f633ebb0653a5ad668aeeca0075194",
+      "allowed_roles": [
+        "provider"
+      ],
+      "required_role": "provider",
+      "environment": "/opt/venv/bin/python",
+      "quote_length": 326,
+      "max_quote_length": 4000,
+      "available_roles": [
+        "intervention"
+      ],
+      "valid_text_indices": [],
+      "exact_texts": [],
+      "errors": [
+        {
+          "path": "/causal_assessment/providers/0/provider_evidence/0",
+          "failure": "role_or_owner_unavailable",
+          "message": "invalid citation (role_or_owner_unavailable) for e87cb8e23525d5576e6d894ded190baa26f633ebb0653a5ad668aeeca0075194",
+          "evidence_id": "e87cb8e23525d5576e6d894ded190baa26f633ebb0653a5ad668aeeca0075194",
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_role": "provider",
+          "environment": "/opt/venv/bin/python",
+          "quote_length": 326,
+          "max_quote_length": 4000,
+          "available_roles": [
+            "intervention"
+          ],
+          "valid_text_indices": [],
+          "exact_texts": []
+        },
+        {
+          "path": "/causal_assessment/providers/0/provider_evidence",
+          "failure": "missing_required_evidence_role",
+          "message": "requires exact owner-bound provider evidence",
+          "environment": "/opt/venv/bin/python",
+          "missing_roles": [
+            "provider"
+          ],
+          "allowed_roles": [
+            "provider"
+          ],
+          "required_roles": [
+            "provider"
+          ],
+          "min_citations": 1,
+          "max_citations": 4
+        }
+      ],
+      "review_id": "5d4b5ede18d7f1c7088a7e4b12963d0e0419f24b96154c1f5bcc5f85666ab29e",
+      "required_provider_obligation_ids": [
+        "a3e32c86d0204595b97282eee2c317c84e4e2e4d1199c8d0077e77417689bbfb"
+      ],
+      "required_branch_record_ids": [],
+      "allowed_changed_actions": [
+        "step:install-black",
+        "step:install-opencv-headless",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:bootstrap-pip",
+        "retained:ci-test-prereq-01",
+        "retained:configure-debian-https",
+        "retained:controller-ensure-pytest",
+        "retained:controller-verify-python",
+        "retained:controller-version-source",
+        "retained:create-project-env",
+        "retained:install-evidence-system-tools",
+        "retained:install-project",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-build-wheels",
+        "retained:prepare-native-build-prerequisites"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "causal_assessment: invalid citation (role_or_owner_unavailable) for e87cb8e23525d5576e6d894ded190baa26f633ebb0653a5ad668aeeca0075194 (2 errors; correct all listed paths)",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "5d4b5ede18d7f1c7088a7e4b12963d0e0419f24b96154c1f5bcc5f85666ab29e",
+        "error": "causal_assessment: invalid citation (role_or_owner_unavailable) for e87cb8e23525d5576e6d894ded190baa26f633ebb0653a5ad668aeeca0075194 (2 errors; correct all listed paths)",
+        "paths": [
+          "/causal_assessment/providers/0/provider_evidence/0",
+          "/causal_assessment/providers/0/provider_evidence"
+        ]
+      }
+    ],
+    "review_id": "5d4b5ede18d7f1c7088a7e4b12963d0e0419f24b96154c1f5bcc5f85666ab29e",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}
