@@ -1,0 +1,124 @@
+{
+  "python_version": "3.10",
+  "manager": "pip",
+  "rationale": "The selected test entry (`python manage.py test basxbread .`) uses Django's test runner with the settings in `basxconnect/core/tests/settings.py`, which explicitly configure: (1) `DATABASES` using `django.db.backends.sqlite3` with `NAME: :memory:` — no external database service is required; (2) `HAYSTACK_CONNECTIONS` using `haystack.backends.simple_backend.SimpleEngine` with `HAYSTACK_WHOOSH_STORAGE = \"ram\"` — no external search service is needed. The CI workflow `.github/workflows/main.yml` declares no `services:` block, no compose files exist, `repository_service_declarations` is empty, `external_commands` is `{}`, and `local_service_urls` is empty. All test dependencies are satisfied by the in-process SQLite and RAM-based haystack backends configured in the test settings module. The existing plan already covers the full CI installation sequence (`ci-test-prereq-01` installs Django, dev tools, and `basx-bread[testing]`; `install-project` installs the editable package). No service additions are warranted.",
+  "tool_versions": {
+    "pip": "25.1.1",
+    "uv": "0.6.17",
+    "poetry": "2.1.2",
+    "pdm": "2.24.0",
+    "pipenv": "2024.4.1",
+    "hatch": "1.14.0",
+    "micromamba": "2.10.0",
+    "pytest": "8.3.5",
+    "tox": "4.25.0",
+    "nox": "2025.2.9",
+    "pipx": "1.7.1"
+  },
+  "environment_mode": "phase_scoped_v1",
+  "env": {
+    "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "SHELL": "/bin/bash",
+    "VIRTUAL_ENV": "/opt/venv"
+  },
+  "steps": [
+    {
+      "id": "prepare-build-wheel-directory",
+      "command": "mkdir -p /opt/env-agent-wheels && cp -a /opt/env-agent-inputs/wheels/. /opt/env-agent-wheels/ # frozen-wheel-recipe:83c3aad04ab02e98e08504feeffe4db63a54c88170fbc08c9751a2f778d70ceb",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "configure-debian-https",
+      "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-artifact-tools",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-native-build-prerequisites",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "create-project-env",
+      "command": "/usr/local/bin/python -m venv /opt/venv",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "ci-test-prereq-01",
+      "command": "python -m pip install --upgrade pip\npip install \"Django>=3.2,<4.0\"\npip install flake8 flake8-black pytest pytest-custom_exit_code black isort bandit safety hypothesis\npip install -e .[testing]\nif [ -f requirements.txt ]; then pip install -r requirements.txt; fi\n",
+      "cwd": ".",
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true"
+      },
+      "provides": [
+        "ci-step:3"
+      ]
+    },
+    {
+      "id": "install-project",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e '.[testing]' --constraint /opt/env-agent-inputs/constraints-5e9e782492abe769.txt",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && cp -a /opt/env-agent-inputs/wheels/. /opt/env-agent-wheels/ # frozen-wheel-recipe:e16f78aac3fdca847907444a97304f8f0eefd387b918a9c294faeb7592af7148",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "restore-frozen-index-2adb9da57e42750d",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --no-deps amqp===5.4.2 annotated-doc===0.0.6 annotated-types===0.8.0 anyio===4.16.0 asgiref===3.12.1 authlib===1.9.11 babel===2.19.0 backports-datetime-fromisoformat===2.0.3 bandit===1.9.4 basx-bread===0.8.41 billiard===4.3.2 black===26.10.1 celery===5.7.0 celery-haystack-ng===2.0.1 certifi===2026.11.20 cffi===2.1.1 chardet===7.7.0 charset-normalizer===3.5.3 click===8.5.1 click-didyoumean===0.3.1 click-plugins===1.1.1.2 click-repl===0.4.1 cloudpickle===3.1.3 cryptography===51.0.1 dateparser===1.5.1 defusedxml===0.7.1 django===5.2.20 django-appconf===1.2.0 django-celery-results===2.6.0 django-countries===9.1.0 django-dynamic-fixture===4.0.1 django-dynamic-preferences===1.17.0 django-extensions===4.1 django-filter===26.1 django-formtools===2.3 django-haystack===3.4.0 django-money===3.6.2 django-phonenumber-field===8.5.0 django-simple-history===3.13.0 djangoql===0.19.2 djangorestframework===3.18.3 dparse===0.6.4 et-xmlfile===2.0.0 exceptiongroup===1.3.2 filelock===3.32.7 flake8===7.4.1 flake8-black===0.5.0 h11===0.16.0 htmlgenerator===1.2.33 httpcore===1.0.9 httpx===0.29.0 hypothesis===6.168.5 idna===3.22 iniconfig===2.3.1 isort===9.0.2 jinja2===3.1.6 joblib===1.6.0 joserfc===1.7.7 kombu===5.7.0 markdown-it-py===4.3.0 markupsafe===3.0.4 marshmallow===4.3.1 mccabe===0.7.0 mdurl===0.1.2 mypy-extensions===1.2.0 nltk===3.10.4 openpyxl===3.1.5 packaging===26.4 pathspec===1.1.1 persisting-theory===1.0 phonenumbers===9.0.45 pillow===12.3.0 pip===26.3.1 platformdirs===4.12.4 pluggy===1.7.0 ply===3.11 prompt-toolkit===3.0.53 py-moneyed===3.0 pycodestyle===2.15.0 pycparser===3.11 pydantic===2.14.4 pydantic-core===2.50.5 pyflakes===4.0.3 pygments===2.21.0 pytest===9.2.0 pytest-custom-exit-code===0.3.0 python-dateutil===2.9.0.post0 pytokens===0.4.1 pytz===2026.6 pyyaml===6.0.4 regex===2026.9.29 requests===2.34.2 rich===15.0.0 ruamel-yaml===0.19.1 safety===3.8.1 safety-schemas===0.0.16 setuptools===79.0.1 shellingham===1.5.4 six===1.17.0 sortedcontainers===2.4.0 sqlparse===0.6.1 stevedore===5.8.0 tablib===3.10.0 tenacity===9.2.1 tomli===2.5.0 tomlkit===0.15.3 tqdm===4.70.1 truststore===0.10.5 typer===0.25.1 typing-extensions===4.16.0 typing-inspection===0.4.5 tzlocal===5.4.5 urllib3===2.8.0 vine===5.1.0 wcwidth===0.9.6 whoosh===2.7.4 && /opt/tools/pip/bin/python -m pip --python /opt/tools/pip/bin/python install --no-input --no-deps pip===25.1.1 setuptools===79.0.1",
+      "cwd": ".",
+      "env": {
+        "PIP_CONSTRAINT": "",
+        "PIP_EDITABLE": "",
+        "PIP_REQUIREMENT": ""
+      }
+    }
+  ],
+  "test": {
+    "python": "/opt/venv/bin/python",
+    "cwd": ".",
+    "roots": [],
+    "imports": [],
+    "runner": "command",
+    "command": "python manage.py test basxbread .",
+    "per_test_timeout": 300,
+    "env": {
+      "CI": "true",
+      "GITHUB_ACTIONS": "true"
+    },
+    "services": []
+  },
+  "warnings": [
+    "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+    "Using repository test entry .github/workflows/main.yml: python manage.py test basxbread .",
+    "Independent security audits outside the selected test scope were not executed: bandit -c .bandit -r basxconnect; safety check. Test acceptance does not establish audit success.",
+    "Standalone style checks outside the selected test scope (not executed): flake8 .; black --check .; isort --check-only --profile=black ."
+  ]
+}
