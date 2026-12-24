@@ -1,0 +1,339 @@
+{
+  "proposal": {
+    "rationale": "RDKit's rdkit.Chem.Draw.rdMolDraw2D C extension requires libX11.so.6, libXext.so.6, and libXrender.so.1 at runtime. The python:3.11-slim-bookworm base image does not include these X11 shared libraries. The notebook 02_scaffold_split_with_custom_estimators.ipynb imports rdkit.Chem.PandasTools which transitively loads the drawing module, causing ImportError. Installing the Debian packages libx11-6, libxext6, and libxrender1 provides these required shared objects.",
+    "addresses": [
+      "library:libXrender.so.1",
+      "library:libX11.so.6",
+      "library:libXext.so.6",
+      "incomplete_test_run",
+      "native_command_failure"
+    ],
+    "append_steps": [
+      {
+        "id": "install-x11-runtime-libs",
+        "command": "apt-get update -y && apt-get install -y --no-install-recommends libx11-6 libxext6 libxrender1",
+        "cwd": ".",
+        "env": {},
+        "before": "ci-test-prereq-01"
+      }
+    ],
+    "behavior_reviews": [
+      {
+        "behavior_id": "behavior:a9aa6f91dd112dbe",
+        "status": "planned",
+        "failure_refs": [
+          "run:0"
+        ],
+        "hypothesis": "Missing X11 shared libraries (libX11.so.6, libXext.so.6, libXrender.so.1) prevent rdkit.Chem.Draw.rdMolDraw2D from loading when notebook 02 imports rdkit.Chem.PandasTools, causing the CI step-4 script to exit with code 1.",
+        "prediction": "After installing libx11-6, libxext6, and libxrender1, the RDKit drawing C extension will resolve its dynamic dependencies, rdkit.Chem.PandasTools will import successfully, and notebook 02 will execute without the ImportError, allowing the full test script to complete.",
+        "target_python": null
+      }
+    ]
+  },
+  "candidate": {
+    "python_version": "3.11",
+    "manager": "pip",
+    "rationale": "RDKit's rdkit.Chem.Draw.rdMolDraw2D C extension requires libX11.so.6, libXext.so.6, and libXrender.so.1 at runtime. The python:3.11-slim-bookworm base image does not include these X11 shared libraries. The notebook 02_scaffold_split_with_custom_estimators.ipynb imports rdkit.Chem.PandasTools which transitively loads the drawing module, causing ImportError. Installing the Debian packages libx11-6, libxext6, and libxrender1 provides these required shared objects.",
+    "tool_versions": {
+      "pip": "26.0.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v2",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheel-directory",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==26.0.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "install-x11-runtime-libs",
+        "command": "apt-get update -y && apt-get install -y --no-install-recommends libx11-6 libxext6 libxrender1",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install .[notebooks]",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "PIP_PREFER_BINARY": "1",
+          "PIP_UPLOADED_PRIOR_TO": "2024-11-21T12:30:00Z"
+        },
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt -e .",
+        "cwd": ".",
+        "env": {
+          "PIP_PREFER_BINARY": "1",
+          "PIP_UPLOADED_PRIOR_TO": "2024-11-21T12:30:00Z"
+        }
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '11']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels && /opt/tools/pip/bin/python -m pip wheel --wheel-dir /opt/env-agent-wheels setuptools",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-pyzmq-poll",
+        "command": "# confirmed pyzmq poll repair {\"binding\":\"742ac14f93c5ea475d1c4af232f40879daa17fd6c9817a74bfd869cb0b4521cc\",\"command\":{\"argv\":[\"python\",\"test_extras/test_notebooks/test_notebooks.py\",\"--continue-on-failure\"],\"ci_stage\":\"step-4\",\"cwd\":\"/workspace\",\"python_executable\":\"/opt/venv/bin/python\"},\"installed\":{\"libzmq\":\"4.3.5\",\"prefix\":\"/opt/venv\",\"python\":\"/opt/venv/bin/python\",\"python_version\":\"3.11.18\",\"pyzmq\":\"26.2.0\"},\"layer\":\"run\",\"script\":{\"commands_sha256\":\"b61e4954222fe31861d9227322c29fab2b48313bfa30bb3df776056cc8642dd6\",\"count\":5,\"stage\":\"step-4\",\"workflow_sha256\":\"10a7259e5fbb07c3433141b1859d03588c153fff8d951940eca6d8f341d9bab7\"}}\nset -eu\nhelper=$(mktemp)\ntrap 'rm -f \"$helper\"' EXIT\ncat > \"$helper\" <<'REPO_ENV_PYZMQ'\n\"\"\"Run interpreter-local ZeroMQ controls and provision one confirmed virtual environment.\"\"\"\nimport json\nimport os\nfrom pathlib import Path\nimport platform\nimport re\nimport shutil\nimport signal\nimport subprocess\nimport sys\nimport tempfile\n\n\nPROBE = r'''\nimport json, os, platform, signal, subprocess, sys, time\n\nthreaded = \"\"\"\nimport os, select, signal, threading, time\nready = threading.Event()\ndef wait():\n    if MASK:\n        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTRAP})\n    waiter = select.epoll() if BACKEND == 'epoll' else select.poll()\n    ready.set()\n    waiter.poll()\nthreading.Thread(target=wait, daemon=True).start()\nassert ready.wait(2), 'thread did not start'\ntime.sleep(0.2)\nprint('before_fork', flush=True)\npid = os.fork()\nif pid == 0:\n    os._exit(0)\nassert os.waitpid(pid, 0)[1] == 0\nprint('fork_completed', flush=True)\n\"\"\"\nzmq = \"\"\"\nimport subprocess, sys, zmq\nprint('pyzmq=' + zmq.__version__ + '; libzmq=' + zmq.zmq_version(), flush=True)\ncontext = zmq.Context()\nsocket = context.socket(zmq.REP)\nprint('before_fork', flush=True)\nsubprocess.run([sys.executable, '-I', '-c', 'pass'], check=True, timeout=2)\nprint('fork_completed', flush=True)\nsocket.close(linger=0)\ncontext.term()\n\"\"\"\ncases = [('epoll_unmasked', \"MASK=False; BACKEND='epoll'\\n\" + threaded),\n         ('epoll_sigtrap', \"MASK=True; BACKEND='epoll'\\n\" + threaded),\n         ('poll_sigtrap', \"MASK=True; BACKEND='poll'\\n\" + threaded),\n         ('fork_after_zmq', zmq)]\nrecords = []\nfor name, source in cases:\n    started = time.monotonic()\n    process = subprocess.Popen([sys.executable, '-I', '-c', source],\n        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)\n    timed_out = False\n    try:\n        stdout, stderr = process.communicate(timeout=5)\n    except subprocess.TimeoutExpired:\n        timed_out = True\n        try:\n            os.killpg(process.pid, signal.SIGKILL)\n        except ProcessLookupError:\n            pass\n        stdout, stderr = process.communicate()\n    records.append({'case': name, 'returncode': process.returncode, 'timed_out': timed_out,\n        'duration_seconds': round(time.monotonic() - started, 3),\n        'stdout': stdout[:2000], 'stderr': stderr[:2000],\n        'output_truncated': len(stdout) > 2000 or len(stderr) > 2000})\nprint(json.dumps({'kind': 'process_compatibility', 'python': sys.executable,\n    'python_version': platform.python_version(), 'machine': platform.machine(),\n    'scope': 'isolated_same_image_controls_not_failed_process', 'cases': records}))\n'''\n\n\ndef controls_match(cases, *, repaired=False):\n    if not isinstance(cases, list) or not all(isinstance(case, dict) for case in cases):\n        return False\n    by_name = {case.get('case'): case for case in cases if isinstance(case.get('case'), str)}\n\n    def outcome(name, stalled):\n        case = by_name.get(name, {})\n        lines = str(case.get('stdout', '')).splitlines()\n        return (case.get('output_truncated') is False and 'before_fork' in lines\n                and case.get('timed_out') is stalled and ('fork_completed' in lines) != stalled\n                and case.get('returncode') == (-signal.SIGKILL if stalled else 0))\n    return (len(cases) == len(by_name) == 4 and outcome('epoll_unmasked', False)\n            and outcome('epoll_sigtrap', True) and outcome('poll_sigtrap', False)\n            and outcome('fork_after_zmq', not repaired))\n\n\n# Launch the exact observed interpreter before opening client-side ZeroMQ sockets.\n# A separate process group bounds a deadlocked kernel or client during cleanup.\nKERNEL = r\"\"\"\nfrom jupyter_client import KernelManager\nimport json, re, sys\nmanager = KernelManager(kernel_name='python3')\nmanager.kernel_spec.argv = [sys.executable, '-m', 'ipykernel_launcher', '-f', '{connection_file}']\nmanager.start_kernel()\ntry:\n    client = manager.client()\n    client.start_channels()\n    try:\n        client.wait_for_ready(timeout=15)\n        reply = client.execute_interactive('pass', timeout=10)\n        state = 'ready' if reply['content']['status'] == 'ok' else 'cell_failed'\n    except RuntimeError as exc:\n        if not re.fullmatch(r\"Kernel didn't respond in 15 seconds\", str(exc)) or not manager.is_alive():\n            raise\n        state = 'handshake_timeout'\n    finally:\n        client.stop_channels()\nfinally:\n    manager.shutdown_kernel(now=True)\nprint(json.dumps(state))\n\"\"\"\n\n\ndef kernel_state():\n    process = subprocess.Popen([sys.executable, '-I', '-c', KERNEL], stdout=subprocess.PIPE,\n                               text=True, start_new_session=True)\n    try:\n        stdout, _ = process.communicate(timeout=40)\n    except subprocess.TimeoutExpired:\n        os.killpg(process.pid, signal.SIGKILL)\n        process.communicate()\n        return 'inconclusive'\n    return json.loads(stdout) if process.returncode == 0 else 'inconclusive'\n\n\ndef identity():\n    from importlib import import_module\n    zmq = import_module('zmq')\n    try:\n        from importlib import metadata\n    except ImportError:\n        import importlib_metadata as metadata\n    prefix = Path(sys.prefix).resolve()\n    dist = metadata.distribution('pyzmq')\n    if (prefix == Path(sys.base_prefix).resolve() or Path(sys.prefix) != prefix\n            or Path(sys.executable).parent.parent != prefix\n            or prefix not in Path(dist.locate_file('')).resolve().parents\n            or prefix not in Path(zmq.__file__).resolve().parents\n            or zmq.__version__ != dist.version):\n        raise ValueError('PyZMQ must belong to the observed virtual environment')\n    return dict(python=sys.executable, prefix=sys.prefix, python_version=platform.python_version(),\n                pyzmq=dist.version, libzmq=zmq.zmq_version())\n\n\ndef diagnose(*, repaired=False):\n    result = json.loads(subprocess.check_output([sys.executable, '-I', '-c', PROBE], text=True))\n    result['rosetta'] = any(line.split()[-1].endswith('/rosetta/rosetta')\n                            for line in Path('/proc/self/maps').read_text().splitlines())\n    if result['rosetta'] and controls_match(result['cases'], repaired=repaired):\n        result['installed'] = identity()\n        result['kernel'] = kernel_state()\n    return result\n\n\ndef require_signature(expected, *, repaired=False):\n    observed = diagnose(repaired=repaired)\n    if (observed.get('installed') != expected\n            or observed.get('kernel') != ('ready' if repaired else 'handshake_timeout')):\n        raise RuntimeError('Owner, ZeroMQ controls or kernel handshake differ: ' + json.dumps(observed))\n    print(json.dumps({'installed': expected, 'kernel': observed['kernel']}), flush=True)\n\n\ndef rebuild(expected, binding):\n    if identity() != expected or not re.fullmatch(r'[a-f0-9]{64}', binding):\n        raise ValueError('Stale candidate or installed package identity')\n    require_signature(expected)\n    # Keep pip, CMake and PEP 517 caches out of shared mounts. Save the finished\n    # wheel privately so a sealed replay consumes the same bytes and origin.\n    private = Path('/opt/env-agent-private/pyzmq') / binding\n    with tempfile.TemporaryDirectory(dir='/tmp') as tmp:\n        env = dict(os.environ, PIP_NO_CACHE_DIR='1', XDG_CACHE_HOME=tmp,\n                   PIP_CACHE_DIR=tmp, CMAKE_ARGS=(os.environ.get('CMAKE_ARGS', '') + ' -DPOLLER=poll').strip(),\n                   ZMQ_PREFIX='bundled')\n        if ('ZMQ_PREFIX' in os.environ or re.search(r'(?:-D|\\b)POLLER\\b', os.environ.get('CMAKE_ARGS', ''))):\n            raise ValueError('Existing ZeroMQ build policy must be preserved')\n        tool = Path('/opt/tools/pip/bin/python')\n        pip = ([str(tool), '-I', '-m', 'pip', '--python', sys.executable] if tool.is_file()\n               else [sys.executable, '-I', '-m', 'pip'])\n        pip.extend(['--disable-pip-version-check', '--no-cache-dir'])\n        private.mkdir(parents=True, exist_ok=True)\n        frozen = Path('/opt/env-agent-inputs/pyzmq-private') / binding\n        if frozen.is_dir():\n            wheel, = frozen.glob('*.whl')\n            shutil.copy2(wheel, private / wheel.name)\n        else:\n            if not all(shutil.which(tool) for tool in ('cc', 'c++', 'make')):\n                subprocess.run(['apt-get', 'update'], check=True)\n                subprocess.run(['apt-get', 'install', '-y', '--no-install-recommends', 'build-essential'],\n                               check=True, env=dict(env, DEBIAN_FRONTEND='noninteractive'))\n            build = [*pip, 'wheel', '-v', '--no-deps', '--no-binary=pyzmq',\n                     '--wheel-dir', tmp, 'pyzmq==' + expected['pyzmq']]\n            def build_wheel(build_env):\n                return subprocess.run(build, env=build_env, stdout=subprocess.PIPE,\n                                      stderr=subprocess.STDOUT, text=True)\n            result = build_wheel(env)\n            if (result.returncode and 'Use build.targets instead of cmake.targets for scikit-build-core >= 0.10'\n                    in result.stdout and 'SKBUILD_MINIMUM_VERSION' not in env):\n                # The sdist used the pre-0.10 name. Request the backend's own\n                # backwards-compatible defaults only for this PEP 517 build.\n                env['SKBUILD_MINIMUM_VERSION'] = '0.9'\n                result = build_wheel(env)\n            if (result.returncode and 'Compatibility with CMake < 3.5 has been removed' in result.stdout\n                    and '-DCMAKE_POLICY_VERSION_MINIMUM=3.5' in result.stdout\n                    and 'CMAKE_POLICY_VERSION_MINIMUM' not in env['CMAKE_ARGS']):\n                env['CMAKE_ARGS'] += ' -DCMAKE_POLICY_VERSION_MINIMUM=3.5'\n                result = build_wheel(env)\n            if result.returncode or not re.search(r'Using polling method in I/O threads:\\s*poll\\s*$',\n                                                  result.stdout, re.MULTILINE):\n                raise RuntimeError('Source build did not confirm libzmq POLLER=poll\\n' + result.stdout[-6000:])\n            print('Verified libzmq build output: Using polling method in I/O threads: poll', flush=True)\n            wheel, = Path(tmp).glob('pyzmq-*.whl')\n            shutil.copy2(wheel, private / wheel.name)\n        wheel, = private.glob('*.whl')\n        subprocess.run([*pip, '--isolated', 'install', '--no-index', '--no-deps', '--force-reinstall',\n                        '--prefix', expected['prefix'], '--root', '/', str(wheel)],\n                       env=env, check=True)\n\ncontract = json.loads(sys.argv[2])\nif sys.argv[1] == 'build':\n    rebuild(contract['installed'], contract['binding'])\nelse:\n    require_signature(contract['installed'], repaired=True)\nREPO_ENV_PYZMQ\n/opt/venv/bin/python -I \"$helper\" build '{\"binding\":\"742ac14f93c5ea475d1c4af232f40879daa17fd6c9817a74bfd869cb0b4521cc\",\"command\":{\"argv\":[\"python\",\"test_extras/test_notebooks/test_notebooks.py\",\"--continue-on-failure\"],\"ci_stage\":\"step-4\",\"cwd\":\"/workspace\",\"python_executable\":\"/opt/venv/bin/python\"},\"installed\":{\"libzmq\":\"4.3.5\",\"prefix\":\"/opt/venv\",\"python\":\"/opt/venv/bin/python\",\"python_version\":\"3.11.18\",\"pyzmq\":\"26.2.0\"},\"layer\":\"run\",\"script\":{\"commands_sha256\":\"b61e4954222fe31861d9227322c29fab2b48313bfa30bb3df776056cc8642dd6\",\"count\":5,\"stage\":\"step-4\",\"workflow_sha256\":\"10a7259e5fbb07c3433141b1859d03588c153fff8d951940eca6d8f341d9bab7\"}}'\n/opt/venv/bin/python -I \"$helper\" verify '{\"binding\":\"742ac14f93c5ea475d1c4af232f40879daa17fd6c9817a74bfd869cb0b4521cc\",\"command\":{\"argv\":[\"python\",\"test_extras/test_notebooks/test_notebooks.py\",\"--continue-on-failure\"],\"ci_stage\":\"step-4\",\"cwd\":\"/workspace\",\"python_executable\":\"/opt/venv/bin/python\"},\"installed\":{\"libzmq\":\"4.3.5\",\"prefix\":\"/opt/venv\",\"python\":\"/opt/venv/bin/python\",\"python_version\":\"3.11.18\",\"pyzmq\":\"26.2.0\"},\"layer\":\"run\",\"script\":{\"commands_sha256\":\"b61e4954222fe31861d9227322c29fab2b48313bfa30bb3df776056cc8642dd6\",\"count\":5,\"stage\":\"step-4\",\"workflow_sha256\":\"10a7259e5fbb07c3433141b1859d03588c153fff8d951940eca6d8f341d9bab7\"}}'",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [],
+      "imports": [],
+      "runner": "command",
+      "command": "/usr/local/bin/python /opt/env-agent/probe.py script-workflow --spec '{\"file\":\".github/workflows/linting.yml\",\"job\":\"test_notebooks\",\"protocol\":\"ci_script_workflow\",\"schema_version\":1,\"sources\":{\".github/workflows/linting.yml\":\"4681e0ddaaeff7f1c53ba0979efaa4df73aa315d2e78a81a7987a540ed57ccd2\",\"test_extras/test_notebooks/test_notebooks.py\":\"85732da817aecfd550526443e563063b77038c43caec86fee9879c072fb21bb7\"},\"stages\":[{\"ci_step_index\":4,\"command\":\"python test_extras/test_notebooks/test_notebooks.py  --continue-on-failure\",\"cwd\":\".\",\"env\":{\"CI\":\"true\",\"GITHUB_ACTIONS\":\"true\"},\"id\":\"step-4\",\"name\":\"Run unit-tests for notebooks\",\"scripts\":[{\"cwd\":\".\",\"env\":{\"CI\":\"true\",\"GITHUB_ACTIONS\":\"true\"},\"path\":\"test_extras/test_notebooks/test_notebooks.py\",\"python\":[\"python\"]}],\"shell\":\"bash\"}]}'",
+      "per_test_timeout": 300,
+      "env": {},
+      "services": []
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/linting.yml: /usr/local/bin/python /opt/env-agent/probe.py script-workflow --spec '{\"file\":\".github/workflows/linting.yml\",\"job\":\"test_notebooks\",\"protocol\":\"ci_script_workflow\",\"schema_version\":1,\"sources\":{\".github/workflows/linting.yml\":\"4681e0ddaaeff7f1c53ba0979efaa4df73aa315d2e78a81a7987a540ed57ccd2\",\"test_extras/test_notebooks/test_notebooks.py\":\"85732da817aecfd550526443e563063b77038c43caec86fee9879c072fb21bb7\"},\"stages\":[{\"ci_step_index\":4,\"command\":\"python test_extras/test_notebooks/test_notebooks.py  --continue-on-failure\",\"cwd\":\".\",\"env\":{\"CI\":\"true\",\"GITHUB_ACTIONS\":\"true\"},\"id\":\"step-4\",\"name\":\"Run unit-tests for notebooks\",\"scripts\":[{\"cwd\":\".\",\"env\":{\"CI\":\"true\",\"GITHUB_ACTIONS\":\"true\"},\"path\":\"test_extras/test_notebooks/test_notebooks.py\",\"python\":[\"python\"]}],\"shell\":\"bash\"}]}'"
+    ]
+  },
+  "review": {
+    "review_id": "380c0dbe44aebf7885cadf1143332a53b66918829b5821f0a6ce9c397ee8849b",
+    "status": "experiment",
+    "reviewed_claims": [
+      "proposal.rationale",
+      "proposal.behavior_reviews[0].hypothesis",
+      "proposal.behavior_reviews[0].prediction"
+    ],
+    "reviewed_actions": [
+      "step:install-x11-runtime-libs",
+      "step_order"
+    ],
+    "issues": [
+      {
+        "claim": "proposal.behavior_reviews[0].prediction",
+        "quote": "the full test script to complete",
+        "action": "step:install-x11-runtime-libs",
+        "reason": "The prediction that the full test script will complete is unverified; the library_closure confirms three missing SONAMEs for rdMolDraw2D.so but subsequent notebook cells may encounter additional runtime errors independent of X11 libraries."
+      }
+    ],
+    "experiment": {
+      "prediction": "After installing libx11-6, libxext6, and libxrender1, the dynamic linker will resolve all three shared objects required by rdkit/Chem/Draw/rdMolDraw2D.so, allowing the import chain from rdkit.Chem.PandasTools to succeed and notebook 02 to pass the cell at line 11 without ImportError. Remaining uncertainty: other notebooks in the CI step-4 sequence or later cells in notebook 02 may still fail for unrelated reasons.",
+      "validation": "original_full_suite"
+    },
+    "configuration_intervention": {
+      "status": "supported",
+      "action": "step:install-x11-runtime-libs",
+      "failure_ref": "run:0",
+      "evidence_quote": "ImportError: libXrender.so.1: cannot open shared object file: No such file or directory",
+      "mechanism": "The RDKit C extension module rdMolDraw2D.so is dynamically linked against libX11.so.6, libXext.so.6, and libXrender.so.1. The library_closure evidence confirms the loader reports all three as 'not found' in the container. The apt-get install of libx11-6, libxext6, libxrender1 places these shared objects under /usr/lib/x86_64-linux-gnu in the default ldconfig path, satisfying the DT_NEEDED entries before the Python interpreter calls dlopen on the extension.",
+      "prediction": "The unchanged CI step-4 script will import rdkit.Chem.PandasTools without ImportError when executing notebook 02_scaffold_split_with_custom_estimators.ipynb, resolving the terminal CellExecutionError observed in run:0."
+    }
+  },
+  "review_id": "380c0dbe44aebf7885cadf1143332a53b66918829b5821f0a6ce9c397ee8849b",
+  "correction": {
+    "path": "/configuration_intervention/evidence_quote",
+    "failure": "non_exact_failure_quote",
+    "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+    "failure_ref": "run:0",
+    "exact_texts": [
+      "Error executing notebooks/02_scaffold_split_with_custom_estimators.ipynb. Error code: 1",
+      "[NbConvertApp] Converting notebook notebooks/02_scaffold_split_with_custom_estimators.ipynb to notebook",
+      "Traceback (most recent call last):"
+    ],
+    "errors": [
+      {
+        "path": "/configuration_intervention/evidence_quote",
+        "failure": "non_exact_failure_quote",
+        "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+        "failure_ref": "run:0",
+        "exact_texts": [
+          "Error executing notebooks/02_scaffold_split_with_custom_estimators.ipynb. Error code: 1",
+          "[NbConvertApp] Converting notebook notebooks/02_scaffold_split_with_custom_estimators.ipynb to notebook",
+          "Traceback (most recent call last):"
+        ]
+      }
+    ],
+    "review_id": "380c0dbe44aebf7885cadf1143332a53b66918829b5821f0a6ce9c397ee8849b",
+    "required_provider_obligation_ids": [],
+    "required_branch_record_ids": [],
+    "allowed_changed_actions": [
+      "step:install-x11-runtime-libs",
+      "step_order"
+    ],
+    "allowed_retained_preparation_actions": [
+      "retained:bootstrap-pip",
+      "retained:configure-debian-https",
+      "retained:controller-artifact-tools",
+      "retained:create-project-env",
+      "retained:prepare-build-wheel-directory",
+      "retained:prepare-native-build-prerequisites"
+    ],
+    "staged_import_groups": {},
+    "preparation_continuity": [],
+    "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+  },
+  "recovery": {
+    "binding": {
+      "base_plan_sha256": "641b692b77ac85852c15faa6f6602a2b4412d885ce8f5f66e4d725f12801169e",
+      "candidate_plan_sha256": "b0438073dc6743ebd8f396616b589b3d62271b3464432bd332f4b9aa7d09a3c1",
+      "proposal_sha256": "e69c85c65fee66f97cc2e18bd757ed7b0fd5afa070be25e3731ff025588336d8"
+    },
+    "attempts": 1,
+    "status": "correcting",
+    "draft": {
+      "review_id": "380c0dbe44aebf7885cadf1143332a53b66918829b5821f0a6ce9c397ee8849b",
+      "status": "experiment",
+      "reviewed_claims": [
+        "proposal.rationale",
+        "proposal.behavior_reviews[0].hypothesis",
+        "proposal.behavior_reviews[0].prediction"
+      ],
+      "reviewed_actions": [
+        "step:install-x11-runtime-libs",
+        "step_order"
+      ],
+      "issues": [
+        {
+          "claim": "proposal.behavior_reviews[0].prediction",
+          "quote": "the full test script to complete",
+          "action": "step:install-x11-runtime-libs",
+          "reason": "The prediction that the full test script will complete is unverified; the library_closure confirms three missing SONAMEs for rdMolDraw2D.so but subsequent notebook cells may encounter additional runtime errors independent of X11 libraries."
+        }
+      ],
+      "experiment": {
+        "prediction": "After installing libx11-6, libxext6, and libxrender1, the dynamic linker will resolve all three shared objects required by rdkit/Chem/Draw/rdMolDraw2D.so, allowing the import chain from rdkit.Chem.PandasTools to succeed and notebook 02 to pass the cell at line 11 without ImportError. Remaining uncertainty: other notebooks in the CI step-4 sequence or later cells in notebook 02 may still fail for unrelated reasons.",
+        "validation": "original_full_suite"
+      },
+      "configuration_intervention": {
+        "status": "supported",
+        "action": "step:install-x11-runtime-libs",
+        "failure_ref": "run:0",
+        "evidence_quote": "ImportError: libXrender.so.1: cannot open shared object file: No such file or directory",
+        "mechanism": "The RDKit C extension module rdMolDraw2D.so is dynamically linked against libX11.so.6, libXext.so.6, and libXrender.so.1. The library_closure evidence confirms the loader reports all three as 'not found' in the container. The apt-get install of libx11-6, libxext6, libxrender1 places these shared objects under /usr/lib/x86_64-linux-gnu in the default ldconfig path, satisfying the DT_NEEDED entries before the Python interpreter calls dlopen on the extension.",
+        "prediction": "The unchanged CI step-4 script will import rdkit.Chem.PandasTools without ImportError when executing notebook 02_scaffold_split_with_custom_estimators.ipynb, resolving the terminal CellExecutionError observed in run:0."
+      }
+    },
+    "correction": {
+      "path": "/configuration_intervention/evidence_quote",
+      "failure": "non_exact_failure_quote",
+      "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+      "failure_ref": "run:0",
+      "exact_texts": [
+        "Error executing notebooks/02_scaffold_split_with_custom_estimators.ipynb. Error code: 1",
+        "[NbConvertApp] Converting notebook notebooks/02_scaffold_split_with_custom_estimators.ipynb to notebook",
+        "Traceback (most recent call last):"
+      ],
+      "errors": [
+        {
+          "path": "/configuration_intervention/evidence_quote",
+          "failure": "non_exact_failure_quote",
+          "message": "Configuration intervention requires exact observed evidence, mechanism and prediction",
+          "failure_ref": "run:0",
+          "exact_texts": [
+            "Error executing notebooks/02_scaffold_split_with_custom_estimators.ipynb. Error code: 1",
+            "[NbConvertApp] Converting notebook notebooks/02_scaffold_split_with_custom_estimators.ipynb to notebook",
+            "Traceback (most recent call last):"
+          ]
+        }
+      ],
+      "review_id": "380c0dbe44aebf7885cadf1143332a53b66918829b5821f0a6ce9c397ee8849b",
+      "required_provider_obligation_ids": [],
+      "required_branch_record_ids": [],
+      "allowed_changed_actions": [
+        "step:install-x11-runtime-libs",
+        "step_order"
+      ],
+      "allowed_retained_preparation_actions": [
+        "retained:bootstrap-pip",
+        "retained:configure-debian-https",
+        "retained:controller-artifact-tools",
+        "retained:create-project-env",
+        "retained:prepare-build-wheel-directory",
+        "retained:prepare-native-build-prerequisites"
+      ],
+      "staged_import_groups": {},
+      "preparation_continuity": [],
+      "instruction": "Correct every listed JSON Pointer path in the SAME review. Preserve valid findings and citations; use review_patch to avoid rewriting unchanged IDs. Do not guess an obligation, drop unresolved branches, promote a trigger receipt to provider evidence or change commands. Use the stated branch citation requirements, including the retained-step and verified-import alternative. Keep deferred imports explicit and unresolved."
+    },
+    "protocol_error": "configuration_intervention: Configuration intervention requires exact observed evidence, mechanism and prediction",
+    "history": [
+      {
+        "attempt": 1,
+        "review_id": "380c0dbe44aebf7885cadf1143332a53b66918829b5821f0a6ce9c397ee8849b",
+        "error": "configuration_intervention: Configuration intervention requires exact observed evidence, mechanism and prediction",
+        "paths": [
+          "/configuration_intervention/evidence_quote"
+        ]
+      }
+    ],
+    "review_id": "380c0dbe44aebf7885cadf1143332a53b66918829b5821f0a6ce9c397ee8849b",
+    "mandatory": true
+  },
+  "status": "unexecuted_review_protocol_failure"
+}

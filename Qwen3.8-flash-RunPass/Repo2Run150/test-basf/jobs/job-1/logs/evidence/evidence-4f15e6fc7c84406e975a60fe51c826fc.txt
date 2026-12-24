@@ -1,0 +1,312 @@
+{
+  "previous_candidate_plan_sha256": "c38c8a5bfd7a9c8fca954497c8dd724182ef98654fb13b7dded7c773b24ca52b",
+  "current_candidate_plan_sha256": "641b692b77ac85852c15faa6f6602a2b4412d885ce8f5f66e4d725f12801169e",
+  "changes": {
+    "python_before": "3.11",
+    "python_after": "3.11",
+    "manager_before": "pip",
+    "manager_after": "pip",
+    "steps": [
+      {
+        "id": "controller-pyzmq-poll",
+        "command": "# confirmed pyzmq poll repair {\"binding\":\"742ac14f93c5ea475d1c4af232f40879daa17fd6c9817a74bfd869cb0b4521cc\",\"command\":{\"argv\":[\"python\",\"test_extras/test_notebooks/test_notebooks.py\",\"--continue-on-failure\"],\"ci_stage\":\"step-4\",\"cwd\":\"/workspace\",\"python_executable\":\"/opt/venv/bin/python\"},\"installed\":{\"libzmq\":\"4.3.5\",\"prefix\":\"/opt/venv\",\"python\":\"/opt/venv/bin/python\",\"python_version\":\"3.11.18\",\"pyzmq\":\"26.2.0\"},\"layer\":\"run\",\"script\":{\"commands_sha256\":\"b61e4954222fe31861d9227322c29fab2b48313bfa30bb3df776056cc8642dd6\",\"count\":5,\"stage\":\"step-4\",\"workflow_sha256\":\"10a7259e5fbb07c3433141b1859d03588c153fff8d951940eca6d8f341d9bab7\"}}\nset -eu\nhelper=$(mktemp)\ntrap 'rm -f \"$helper\"' EXIT\ncat > \"$helper\" <<'REPO_ENV_PYZMQ'\n\"\"\"Run interpreter-local ZeroMQ controls and provision one confirmed virtual environment.\"\"\"\nimport json\nimport os\nfrom pathlib import Path\nimport platform\nimport re\nimport shutil\nimport signal\nimport subprocess\nimport sys\nimport tempfile\n\n\nPROBE = r'''\nimport json, os, platform, signal, subprocess, sys, time\n\nthreaded = \"\"\"\nimport os, select, signal, threading, time\nready = threading.Event()\ndef wait():\n    if MASK:\n        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTRAP})\n    waiter = select.epoll() if BACKEND == 'epoll' else select.poll()\n    ready.set()\n    waiter.poll()\nthreading.Thread(target=wait, daemon=True).start()\nassert ready.wait(2), 'thread did not start'\ntime.sleep(0.2)\nprint('before_fork', flush=True)\npid = os.fork()\nif pid == 0:\n    os._exit(0)\nassert os.waitpid(pid, 0)[1] == 0\nprint('fork_completed', flush=True)\n\"\"\"\nzmq = \"\"\"\nimport subprocess, sys, zmq\nprint('pyzmq=' + zmq.__version__ + '; libzmq=' + zmq.zmq_version(), flush=True)\ncontext = zmq.Context()\nsocket = context.socket(zmq.REP)\nprint('before_fork', flush=True)\nsubprocess.run([sys.executable, '-I', '-c', 'pass'], check=True, timeout=2)\nprint('fork_completed', flush=True)\nsocket.close(linger=0)\ncontext.term()\n\"\"\"\ncases = [('epoll_unmasked', \"MASK=False; BACKEND='epoll'\\n\" + threaded),\n         ('epoll_sigtrap', \"MASK=True; BACKEND='epoll'\\n\" + threaded),\n         ('poll_sigtrap', \"MASK=True; BACKEND='poll'\\n\" + threaded),\n         ('fork_after_zmq', zmq)]\nrecords = []\nfor name, source in cases:\n    started = time.monotonic()\n    process = subprocess.Popen([sys.executable, '-I', '-c', source],\n        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)\n    timed_out = False\n    try:\n        stdout, stderr = process.communicate(timeout=5)\n    except subprocess.TimeoutExpired:\n        timed_out = True\n        try:\n            os.killpg(process.pid, signal.SIGKILL)\n        except ProcessLookupError:\n            pass\n        stdout, stderr = process.communicate()\n    records.append({'case': name, 'returncode': process.returncode, 'timed_out': timed_out,\n        'duration_seconds': round(time.monotonic() - started, 3),\n        'stdout': stdout[:2000], 'stderr': stderr[:2000],\n        'output_truncated': len(stdout) > 2000 or len(stderr) > 2000})\nprint(json.dumps({'kind': 'process_compatibility', 'python': sys.executable,\n    'python_version': platform.python_version(), 'machine': platform.machine(),\n    'scope': 'isolated_same_image_controls_not_failed_process', 'cases': records}))\n'''\n\n\ndef controls_match(cases, *, repaired=False):\n    if not isinstance(cases, list) or not all(isinstance(case, dict) for case in cases):\n        return False\n    by_name = {case.get('case'): case for case in cases if isinstance(case.get('case'), str)}\n\n    def outcome(name, stalled):\n        case = by_name.get(name, {})\n        lines = str(case.get('stdout', '')).splitlines()\n        return (case.get('output_truncated') is False and 'before_fork' in lines\n                and case.get('timed_out') is stalled and ('fork_completed' in lines) != stalled\n                and case.get('returncode') == (-signal.SIGKILL if stalled else 0))\n    return (len(cases) == len(by_name) == 4 and outcome('epoll_unmasked', False)\n            and outcome('epoll_sigtrap', True) and outcome('poll_sigtrap', False)\n            and outcome('fork_after_zmq', not repaired))\n\n\n# Launch the exact observed interpreter before opening client-side ZeroMQ sockets.\n# A separate process group bounds a deadlocked kernel or client during cleanup.\nKERNEL = r\"\"\"\nfrom jupyter_client import KernelManager\nimport json, re, sys\nmanager = KernelManager(kernel_name='python3')\nmanager.kernel_spec.argv = [sys.executable, '-m', 'ipykernel_launcher', '-f', '{connection_file}']\nmanager.start_kernel()\ntry:\n    client = manager.client()\n    client.start_channels()\n    try:\n        client.wait_for_ready(timeout=15)\n        reply = client.execute_interactive('pass', timeout=10)\n        state = 'ready' if reply['content']['status'] == 'ok' else 'cell_failed'\n    except RuntimeError as exc:\n        if not re.fullmatch(r\"Kernel didn't respond in 15 seconds\", str(exc)) or not manager.is_alive():\n            raise\n        state = 'handshake_timeout'\n    finally:\n        client.stop_channels()\nfinally:\n    manager.shutdown_kernel(now=True)\nprint(json.dumps(state))\n\"\"\"\n\n\ndef kernel_state():\n    process = subprocess.Popen([sys.executable, '-I', '-c', KERNEL], stdout=subprocess.PIPE,\n                               text=True, start_new_session=True)\n    try:\n        stdout, _ = process.communicate(timeout=40)\n    except subprocess.TimeoutExpired:\n        os.killpg(process.pid, signal.SIGKILL)\n        process.communicate()\n        return 'inconclusive'\n    return json.loads(stdout) if process.returncode == 0 else 'inconclusive'\n\n\ndef identity():\n    from importlib import import_module\n    zmq = import_module('zmq')\n    try:\n        from importlib import metadata\n    except ImportError:\n        import importlib_metadata as metadata\n    prefix = Path(sys.prefix).resolve()\n    dist = metadata.distribution('pyzmq')\n    if (prefix == Path(sys.base_prefix).resolve() or Path(sys.prefix) != prefix\n            or Path(sys.executable).parent.parent != prefix\n            or prefix not in Path(dist.locate_file('')).resolve().parents\n            or prefix not in Path(zmq.__file__).resolve().parents\n            or zmq.__version__ != dist.version):\n        raise ValueError('PyZMQ must belong to the observed virtual environment')\n    return dict(python=sys.executable, prefix=sys.prefix, python_version=platform.python_version(),\n                pyzmq=dist.version, libzmq=zmq.zmq_version())\n\n\ndef diagnose(*, repaired=False):\n    result = json.loads(subprocess.check_output([sys.executable, '-I', '-c', PROBE], text=True))\n    result['rosetta'] = any(line.split()[-1].endswith('/rosetta/rosetta')\n                            for line in Path('/proc/self/maps').read_text().splitlines())\n    if result['rosetta'] and controls_match(result['cases'], repaired=repaired):\n        result['installed'] = identity()\n        result['kernel'] = kernel_state()\n    return result\n\n\ndef require_signature(expected, *, repaired=False):\n    observed = diagnose(repaired=repaired)\n    if (observed.get('installed') != expected\n            or observed.get('kernel') != ('ready' if repaired else 'handshake_timeout')):\n        raise RuntimeError('Owner, ZeroMQ controls or kernel handshake differ: ' + json.dumps(observed))\n    print(json.dumps({'installed': expected, 'kernel': observed['kernel']}), flush=True)\n\n\ndef rebuild(expected, binding):\n    if identity() != expected or not re.fullmatch(r'[a-f0-9]{64}', binding):\n        raise ValueError('Stale candidate or installed package identity')\n    require_signature(expected)\n    # Keep pip, CMake and PEP 517 caches out of shared mounts. Save the finished\n    # wheel privately so a sealed replay consumes the same bytes and origin.\n    private = Path('/opt/env-agent-private/pyzmq') / binding\n    with tempfile.TemporaryDirectory(dir='/tmp') as tmp:\n        env = dict(os.environ, PIP_NO_CACHE_DIR='1', XDG_CACHE_HOME=tmp,\n                   PIP_CACHE_DIR=tmp, CMAKE_ARGS=(os.environ.get('CMAKE_ARGS', '') + ' -DPOLLER=poll').strip(),\n                   ZMQ_PREFIX='bundled')\n        if ('ZMQ_PREFIX' in os.environ or re.search(r'(?:-D|\\b)POLLER\\b', os.environ.get('CMAKE_ARGS', ''))):\n            raise ValueError('Existing ZeroMQ build policy must be preserved')\n        tool = Path('/opt/tools/pip/bin/python')\n        pip = ([str(tool), '-I', '-m', 'pip', '--python', sys.executable] if tool.is_file()\n               else [sys.executable, '-I', '-m', 'pip'])\n        pip.extend(['--disable-pip-version-check', '--no-cache-dir'])\n        private.mkdir(parents=True, exist_ok=True)\n        frozen = Path('/opt/env-agent-inputs/pyzmq-private') / binding\n        if frozen.is_dir():\n            wheel, = frozen.glob('*.whl')\n            shutil.copy2(wheel, private / wheel.name)\n        else:\n            if not all(shutil.which(tool) for tool in ('cc', 'c++', 'make')):\n                subprocess.run(['apt-get', 'update'], check=True)\n                subprocess.run(['apt-get', 'install', '-y', '--no-install-recommends', 'build-essential'],\n                               check=True, env=dict(env, DEBIAN_FRONTEND='noninteractive'))\n            build = [*pip, 'wheel', '-v', '--no-deps', '--no-binary=pyzmq',\n                     '--wheel-dir', tmp, 'pyzmq==' + expected['pyzmq']]\n            def build_wheel(build_env):\n                return subprocess.run(build, env=build_env, stdout=subprocess.PIPE,\n                                      stderr=subprocess.STDOUT, text=True)\n            result = build_wheel(env)\n            if (result.returncode and 'Use build.targets instead of cmake.targets for scikit-build-core >= 0.10'\n                    in result.stdout and 'SKBUILD_MINIMUM_VERSION' not in env):\n                # The sdist used the pre-0.10 name. Request the backend's own\n                # backwards-compatible defaults only for this PEP 517 build.\n                env['SKBUILD_MINIMUM_VERSION'] = '0.9'\n                result = build_wheel(env)\n            if (result.returncode and 'Compatibility with CMake < 3.5 has been removed' in result.stdout\n                    and '-DCMAKE_POLICY_VERSION_MINIMUM=3.5' in result.stdout\n                    and 'CMAKE_POLICY_VERSION_MINIMUM' not in env['CMAKE_ARGS']):\n                env['CMAKE_ARGS'] += ' -DCMAKE_POLICY_VERSION_MINIMUM=3.5'\n                result = build_wheel(env)\n            if result.returncode or not re.search(r'Using polling method in I/O threads:\\s*poll\\s*$',\n                                                  result.stdout, re.MULTILINE):\n                raise RuntimeError('Source build did not confirm libzmq POLLER=poll\\n' + result.stdout[-6000:])\n            print('Verified libzmq build output: Using polling method in I/O threads: poll', flush=True)\n            wheel, = Path(tmp).glob('pyzmq-*.whl')\n            shutil.copy2(wheel, private / wheel.name)\n        wheel, = private.glob('*.whl')\n        subprocess.run([*pip, '--isolated', 'install', '--no-index', '--no-deps', '--force-reinstall',\n                        '--prefix', expected['prefix'], '--root', '/', str(wheel)],\n                       env=env, check=True)\n\ncontract = json.loads(sys.argv[2])\nif sys.argv[1] == 'build':\n    rebuild(contract['installed'], contract['binding'])\nelse:\n    require_signature(contract['installed'], repaired=True)\nREPO_ENV_PYZMQ\n/opt/venv/bin/python -I \"$helper\" build '{\"binding\":\"742ac14f93c5ea475d1c4af232f40879daa17fd6c9817a74bfd869cb0b4521cc\",\"command\":{\"argv\":[\"python\",\"test_extras/test_notebooks/test_notebooks.py\",\"--continue-on-failure\"],\"ci_stage\":\"step-4\",\"cwd\":\"/workspace\",\"python_executable\":\"/opt/venv/bin/python\"},\"installed\":{\"libzmq\":\"4.3.5\",\"prefix\":\"/opt/venv\",\"python\":\"/opt/venv/bin/python\",\"python_version\":\"3.11.18\",\"pyzmq\":\"26.2.0\"},\"layer\":\"run\",\"script\":{\"commands_sha256\":\"b61e4954222fe31861d9227322c29fab2b48313bfa30bb3df776056cc8642dd6\",\"count\":5,\"stage\":\"step-4\",\"workflow_sha256\":\"10a7259e5fbb07c3433141b1859d03588c153fff8d951940eca6d8f341d9bab7\"}}'\n/opt/venv/bin/python -I \"$helper\" verify '{\"binding\":\"742ac14f93c5ea475d1c4af232f40879daa17fd6c9817a74bfd869cb0b4521cc\",\"command\":{\"argv\":[\"python\",\"test_extras/test_notebooks/test_notebooks.py\",\"--continue-on-failure\"],\"ci_stage\":\"step-4\",\"cwd\":\"/workspace\",\"python_executable\":\"/opt/venv/bin/python\"},\"installed\":{\"libzmq\":\"4.3.5\",\"prefix\":\"/opt/venv\",\"python\":\"/opt/venv/bin/python\",\"python_version\":\"3.11.18\",\"pyzmq\":\"26.2.0\"},\"layer\":\"run\",\"script\":{\"commands_sha256\":\"b61e4954222fe31861d9227322c29fab2b48313bfa30bb3df776056cc8642dd6\",\"count\":5,\"stage\":\"step-4\",\"workflow_sha256\":\"10a7259e5fbb07c3433141b1859d03588c153fff8d951940eca6d8f341d9bab7\"}}'",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "removed_steps": [],
+    "env_updates": {},
+    "test_env_updates": {},
+    "native_dependencies": [],
+    "test_runtime_updates": {}
+  },
+  "previous_outcome": {
+    "stage": "verification",
+    "completed_steps": 11,
+    "verdict": {
+      "env_status": "unknown",
+      "test_status": "failed",
+      "import_status": "passed",
+      "collection_status": "passed",
+      "categories": [
+        "incomplete_test_run",
+        "native_command_failure",
+        "unclassified_failure"
+      ]
+    },
+    "layers": {
+      "imports": {},
+      "collect": {
+        "returncode": 0,
+        "report_available": true,
+        "report_complete": true,
+        "collected": 1,
+        "completed": 0,
+        "passed": 0,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "selection_sha256": "d6fb08d0448421cdace096a0e2f16875663f514e6688de053642648f86f07d6c"
+      },
+      "run": {
+        "returncode": 1,
+        "report_available": true,
+        "report_complete": false,
+        "collected": 1,
+        "completed": 1,
+        "passed": 0,
+        "failed": 1,
+        "errors": 0,
+        "skipped": 0,
+        "timed_out": false,
+        "selection_sha256": "d6fb08d0448421cdace096a0e2f16875663f514e6688de053642648f86f07d6c"
+      }
+    }
+  },
+  "current_outcome": {
+    "stage": "verification",
+    "completed_steps": 12,
+    "verdict": {
+      "env_status": "broken",
+      "test_status": "failed",
+      "import_status": "passed",
+      "collection_status": "passed",
+      "categories": [
+        "dynamic_library",
+        "incomplete_test_run",
+        "native_command_failure"
+      ]
+    },
+    "layers": {
+      "imports": {},
+      "collect": {
+        "returncode": 0,
+        "report_available": true,
+        "report_complete": true,
+        "collected": 1,
+        "completed": 0,
+        "passed": 0,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "selection_sha256": "d6fb08d0448421cdace096a0e2f16875663f514e6688de053642648f86f07d6c"
+      },
+      "run": {
+        "returncode": 1,
+        "report_available": true,
+        "report_complete": false,
+        "collected": 1,
+        "completed": 1,
+        "passed": 0,
+        "failed": 1,
+        "errors": 0,
+        "skipped": 0,
+        "timed_out": false,
+        "selection_sha256": "d6fb08d0448421cdace096a0e2f16875663f514e6688de053642648f86f07d6c"
+      }
+    }
+  },
+  "verified_test_transitions": {
+    "verified": false,
+    "proof": "insufficient_per_test_outcome_evidence",
+    "resolved_tests": [],
+    "newly_failing_tests": [],
+    "remaining_failing_tests": [],
+    "instruction": "Resolved tests passed in this candidate; new failures are separate obligations. A partially successful combination is not globally disproven. Preserve its verified gains while repairing the new or remaining failures, then repeat the original full suite."
+  },
+  "instruction": "Previous findings describe the PREVIOUS candidate only. No diagnosis is automatically reused or marked resolved. These are requested recipe changes; compare observed inventories and logs to determine whether they actually took effect. Unchanged failure text after an intervention is new experimental evidence, not a reason to skip diagnosis. Reconsider the old hypothesis. Disappearing failures are not passes unless verified_test_transitions proves them. Preserve partial gains and diagnose every remaining/new failure in its current owner.",
+  "execution_delta": {
+    "base_plan_sha256": "c38c8a5bfd7a9c8fca954497c8dd724182ef98654fb13b7dded7c773b24ca52b",
+    "candidate_plan_sha256": "641b692b77ac85852c15faa6f6602a2b4412d885ce8f5f66e4d725f12801169e",
+    "best_plan_sha256": "641b692b77ac85852c15faa6f6602a2b4412d885ce8f5f66e4d725f12801169e",
+    "comparable": false,
+    "severe": false,
+    "before": {
+      "collected": 1,
+      "completed": 1,
+      "passed": 0,
+      "failed": 1,
+      "errors": 0,
+      "skipped": 0
+    },
+    "after": {
+      "collected": 1,
+      "completed": 1,
+      "passed": 0,
+      "failed": 1,
+      "errors": 0,
+      "skipped": 0
+    },
+    "observed_version_changes": [],
+    "instruction": "Observed changes only. Check runtime behavior before attributing cause. Only compare individual tests when comparable is true. Script command exits are separate from test counts. Preserve verified gains while addressing the current failure and rerun the entire workflow.",
+    "script_commands": {
+      "stage": "step-4",
+      "same_commands": true,
+      "before": {
+        "total": 5,
+        "passed": 0,
+        "unwaited_descendants": 0
+      },
+      "after": {
+        "total": 5,
+        "passed": 4,
+        "unwaited_descendants": 14
+      },
+      "failed_to_passed": 4,
+      "lost_passes": 0,
+      "kernel_startup_recovered": true,
+      "milestone": "script_commands_repaired"
+    }
+  },
+  "previous_findings": {
+    "findings": [
+      {
+        "id": "diagnosis:3f97e3d80abe2e5a",
+        "execution_scope": "75d353c05c02b13f",
+        "category": "native_command_failure",
+        "role": "blocking",
+        "subject": "jupyter-nbconvert kernel startup (nbclient / jupyter_client)",
+        "summary": "All 5 Jupyter notebook executions fail with 'RuntimeError: Kernel didn't respond in 60 seconds'. The kernel process forks and initializes ZeroMQ (pyzmq 26.2.0, libzmq 4.3.5) but never completes the handshake. The container runs linux/amd64 on an arm64 daemon with Rosetta emulation active. Process-compatibility controls in the same image confirm the mechanism: fork_after_zmq stalls (returncode -9, timeout) and epoll_sigtrap stalls (returncode -9, timeout), while poll_sigtrap and epoll_unmasked succeed. The emulation layer breaks the ZMQ-based IPC channel that the Jupyter kernel uses to respond to wait_for_ready.",
+        "hypothesis": "The linux/amd64-on-arm64 Rosetta emulation corrupts signal delivery or poller behavior after fork, causing the spawned kernel process to hang before it can communicate back on ZeroMQ sockets. This is an infrastructure/platform limitation, not a package or code defect. The kernel never reaches the 'ready' state within the 60-second nbclient startup_timeout.",
+        "source_context": {
+          "stage": "verification",
+          "layer": "run",
+          "nodeid": "ci-script::10a7259e5fbb07c3433141b1859d03588c153fff8d951940eca6d8f341d9bab7::step-4",
+          "phase": "ci_step",
+          "session": null,
+          "command": [
+            "bash",
+            "-eo",
+            "pipefail",
+            "-c",
+            "python test_extras/test_notebooks/test_notebooks.py  --continue-on-failure"
+          ],
+          "returncode": 1,
+          "timed_out": false,
+          "error_ownership": "unverified",
+          "reporter_python": null,
+          "mode": "run",
+          "report_available": true,
+          "report_complete": false,
+          "collected": 1,
+          "completed": 1,
+          "invocation": 0,
+          "invocation_id": "4a09ba0a2abf59e19a40efd541d876fe",
+          "capture_scope": "controller_process_output"
+        },
+        "evidence_ranges": [
+          {
+            "source_id": "evidence-bbeb139d82444ff0bbc40e3754f79c7b",
+            "start_line": 56,
+            "end_line": 71
+          }
+        ]
+      }
+    ],
+    "other_findings_index": [
+      {
+        "id": "diagnosis:2d2942443a6c48b3",
+        "execution_scope": "7bf228072a9da015",
+        "category": "native_command_failure",
+        "role": "blocking",
+        "subject": "jupyter-nbconvert kernel startup (nbclient / jupyter_client)"
+      },
+      {
+        "id": "diagnosis:f94f4ef98dc5196f",
+        "execution_scope": "685c28cb076d6c40",
+        "category": "native_command_failure",
+        "role": "blocking",
+        "subject": "jupyter-nbconvert kernel startup (nbclient / jupyter_client)"
+      },
+      {
+        "id": "diagnosis:49bde5d50c078e82",
+        "execution_scope": "9fe6674cb9c6177c",
+        "category": "native_command_failure",
+        "role": "blocking",
+        "subject": "jupyter-nbconvert kernel startup (nbclient / jupyter_client)"
+      },
+      {
+        "id": "diagnosis:a6c371b73a79f441",
+        "execution_scope": "014318e7d440670c",
+        "category": "native_command_failure",
+        "role": "blocking",
+        "subject": "jupyter-nbconvert kernel startup (nbclient / jupyter_client)"
+      },
+      {
+        "id": "diagnosis:8ac7aa0264bc1614",
+        "execution_scope": "9fe6674cb9c6177c",
+        "category": "native_command_failure",
+        "role": "blocking",
+        "subject": "jupyter-nbconvert kernel startup (nbclient / jupyter_client)"
+      },
+      {
+        "id": "diagnosis:bd687e0a172763a5",
+        "execution_scope": "014318e7d440670c",
+        "category": "native_command_failure",
+        "role": "blocking",
+        "subject": "jupyter-nbconvert kernel startup (nbclient / jupyter_client)"
+      },
+      {
+        "id": "diagnosis:7c2d6f0805378b6c",
+        "execution_scope": "014318e7d440670c",
+        "category": "native_command_failure",
+        "role": "secondary",
+        "subject": "ci-script step-4 wrapper (test_notebooks.py --continue-on-failure)"
+      }
+    ],
+    "uncertainties": [
+      "The process-compatibility controls are isolated same-image probes, not observations inside the failed kernel process. They strongly support the emulator hypothesis but do not directly prove the kernel's internal poller state at timeout. The actual kernel stdout/stderr during the 60-second wait was not captured in the provided logs.",
+      "Emulator field is 'not_observed' while rosetta is true; the exact translation layer (Rosetta 2 vs QEMU vs Docker Desktop VM) and its version are unknown from this evidence.",
+      "The container ExitCode is 0 while the bash script returns 1; the container itself did not crash, but the test runner reported failure. Whether the kernel process was still alive (hung) or had been killed at container exit is not directly observed.",
+      "report_complete=false and selection_comparison status 'Incomplete selection' may be a secondary artifact of the --continue-on-failure flag producing a partial JUnit/CI report; this is not an independent blocking issue but limits forensic detail on the single collected test node.",
+      "report_complete=false and selection_comparison status 'Incomplete selection' are secondary artifacts of the --continue-on-failure flag producing a partial report; they limit forensic detail on the single collected test node but are not an independent blocking issue.",
+      "The kernel subprocess stdout/stderr is not captured in the supplied logs; the actual crash reason or startup message from the kernel process is unknown.",
+      "Whether ipykernel (or the specific kernelspec referenced by the notebook metadata) is installed and registered in /opt/venv cannot be confirmed from the parent process module table alone; the 505 loaded_runtime_modules_count belongs to the nbconvert client, not the kernel child.",
+      "report_complete=false is consistent with --continue-on-failure producing a partial report after the first kernel timeout, but the full JUnit/CI report content was not supplied to confirm exactly how many notebooks were attempted vs. skipped after the step failed.",
+      "The pids.peak=19 confirms child processes were spawned during execution, but without per-pid names we cannot verify whether a kernel process was actually launched and how long it lived before the client gave up.",
+      "Earlier findings in scopes 75d353c05c02b13f / 7bf228072a9da015 / 685c28cb076d6c40 show the same symptom in different execution environments; whether a single image-wide kernelspec misconfiguration explains all of them or each has an independent trigger is unresolved from this batch alone.",
+      "The actual kernel child-process stdout/stderr is not captured in either observation layer; the specific crash or hang reason inside the kernel process remains unknown from this batch.",
+      "Whether the kernelspec metadata in each .ipynb file points to a registered kernel (e.g., python3) that resolves to an existing executable under /opt/venv/bin cannot be confirmed from the parent process table alone.",
+      "The 5 notebooks reported in the final summary ('Jupyter notebooks executed with 5 errors') are not all individually enumerated in the supplied spans; notebooks 02, 03, 04 and advanced_02 are shown, but the fifth is only referenced by the aggregate message.",
+      "report_complete=false and the absence of individual notebook cell outputs limit forensic detail; this is consistent with --continue-on-failure producing a partial report and is not an independent blocking issue.",
+      "The earlier-batch uncertainty about the container's translation layer (Rosetta 2 vs QEMU vs Docker Desktop VM) and its impact on ZMQ socket setup latency is unresolved by this batch's evidence.",
+      "The actual kernel subprocess stdout/stderr is not captured in the supplied logs; the specific reason the ipykernel_launcher process hangs or fails to bind ZMQ sockets before SIGTERM is unknown.",
+      "Whether the kernelspec metadata inside each .ipynb points to a registered kernel name (e.g. 'python3') that resolves to an executable under /opt/venv/bin cannot be confirmed; the loaded_runtime_modules_count of 505 belongs to the nbconvert parent, not the kernel child.",
+      "Whether ipykernel is installed and properly registered via jupyter kernelspec install in /opt/venv is not directly observed in this batch.",
+      "The container-level translation layer (native vs Rosetta 2 vs QEMU vs Docker Desktop VM) and its version remain unknown; the earlier-batch hypothesis about emulator impact on ZMQ socket latency is neither confirmed nor contradicted by current evidence.",
+      "report_complete=false and 'Incomplete selection' limit forensic detail on which of the five notebooks failed first and whether any produced partial output before the step was abandoned.",
+      "The pids.peak=19 confirms children were spawned, but per-pid names for kernel processes are not enumerated, so the exact lifetime and state of each ipykernel_launcher between spawn and SIGTERM is not observable."
+    ],
+    "instruction": "These are prior model hypotheses, not additional observed failures or current citable sources. Check the new originals independently for corroboration, contradictions and distinct causes. A repeated symptom does not prove a common cause. Do not repeat a finding solely because another wrapper prints it; preserve any new or conflicting facts. Use continues_issue_id for additional support of the same cause in the same execution_scope, category and role. New citations and affected tests extend the existing finding. other_findings_index lists every other observed problem, not resolved or waived failures.",
+    "full_findings_archive": {
+      "kind": "log",
+      "name": "evidence-a46cac153a1e45ed9d8daf274eb022cc"
+    }
+  },
+  "previous_failures": [
+    {
+      "failure_ref": "run:0",
+      "layer": "run",
+      "nodeid": "ci-script::10a7259e5fbb07c3433141b1859d03588c153fff8d951940eca6d8f341d9bab7::step-4",
+      "phase": "ci_step",
+      "command": "python test_extras/test_notebooks/test_notebooks.py  --continue-on-failure",
+      "outcome": "failed",
+      "observation_sha256": "aa00d276295ce465e952c33e51f28bed308635af9d233c1ad6c8c38932a328a2",
+      "diagnostic_id": "fa75033577beb3808621b4c567ac7a30de08b9e01b3fd14072664627804083cd"
+    }
+  ],
+  "previous_failures_other_index": [],
+  "current_failures": [
+    {
+      "failure_ref": "run:0",
+      "layer": "run",
+      "nodeid": "ci-script::10a7259e5fbb07c3433141b1859d03588c153fff8d951940eca6d8f341d9bab7::step-4",
+      "phase": "ci_step",
+      "command": "python test_extras/test_notebooks/test_notebooks.py  --continue-on-failure",
+      "outcome": "failed",
+      "observation_sha256": "554efd6771b0d26ef7c81526cc9354876b6236a4cfe59df360d073975df0ebf1",
+      "diagnostic_id": "513b52f3a6647d620ab42d86e529a98646e0f766c0031a77eeb3ff71656517d1"
+    }
+  ],
+  "current_failures_other_index": []
+}

@@ -1,0 +1,604 @@
+{
+  "section": "repair attempt",
+  "value": {
+    "plan_sha256": "641b692b77ac85852c15faa6f6602a2b4412d885ce8f5f66e4d725f12801169e",
+    "source": "deterministic",
+    "progress": {
+      "score": 86.0,
+      "level": "execution",
+      "details": {
+        "completed_steps": 12,
+        "total_steps": 12,
+        "transition_bonus_diagnostic_only": 0.0,
+        "resolved_previous_targets": []
+      }
+    },
+    "failure": {
+      "stage": "verification",
+      "category": "dynamic_library",
+      "targets": [
+        "incomplete_test_run",
+        "library:libX11.so.6",
+        "library:libXext.so.6",
+        "library:libXrender.so.1",
+        "native_command_failure"
+      ],
+      "failed_step": "",
+      "evidence": "Native command failed: python test_extras/test_notebooks/test_notebooks.py --continue-on-failure; exit 1; Python /opt/venv/bin/python; CI stage step-4",
+      "fingerprint": "c26d4b71cf697c378e59",
+      "failure_count": 1,
+      "failure_set_sha256": "27f248a31c71283238105390c0e4f643881cb1ee906bb93805fa37699731c555"
+    },
+    "accepted_as_best": true,
+    "repetition_scope": {
+      "kind": "ordinary"
+    },
+    "action_outcome": {
+      "plan_sha256": "641b692b77ac85852c15faa6f6602a2b4412d885ce8f5f66e4d725f12801169e",
+      "application": "observed",
+      "validation": "observed",
+      "conclusion": "improved",
+      "next_action": "reuse_checkpoint"
+    },
+    "startup_failure": "",
+    "repair_changes": {
+      "python_before": "3.11",
+      "python_after": "3.11",
+      "manager_before": "pip",
+      "manager_after": "pip",
+      "steps": [
+        {
+          "id": "controller-pyzmq-poll",
+          "command": "# confirmed pyzmq poll repair {\"binding\":\"742ac14f93c5ea475d1c4af232f40879daa17fd6c9817a74bfd869cb0b4521cc\",\"command\":{\"argv\":[\"python\",\"test_extras/test_notebooks/test_notebooks.py\",\"--continue-on-failure\"],\"ci_stage\":\"step-4\",\"cwd\":\"/workspace\",\"python_executable\":\"/opt/venv/bin/python\"},\"installed\":{\"libzmq\":\"4.3.5\",\"prefix\":\"/opt/venv\",\"python\":\"/opt/venv/bin/python\",\"python_version\":\"3.11.18\",\"pyzmq\":\"26.2.0\"},\"layer\":\"run\",\"script\":{\"commands_sha256\":\"b61e4954222fe31861d9227322c29fab2b48313bfa30bb3df776056cc8642dd6\",\"count\":5,\"stage\":\"step-4\",\"workflow_sha256\":\"10a7259e5fbb07c3433141b1859d03588c153fff8d951940eca6d8f341d9bab7\"}}\nset -eu\nhelper=$(mktemp)\ntrap 'rm -f \"$helper\"' EXIT\ncat > \"$helper\" <<'REPO_ENV_PYZMQ'\n\"\"\"Run interpreter-local ZeroMQ controls and provision one confirmed virtual environment.\"\"\"\nimport json\nimport os\nfrom pathlib import Path\nimport platform\nimport re\nimport shutil\nimport signal\nimport subprocess\nimport sys\nimport tempfile\n\n\nPROBE = r'''\nimport json, os, platform, signal, subprocess, sys, time\n\nthreaded = \"\"\"\nimport os, select, signal, threading, time\nready = threading.Event()\ndef wait():\n    if MASK:\n        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTRAP})\n    waiter = select.epoll() if BACKEND == 'epoll' else select.poll()\n    ready.set()\n    waiter.poll()\nthreading.Thread(target=wait, daemon=True).start()\nassert ready.wait(2), 'thread did not start'\ntime.sleep(0.2)\nprint('before_fork', flush=True)\npid = os.fork()\nif pid == 0:\n    os._exit(0)\nassert os.waitpid(pid, 0)[1] == 0\nprint('fork_completed', flush=True)\n\"\"\"\nzmq = \"\"\"\nimport subprocess, sys, zmq\nprint('pyzmq=' + zmq.__version__ + '; libzmq=' + zmq.zmq_version(), flush=True)\ncontext = zmq.Context()\nsocket = context.socket(zmq.REP)\nprint('before_fork', flush=True)\nsubprocess.run([sys.executable, '-I', '-c', 'pass'], check=True, timeout=2)\nprint('fork_completed', flush=True)\nsocket.close(linger=0)\ncontext.term()\n\"\"\"\ncases = [('epoll_unmasked', \"MASK=False; BACKEND='epoll'\\n\" + threaded),\n         ('epoll_sigtrap', \"MASK=True; BACKEND='epoll'\\n\" + threaded),\n         ('poll_sigtrap', \"MASK=True; BACKEND='poll'\\n\" + threaded),\n         ('fork_after_zmq', zmq)]\nrecords = []\nfor name, source in cases:\n    started = time.monotonic()\n    process = subprocess.Popen([sys.executable, '-I', '-c', source],\n        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)\n    timed_out = False\n    try:\n        stdout, stderr = process.communicate(timeout=5)\n    except subprocess.TimeoutExpired:\n        timed_out = True\n        try:\n            os.killpg(process.pid, signal.SIGKILL)\n        except ProcessLookupError:\n            pass\n        stdout, stderr = process.communicate()\n    records.append({'case': name, 'returncode': process.returncode, 'timed_out': timed_out,\n        'duration_seconds': round(time.monotonic() - started, 3),\n        'stdout': stdout[:2000], 'stderr': stderr[:2000],\n        'output_truncated': len(stdout) > 2000 or len(stderr) > 2000})\nprint(json.dumps({'kind': 'process_compatibility', 'python': sys.executable,\n    'python_version': platform.python_version(), 'machine': platform.machine(),\n    'scope': 'isolated_same_image_controls_not_failed_process', 'cases': records}))\n'''\n\n\ndef controls_match(cases, *, repaired=False):\n    if not isinstance(cases, list) or not all(isinstance(case, dict) for case in cases):\n        return False\n    by_name = {case.get('case'): case for case in cases if isinstance(case.get('case'), str)}\n\n    def outcome(name, stalled):\n        case = by_name.get(name, {})\n        lines = str(case.get('stdout', '')).splitlines()\n        return (case.get('output_truncated') is False and 'before_fork' in lines\n                and case.get('timed_out') is stalled and ('fork_completed' in lines) != stalled\n                and case.get('returncode') == (-signal.SIGKILL if stalled else 0))\n    return (len(cases) == len(by_name) == 4 and outcome('epoll_unmasked', False)\n            and outcome('epoll_sigtrap', True) and outcome('poll_sigtrap', False)\n            and outcome('fork_after_zmq', not repaired))\n\n\n# Launch the exact observed interpreter before opening client-side ZeroMQ sockets.\n# A separate process group bounds a deadlocked kernel or client during cleanup.\nKERNEL = r\"\"\"\nfrom jupyter_client import KernelManager\nimport json, re, sys\nmanager = KernelManager(kernel_name='python3')\nmanager.kernel_spec.argv = [sys.executable, '-m', 'ipykernel_launcher', '-f', '{connection_file}']\nmanager.start_kernel()\ntry:\n    client = manager.client()\n    client.start_channels()\n    try:\n        client.wait_for_ready(timeout=15)\n        reply = client.execute_interactive('pass', timeout=10)\n        state = 'ready' if reply['content']['status'] == 'ok' else 'cell_failed'\n    except RuntimeError as exc:\n        if not re.fullmatch(r\"Kernel didn't respond in 15 seconds\", str(exc)) or not manager.is_alive():\n            raise\n        state = 'handshake_timeout'\n    finally:\n        client.stop_channels()\nfinally:\n    manager.shutdown_kernel(now=True)\nprint(json.dumps(state))\n\"\"\"\n\n\ndef kernel_state():\n    process = subprocess.Popen([sys.executable, '-I', '-c', KERNEL], stdout=subprocess.PIPE,\n                               text=True, start_new_session=True)\n    try:\n        stdout, _ = process.communicate(timeout=40)\n    except subprocess.TimeoutExpired:\n        os.killpg(process.pid, signal.SIGKILL)\n        process.communicate()\n        return 'inconclusive'\n    return json.loads(stdout) if process.returncode == 0 else 'inconclusive'\n\n\ndef identity():\n    from importlib import import_module\n    zmq = import_module('zmq')\n    try:\n        from importlib import metadata\n    except ImportError:\n        import importlib_metadata as metadata\n    prefix = Path(sys.prefix).resolve()\n    dist = metadata.distribution('pyzmq')\n    if (prefix == Path(sys.base_prefix).resolve() or Path(sys.prefix) != prefix\n            or Path(sys.executable).parent.parent != prefix\n            or prefix not in Path(dist.locate_file('')).resolve().parents\n            or prefix not in Path(zmq.__file__).resolve().parents\n            or zmq.__version__ != dist.version):\n        raise ValueError('PyZMQ must belong to the observed virtual environment')\n    return dict(python=sys.executable, prefix=sys.prefix, python_version=platform.python_version(),\n                pyzmq=dist.version, libzmq=zmq.zmq_version())\n\n\ndef diagnose(*, repaired=False):\n    result = json.loads(subprocess.check_output([sys.executable, '-I', '-c', PROBE], text=True))\n    result['rosetta'] = any(line.split()[-1].endswith('/rosetta/rosetta')\n                            for line in Path('/proc/self/maps').read_text().splitlines())\n    if result['rosetta'] and controls_match(result['cases'], repaired=repaired):\n        result['installed'] = identity()\n        result['kernel'] = kernel_state()\n    return result\n\n\ndef require_signature(expected, *, repaired=False):\n    observed = diagnose(repaired=repaired)\n    if (observed.get('installed') != expected\n            or observed.get('kernel') != ('ready' if repaired else 'handshake_timeout')):\n        raise RuntimeError('Owner, ZeroMQ controls or kernel handshake differ: ' + json.dumps(observed))\n    print(json.dumps({'installed': expected, 'kernel': observed['kernel']}), flush=True)\n\n\ndef rebuild(expected, binding):\n    if identity() != expected or not re.fullmatch(r'[a-f0-9]{64}', binding):\n        raise ValueError('Stale candidate or installed package identity')\n    require_signature(expected)\n    # Keep pip, CMake and PEP 517 caches out of shared mounts. Save the finished\n    # wheel privately so a sealed replay consumes the same bytes and origin.\n    private = Path('/opt/env-agent-private/pyzmq') / binding\n    with tempfile.TemporaryDirectory(dir='/tmp') as tmp:\n        env = dict(os.environ, PIP_NO_CACHE_DIR='1', XDG_CACHE_HOME=tmp,\n                   PIP_CACHE_DIR=tmp, CMAKE_ARGS=(os.environ.get('CMAKE_ARGS', '') + ' -DPOLLER=poll').strip(),\n                   ZMQ_PREFIX='bundled')\n        if ('ZMQ_PREFIX' in os.environ or re.search(r'(?:-D|\\b)POLLER\\b', os.environ.get('CMAKE_ARGS', ''))):\n            raise ValueError('Existing ZeroMQ build policy must be preserved')\n        tool = Path('/opt/tools/pip/bin/python')\n        pip = ([str(tool), '-I', '-m', 'pip', '--python', sys.executable] if tool.is_file()\n               else [sys.executable, '-I', '-m', 'pip'])\n        pip.extend(['--disable-pip-version-check', '--no-cache-dir'])\n        private.mkdir(parents=True, exist_ok=True)\n        frozen = Path('/opt/env-agent-inputs/pyzmq-private') / binding\n        if frozen.is_dir():\n            wheel, = frozen.glob('*.whl')\n            shutil.copy2(wheel, private / wheel.name)\n        else:\n            if not all(shutil.which(tool) for tool in ('cc', 'c++', 'make')):\n                subprocess.run(['apt-get', 'update'], check=True)\n                subprocess.run(['apt-get', 'install', '-y', '--no-install-recommends', 'build-essential'],\n                               check=True, env=dict(env, DEBIAN_FRONTEND='noninteractive'))\n            build = [*pip, 'wheel', '-v', '--no-deps', '--no-binary=pyzmq',\n                     '--wheel-dir', tmp, 'pyzmq==' + expected['pyzmq']]\n            def build_wheel(build_env):\n                return subprocess.run(build, env=build_env, stdout=subprocess.PIPE,\n                                      stderr=subprocess.STDOUT, text=True)\n            result = build_wheel(env)\n            if (result.returncode and 'Use build.targets instead of cmake.targets for scikit-build-core >= 0.10'\n                    in result.stdout and 'SKBUILD_MINIMUM_VERSION' not in env):\n                # The sdist used the pre-0.10 name. Request the backend's own\n                # backwards-compatible defaults only for this PEP 517 build.\n                env['SKBUILD_MINIMUM_VERSION'] = '0.9'\n                result = build_wheel(env)\n            if (result.returncode and 'Compatibility with CMake < 3.5 has been removed' in result.stdout\n                    and '-DCMAKE_POLICY_VERSION_MINIMUM=3.5' in result.stdout\n                    and 'CMAKE_POLICY_VERSION_MINIMUM' not in env['CMAKE_ARGS']):\n                env['CMAKE_ARGS'] += ' -DCMAKE_POLICY_VERSION_MINIMUM=3.5'\n                result = build_wheel(env)\n            if result.returncode or not re.search(r'Using polling method in I/O threads:\\s*poll\\s*$',\n                                                  result.stdout, re.MULTILINE):\n                raise RuntimeError('Source build did not confirm libzmq POLLER=poll\\n' + result.stdout[-6000:])\n            print('Verified libzmq build output: Using polling method in I/O threads: poll', flush=True)\n            wheel, = Path(tmp).glob('pyzmq-*.whl')\n            shutil.copy2(wheel, private / wheel.name)\n        wheel, = private.glob('*.whl')\n        subprocess.run([*pip, '--isolated', 'install', '--no-index', '--no-deps', '--force-reinstall',\n                        '--prefix', expected['prefix'], '--root', '/', str(wheel)],\n                       env=env, check=True)\n\ncontract = json.loads(sys.argv[2])\nif sys.argv[1] == 'build':\n    rebuild(contract['installed'], contract['binding'])\nelse:\n    require_signature(contract['installed'], repaired=True)\nREPO_ENV_PYZMQ\n/opt/venv/bin/python -I \"$helper\" build '{\"binding\":\"742ac14f93c5ea475d1c4af232f40879daa17fd6c9817a74bfd869cb0b4521cc\",\"command\":{\"argv\":[\"python\",\"test_extras/test_notebooks/test_notebooks.py\",\"--continue-on-failure\"],\"ci_stage\":\"step-4\",\"cwd\":\"/workspace\",\"python_executable\":\"/opt/venv/bin/python\"},\"installed\":{\"libzmq\":\"4.3.5\",\"prefix\":\"/opt/venv\",\"python\":\"/opt/venv/bin/python\",\"python_version\":\"3.11.18\",\"pyzmq\":\"26.2.0\"},\"layer\":\"run\",\"script\":{\"commands_sha256\":\"b61e4954222fe31861d9227322c29fab2b48313bfa30bb3df776056cc8642dd6\",\"count\":5,\"stage\":\"step-4\",\"workflow_sha256\":\"10a7259e5fbb07c3433141b1859d03588c153fff8d951940eca6d8f341d9bab7\"}}'\n/opt/venv/bin/python -I \"$helper\" verify '{\"binding\":\"742ac14f93c5ea475d1c4af232f40879daa17fd6c9817a74bfd869cb0b4521cc\",\"command\":{\"argv\":[\"python\",\"test_extras/test_notebooks/test_notebooks.py\",\"--continue-on-failure\"],\"ci_stage\":\"step-4\",\"cwd\":\"/workspace\",\"python_executable\":\"/opt/venv/bin/python\"},\"installed\":{\"libzmq\":\"4.3.5\",\"prefix\":\"/opt/venv\",\"python\":\"/opt/venv/bin/python\",\"python_version\":\"3.11.18\",\"pyzmq\":\"26.2.0\"},\"layer\":\"run\",\"script\":{\"commands_sha256\":\"b61e4954222fe31861d9227322c29fab2b48313bfa30bb3df776056cc8642dd6\",\"count\":5,\"stage\":\"step-4\",\"workflow_sha256\":\"10a7259e5fbb07c3433141b1859d03588c153fff8d951940eca6d8f341d9bab7\"}}'",
+          "cwd": ".",
+          "env": {}
+        }
+      ],
+      "removed_steps": [],
+      "env_updates": {},
+      "test_env_updates": {},
+      "native_dependencies": [],
+      "test_runtime_updates": {}
+    },
+    "failure_excerpt": "ertapp.py\", line 597, in convert_notebooks\n    self.convert_single_notebook(notebook_filename)\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py\", line 563, in convert_single_notebook\n    output, resources = self.export_single_notebook(\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py\", line 487, in export_single_notebook\n    output, resources = self.exporter.from_filename(\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py\", line 201, in from_filename\n    return self.from_file(f, resources=resources, **kw)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py\", line 220, in from_file\n    return self.from_notebook_node(\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/notebook.py\", line 36, in from_notebook_node\n    nb_copy, resources = super().from_notebook_node(nb, resources, **kw)\n                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py\", line 154, in from_notebook_node\n    nb_copy, resources = self._preprocess(nb_copy, resources)\n                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py\", line 353, in _preprocess\n    nbc, resc = preprocessor(nbc, resc)\n                ^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/base.py\", line 48, in __call__\n    return self.preprocess(nb, resources)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/execute.py\", line 103, in preprocess\n    self.preprocess_cell(cell, resources, index)\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/execute.py\", line 124, in preprocess_cell\n    cell = self.execute_cell(cell, index, store_history=True)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/jupyter_core/utils/__init__.py\", line 165, in wrapped\n    return loop.run_until_complete(inner)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.11/asyncio/base_events.py\", line 654, in run_until_complete\n    return future.result()\n           ^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbclient/client.py\", line 1062, in async_execute_cell\n    await self._check_raise_for_error(cell, cell_index, exec_reply)\n  File \"/opt/venv/lib/python3.11/site-packages/nbclient/client.py\", line 918, in _check_raise_for_error\n    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)\nnbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:\n------------------\nimport numpy as np\n\nfrom molpipeline import Pipeline\nfrom molpipeline.any2mol import AutoToMol\nfrom molpipeline.mol2mol import ElementFilter\nfrom molpipeline.mol2any import MolToMorganFP\nfrom molpipeline.estimators import MurckoScaffoldClustering\n\nimport pandas as pd\nfrom rdkit import Chem\nfrom rdkit.Chem import PandasTools\n\nfrom sklearn.ensemble import RandomForestClassifier\nfrom sklearn.metrics import roc_auc_score\nfrom sklearn.model_selection import GroupKFold\n------------------\n\n\n---------------------------------------------------------------------------\nImportError                               Traceback (most recent call last)\nCell In[1], line 11\n      9 import pandas as pd\n     10 from rdkit import Chem\n---> 11 from rdkit.Chem import PandasTools\n     13 from sklearn.ensemble import RandomForestClassifier\n     14 from sklearn.metrics import roc_auc_score\n\nFile /opt/venv/lib/python3.11/site-packages/rdkit/Chem/PandasTools.py:134\n    132 import rdkit\n    133 from rdkit import Chem, DataStructs\n--> 134 from rdkit.Chem import AllChem, Draw, SDWriter, rdchem\n    135 from rdkit.Chem.Scaffolds import MurckoScaffold\n    137 InteractiveRenderer = None\n\nFile /opt/venv/lib/python3.11/site-packages/rdkit/Chem/Draw/__init__.py:21\n     19 from rdkit import rdBase\n     20 from rdkit.Chem import rdDepictor\n---> 21 from rdkit.Chem.Draw import rdMolDraw2D\n     22 from rdkit.Chem.Draw.MolDrawing import DrawingOptions\n     23 from rdkit.Chem.Draw.MolDrawing import MolDrawing\n\nImportError: libXrender.so.1: cannot open shared object file: No such file or directory\n\n\nJupyter notebooks executed with 1 errors.\n\n\nPartial progress is available, but the suite did not finish.\nNative command failed: python test_extras/test_notebooks/test_notebooks.py --continue-on-failure; exit 1; Python /opt/venv/bin/python; CI stage step-4\nMissing libraries: libXrender.so.1\nImportError: libXrender.so.1: cannot open shared object file\nMissing libraries: libXrender.so.1\nImportError: libXrender.so.1: cannot open shared object file",
+    "observed_environment": {
+      "python": {
+        "executable": "/opt/venv/bin/python",
+        "implementation": "CPython",
+        "prefix": "/opt/venv",
+        "version": "3.11.18"
+      },
+      "package_changes": [],
+      "startup_failures": [
+        {
+          "python_executable": "/opt/venv/bin/python",
+          "python_prefix": "/opt/venv",
+          "python_version": "3.11.18",
+          "argv": [
+            "/opt/venv/bin/python",
+            "/opt/venv/bin/jupyter-nbconvert",
+            "--execute",
+            "notebooks/02_scaffold_split_with_custom_estimators.ipynb",
+            "--to",
+            "notebook"
+          ],
+          "cwd": "/workspace",
+          "failure": {
+            "exception_type": "nbclient.exceptions.CellExecutionError",
+            "frames": [
+              {
+                "module": "__main__",
+                "function": "<module>",
+                "file": "/opt/venv/bin/jupyter-nbconvert",
+                "line": 6
+              },
+              {
+                "module": "jupyter_core.application",
+                "function": "launch_instance",
+                "file": "/opt/venv/lib/python3.11/site-packages/jupyter_core/application.py",
+                "line": 283
+              },
+              {
+                "module": "traitlets.config.application",
+                "function": "launch_instance",
+                "file": "/opt/venv/lib/python3.11/site-packages/traitlets/config/application.py",
+                "line": 1075
+              },
+              {
+                "module": "nbconvert.nbconvertapp",
+                "function": "start",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py",
+                "line": 420
+              },
+              {
+                "module": "nbconvert.nbconvertapp",
+                "function": "convert_notebooks",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py",
+                "line": 597
+              },
+              {
+                "module": "nbconvert.nbconvertapp",
+                "function": "convert_single_notebook",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py",
+                "line": 563
+              },
+              {
+                "module": "nbconvert.nbconvertapp",
+                "function": "export_single_notebook",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py",
+                "line": 487
+              },
+              {
+                "module": "nbconvert.exporters.exporter",
+                "function": "from_filename",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py",
+                "line": 201
+              },
+              {
+                "module": "nbconvert.exporters.exporter",
+                "function": "from_file",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py",
+                "line": 220
+              },
+              {
+                "module": "nbconvert.exporters.notebook",
+                "function": "from_notebook_node",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/notebook.py",
+                "line": 36
+              },
+              {
+                "module": "nbconvert.exporters.exporter",
+                "function": "from_notebook_node",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py",
+                "line": 154
+              },
+              {
+                "module": "nbconvert.exporters.exporter",
+                "function": "_preprocess",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py",
+                "line": 353
+              },
+              {
+                "module": "nbconvert.preprocessors.base",
+                "function": "__call__",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/base.py",
+                "line": 48
+              },
+              {
+                "module": "nbconvert.preprocessors.execute",
+                "function": "preprocess",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/execute.py",
+                "line": 103
+              },
+              {
+                "module": "nbconvert.preprocessors.execute",
+                "function": "preprocess_cell",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/execute.py",
+                "line": 124
+              },
+              {
+                "module": "jupyter_core.utils",
+                "function": "wrapped",
+                "file": "/opt/venv/lib/python3.11/site-packages/jupyter_core/utils/__init__.py",
+                "line": 165
+              },
+              {
+                "module": "asyncio.base_events",
+                "function": "run_until_complete",
+                "file": "/usr/local/lib/python3.11/asyncio/base_events.py",
+                "line": 654
+              },
+              {
+                "module": "nbclient.client",
+                "function": "async_execute_cell",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbclient/client.py",
+                "line": 1062
+              },
+              {
+                "module": "nbclient.client",
+                "function": "_check_raise_for_error",
+                "file": "/opt/venv/lib/python3.11/site-packages/nbclient/client.py",
+                "line": 918
+              }
+            ],
+            "frames_complete": true,
+            "traceback_sha256": "1d1e4fd6948c6efd4034c4d7381e7ba1376938a2897df0a82b9b5552b08d6d04",
+            "traceback": "Traceback (most recent call last):\n  File \"/opt/venv/bin/jupyter-nbconvert\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/jupyter_core/application.py\", line 283, in launch_instance\n    super().launch_instance(argv=argv, **kwargs)\n  File \"/opt/venv/lib/python3.11/site-packages/traitlets/config/application.py\", line 1075, in launch_instance\n    app.start()\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py\", line 420, in start\n    self.convert_notebooks()\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py\", line 597, in convert_notebooks\n    self.convert_single_notebook(notebook_filename)\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py\", line 563, in convert_single_notebook\n    output, resources = self.export_single_notebook(\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py\", line 487, in export_single_notebook\n    output, resources = self.exporter.from_filename(\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py\", line 201, in from_filename\n    return self.from_file(f, resources=resources, **kw)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py\", line 220, in from_file\n    return self.from_notebook_node(\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/notebook.py\", line 36, in from_notebook_node\n    nb_copy, resources = super().from_notebook_node(nb, resources, **kw)\n                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py\", line 154, in from_notebook_node\n    nb_copy, resources = self._preprocess(nb_copy, resources)\n                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py\", line 353, in _preprocess\n    nbc, resc = preprocessor(nbc, resc)\n                ^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/base.py\", line 48, in __call__\n    return self.preprocess(nb, resources)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/execute.py\", line 103, in preprocess\n    self.preprocess_cell(cell, resources, index)\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/execute.py\", line 124, in preprocess_cell\n    cell = self.execute_cell(cell, index, store_history=True)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/jupyter_core/utils/__init__.py\", line 165, in wrapped\n    return loop.run_until_complete(inner)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.11/asyncio/base_events.py\", line 654, in run_until_complete\n    return future.result()\n           ^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbclient/client.py\", line 1062, in async_execute_cell\n    await self._check_raise_for_error(cell, cell_index, exec_reply)\n  File \"/opt/venv/lib/python3.11/site-packages/nbclient/client.py\", line 918, in _check_raise_for_error\n    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)\nnbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:\n------------------\nimport numpy as np\n\nfrom molpipeline import Pipeline\nfrom molpipeline.any2mol import AutoToMol\nfrom molpipeline.mol2mol import ElementFilter\nfrom molpipeline.mol2any import MolToMorganFP\nfrom molpipeline.estimators import MurckoScaffoldClustering\n\nimport pandas as pd\nfrom rdkit import Chem\nfrom rdkit.Chem import PandasTools\n\nfrom sklearn.ensemble import RandomForestClassifier\nfrom sklearn.metrics import roc_auc_score\nfrom sklearn.model_selection import GroupKFold\n------------------\n\n\n\u001b[0;31m---------------------------------------------------------------------------\u001b[0m\n\u001b[0;31mImportError\u001b[0m                               Traceback (most recent call last)\nCell \u001b[0;32mIn[1], line 11\u001b[0m\n\u001b[1;32m      9\u001b[0m \u001b[38;5;28;01mimport\u001b[39;00m \u001b[38;5;21;01mpandas\u001b[39;00m \u001b[38;5;28;01mas\u001b[39;00m \u001b[38;5;21;01mpd\u001b[39;00m\n\u001b[1;32m     10\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m Chem\n\u001b[0;32m---> 11\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m PandasTools\n\u001b[1;32m     13\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01msklearn\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mensemble\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m RandomForestClassifier\n\u001b[1;32m     14\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01msklearn\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mmetrics\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m roc_auc_score\n\nFile \u001b[0;32m/opt/venv/lib/python3.11/site-packages/rdkit/Chem/PandasTools.py:134\u001b[0m\n\u001b[1;32m    132\u001b[0m \u001b[38;5;28;01mimport\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\n\u001b[1;32m    133\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m Chem, DataStructs\n\u001b[0;32m--> 134\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m AllChem, Draw, SDWriter, rdchem\n\u001b[1;32m    135\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mScaffolds\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m MurckoScaffold\n\u001b[1;32m    137\u001b[0m InteractiveRenderer \u001b[38;5;241m=\u001b[39m \u001b[38;5;28;01mNone\u001b[39;00m\n\nFile \u001b[0;32m/opt/venv/lib/python3.11/site-packages/rdkit/Chem/Draw/__init__.py:21\u001b[0m\n\u001b[1;32m     19\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m rdBase\n\u001b[1;32m     20\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m rdDepictor\n\u001b[0;32m---> 21\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mDraw\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m rdMolDraw2D\n\u001b[1;32m     22\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mDraw\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mMolDrawing\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m DrawingOptions\n\u001b[1;32m     23\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mDraw\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mMolDrawing\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m MolDrawing\n\n\u001b[0;31mImportError\u001b[0m: libXrender.so.1: cannot open shared object file: No such file or directory\n\n",
+            "traceback_truncated": false,
+            "origin": "uncaught_exception",
+            "before_session": true,
+            "exception_tree": {
+              "schema_version": 1,
+              "source": "observed_exception_object",
+              "python": "/opt/venv/bin/python",
+              "root": "0",
+              "nodes": [
+                {
+                  "id": "0",
+                  "type": "nbclient.exceptions.CellExecutionError",
+                  "message": "An error occurred while executing the following cell:\n------------------\nimport numpy as np\n\nfrom molpipeline import Pipeline\nfrom molpipeline.any2mol import AutoToMol\nfrom molpipeline.mol2mol import ElementFilter\nfrom molpipeline.mol2any import MolToMorganFP\nfrom molpipeline.estimators import MurckoScaffoldClustering\n\nimport pandas as pd\nfrom rdkit import Chem\nfrom rdkit.Chem import PandasTools\n\nfrom sklearn.ensemble import RandomForestClassifier\nfrom sklearn.metrics import roc_auc_score\nfrom sklearn.model_selection import GroupKFold\n------------------\n\n\n\u001b[0;31m---------------------------------------------------------------------------\u001b[0m\n\u001b[0;31mImportError\u001b[0m                               Traceback (most recent call last)\nCell \u001b[0;32mIn[1], line 11\u001b[0m\n\u001b[1;32m      9\u001b[0m \u001b[38;5;28;01mimport\u001b[39;00m \u001b[38;5;21;01mpandas\u001b[39;00m \u001b[38;5;28;01mas\u001b[39;00m \u001b[38;5;21;01mpd\u001b[39;00m\n\u001b[1;32m     10\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m Chem\n\u001b[0;32m---> 11\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m PandasTools\n\u001b[1;32m     13\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01msklearn\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mensemble\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m RandomForestClassifier\n\u001b[1;32m     14\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01msklearn\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mmetrics\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m roc_auc_score\n\nFile \u001b[0;32m/opt/venv/lib/python3.11/site-packages/rdkit/Chem/PandasTools.py:134\u001b[0m\n\u001b[1;32m    132\u001b[0m \u001b[38;5;28;01mimport\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\n\u001b[1;32m    133\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m Chem, DataStructs\n\u001b[0;32m--> 134\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m AllChem, Draw, SDWriter, rdchem\n\u001b[1;32m    135\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mScaffolds\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m MurckoScaffold\n\u001b[1;32m    137\u001b[0m InteractiveRenderer \u001b[38;5;241m=\u001b[39m \u001b[38;5;28;01mNone\u001b[39;00m\n\nFile \u001b[0;32m/opt/venv/lib/python3.11/site-packages/rdkit/Chem/Draw/__init__.py:21\u001b[0m\n\u001b[1;32m     19\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m rdBase\n\u001b[1;32m     20\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m rdDepictor\n\u001b[0;32m---> 21\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mDraw\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m rdMolDraw2D\n\u001b[1;32m     22\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mDraw\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mMolDrawing\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m DrawingOptions\n\u001b[1;32m     23\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mDraw\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mMolDrawing\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m MolDrawing\n\n\u001b[0;31mImportError\u001b[0m: libXrender.so.1: cannot open shared object file: No such file or directory\n",
+                  "children": [],
+                  "traceback_tail_observed": true,
+                  "frames": [
+                    {
+                      "file": "/opt/venv/bin/jupyter-nbconvert",
+                      "line": 6,
+                      "function": "<module>"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/jupyter_core/application.py",
+                      "line": 283,
+                      "function": "launch_instance"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/traitlets/config/application.py",
+                      "line": 1075,
+                      "function": "launch_instance"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py",
+                      "line": 420,
+                      "function": "start"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py",
+                      "line": 597,
+                      "function": "convert_notebooks"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py",
+                      "line": 563,
+                      "function": "convert_single_notebook"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/nbconvertapp.py",
+                      "line": 487,
+                      "function": "export_single_notebook"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py",
+                      "line": 201,
+                      "function": "from_filename"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py",
+                      "line": 220,
+                      "function": "from_file"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/notebook.py",
+                      "line": 36,
+                      "function": "from_notebook_node"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py",
+                      "line": 154,
+                      "function": "from_notebook_node"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py",
+                      "line": 353,
+                      "function": "_preprocess"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/base.py",
+                      "line": 48,
+                      "function": "__call__"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/execute.py",
+                      "line": 103,
+                      "function": "preprocess"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/execute.py",
+                      "line": 124,
+                      "function": "preprocess_cell"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/jupyter_core/utils/__init__.py",
+                      "line": 165,
+                      "function": "wrapped"
+                    },
+                    {
+                      "file": "/usr/local/lib/python3.11/asyncio/base_events.py",
+                      "line": 654,
+                      "function": "run_until_complete"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbclient/client.py",
+                      "line": 1062,
+                      "function": "async_execute_cell"
+                    },
+                    {
+                      "file": "/opt/venv/lib/python3.11/site-packages/nbclient/client.py",
+                      "line": 918,
+                      "function": "_check_raise_for_error"
+                    }
+                  ],
+                  "notes": [],
+                  "suppress_context": false
+                }
+              ],
+              "complete": true,
+              "completeness_scope": "structured_exception_summary",
+              "limitations": [],
+              "limits": {
+                "nodes": 64,
+                "depth": 16,
+                "frames_per_node": 32,
+                "text_characters": 65536,
+                "argument_context_characters": 8192
+              },
+              "reproduction": {
+                "source": "stored_failure_frame_values",
+                "records": [],
+                "complete": true,
+                "instruction": "Observed settings/seeds, not a guaranteed reproducer. Notes may contain a failing example or reproduce_failure blob. External state and timing can still vary. Absent values are unknown; no settings, random state or example database were changed."
+              }
+            },
+            "missing_imports": [],
+            "exception_chain_complete": true,
+            "diagnostic_id": "b610b828380b14c585f587ecd00b223a5a0ed621342a5a3e0edf5234fd2bee17"
+          }
+        }
+      ],
+      "package_changes_truncated": false,
+      "failing_environments": [
+        {
+          "python": "/opt/venv/bin/python",
+          "inventory_available": true,
+          "packages_changed": false,
+          "packages": {
+            "molpipeline": "0.9.1",
+            "pure-eval": "0.2.3",
+            "websocket-client": "1.8.0",
+            "seaborn": "0.13.2",
+            "jupyter-events": "0.10.0",
+            "fqdn": "1.5.1",
+            "contourpy": "1.3.1",
+            "soupsieve": "2.6",
+            "send2trash": "1.8.3",
+            "tornado": "6.4.1",
+            "wcwidth": "0.2.13",
+            "babel": "2.16.0",
+            "cffi": "1.17.1",
+            "pytest": "8.3.5",
+            "notebook-shim": "0.2.4",
+            "httpcore": "1.0.7",
+            "jinja2": "3.1.4",
+            "executing": "2.1.0",
+            "anyio": "4.6.2.post1",
+            "pluggy": "1.7.0",
+            "mistune": "3.0.2",
+            "pandocfilters": "1.5.1",
+            "decorator": "5.1.1",
+            "pip": "24.0",
+            "fonttools": "4.55.0",
+            "jupyterlab-server": "2.27.3",
+            "jupyter-lsp": "2.2.5",
+            "pytz": "2024.2",
+            "jupyter-client": "8.6.3",
+            "uri-template": "1.3.0",
+            "parso": "0.8.4",
+            "scikit-learn": "1.5.2",
+            "pillow": "11.0.0",
+            "comm": "0.2.2",
+            "overrides": "7.7.0",
+            "pyyaml": "6.0.2",
+            "jupyterlab-pygments": "0.3.0",
+            "json5": "0.9.28",
+            "jsonpointer": "3.0.0",
+            "certifi": "2024.8.30",
+            "rdkit": "2024.3.6",
+            "rpds-py": "0.21.0",
+            "pexpect": "4.9.0",
+            "tinycss2": "1.4.0",
+            "stack-data": "0.6.3",
+            "markupsafe": "3.0.2",
+            "sniffio": "1.3.1",
+            "rfc3339-validator": "0.1.4",
+            "python-json-logger": "2.0.7",
+            "traitlets": "5.14.3",
+            "ipython": "8.29.0",
+            "requests": "2.32.3",
+            "async-lru": "2.0.4",
+            "pandas": "2.2.3",
+            "matplotlib-inline": "0.1.7",
+            "jupyterlab": "4.3.1",
+            "fastjsonschema": "2.20.0",
+            "joblib": "1.4.2",
+            "nbclient": "0.10.0",
+            "jupyter-server": "2.14.2",
+            "pygments": "2.18.0",
+            "jsonschema": "4.23.0",
+            "platformdirs": "4.3.6",
+            "six": "1.16.0",
+            "jupyter-server-terminals": "0.5.3",
+            "bleach": "6.2.0",
+            "iniconfig": "2.3.1",
+            "numpy": "2.1.3",
+            "terminado": "0.18.1",
+            "beautifulsoup4": "4.12.3",
+            "packaging": "24.2",
+            "ipykernel": "6.29.5",
+            "h11": "0.14.0",
+            "webencodings": "0.5.1",
+            "pyzmq": "26.2.0",
+            "ptyprocess": "0.7.0",
+            "argon2-cffi-bindings": "21.2.0",
+            "debugpy": "1.8.8",
+            "rfc3986-validator": "0.1.1",
+            "nest-asyncio": "1.6.0",
+            "argon2-cffi": "23.1.0",
+            "isoduration": "20.11.0",
+            "charset-normalizer": "3.4.0",
+            "attrs": "24.2.0",
+            "idna": "3.10",
+            "nbformat": "5.10.4",
+            "jsonschema-specifications": "2024.10.1",
+            "setuptools": "79.0.1",
+            "tzdata": "2024.2",
+            "scipy": "1.14.1",
+            "threadpoolctl": "3.5.0",
+            "httpx": "0.27.2",
+            "pyparsing": "3.2.0",
+            "referencing": "0.35.1",
+            "kiwisolver": "1.4.7",
+            "cycler": "0.12.1",
+            "prompt-toolkit": "3.0.48",
+            "typing-extensions": "4.12.2",
+            "loguru": "0.7.2",
+            "arrow": "1.3.0",
+            "python-dateutil": "2.9.0.post0",
+            "types-python-dateutil": "2.9.0.20241003",
+            "psutil": "6.1.0",
+            "defusedxml": "0.7.1",
+            "jedi": "0.19.2",
+            "matplotlib": "3.9.2",
+            "urllib3": "2.2.3",
+            "pycparser": "2.22",
+            "nbconvert": "7.16.4",
+            "webcolors": "24.11.1",
+            "prometheus-client": "0.21.0",
+            "jupyter-core": "5.7.2",
+            "asttokens": "2.4.1"
+          }
+        }
+      ],
+      "inventory_available": true,
+      "native_dependencies": {},
+      "failures": [
+        {
+          "nodeid": "ci-script::10a7259e5fbb07c3433141b1859d03588c153fff8d951940eca6d8f341d9bab7::step-4",
+          "phase": "ci_step",
+          "command": "python test_extras/test_notebooks/test_notebooks.py  --continue-on-failure",
+          "traceback": "        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/exporters/exporter.py\", line 353, in _preprocess\n    nbc, resc = preprocessor(nbc, resc)\n                ^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/base.py\", line 48, in __call__\n    return self.preprocess(nb, resources)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/execute.py\", line 103, in preprocess\n    self.preprocess_cell(cell, resources, index)\n  File \"/opt/venv/lib/python3.11/site-packages/nbconvert/preprocessors/execute.py\", line 124, in preprocess_cell\n    cell = self.execute_cell(cell, index, store_history=True)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/jupyter_core/utils/__init__.py\", line 165, in wrapped\n    return loop.run_until_complete(inner)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.11/asyncio/base_events.py\", line 654, in run_until_complete\n    return future.result()\n           ^^^^^^^^^^^^^^^\n  File \"/opt/venv/lib/python3.11/site-packages/nbclient/client.py\", line 1062, in async_execute_cell\n    await self._check_raise_for_error(cell, cell_index, exec_reply)\n  File \"/opt/venv/lib/python3.11/site-packages/nbclient/client.py\", line 918, in _check_raise_for_error\n    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)\nnbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:\n------------------\nimport numpy as np\n\nfrom molpipeline import Pipeline\nfrom molpipeline.any2mol import AutoToMol\nfrom molpipeline.mol2mol import ElementFilter\nfrom molpipeline.mol2any import MolToMorganFP\nfrom molpipeline.estimators import MurckoScaffoldClustering\n\nimport pandas as pd\nfrom rdkit import Chem\nfrom rdkit.Chem import PandasTools\n\nfrom sklearn.ensemble import RandomForestClassifier\nfrom sklearn.metrics import roc_auc_score\nfrom sklearn.model_selection import GroupKFold\n------------------\n\n\n\u001b[0;31m---------------------------------------------------------------------------\u001b[0m\n\u001b[0;31mImportError\u001b[0m                               Traceback (most recent call last)\nCell \u001b[0;32mIn[1], line 11\u001b[0m\n\u001b[1;32m      9\u001b[0m \u001b[38;5;28;01mimport\u001b[39;00m \u001b[38;5;21;01mpandas\u001b[39;00m \u001b[38;5;28;01mas\u001b[39;00m \u001b[38;5;21;01mpd\u001b[39;00m\n\u001b[1;32m     10\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m Chem\n\u001b[0;32m---> 11\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m PandasTools\n\u001b[1;32m     13\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01msklearn\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mensemble\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m RandomForestClassifier\n\u001b[1;32m     14\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01msklearn\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mmetrics\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m roc_auc_score\n\nFile \u001b[0;32m/opt/venv/lib/python3.11/site-packages/rdkit/Chem/PandasTools.py:134\u001b[0m\n\u001b[1;32m    132\u001b[0m \u001b[38;5;28;01mimport\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\n\u001b[1;32m    133\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m Chem, DataStructs\n\u001b[0;32m--> 134\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m AllChem, Draw, SDWriter, rdchem\n\u001b[1;32m    135\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mScaffolds\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m MurckoScaffold\n\u001b[1;32m    137\u001b[0m InteractiveRenderer \u001b[38;5;241m=\u001b[39m \u001b[38;5;28;01mNone\u001b[39;00m\n\nFile \u001b[0;32m/opt/venv/lib/python3.11/site-packages/rdkit/Chem/Draw/__init__.py:21\u001b[0m\n\u001b[1;32m     19\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m rdBase\n\u001b[1;32m     20\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m rdDepictor\n\u001b[0;32m---> 21\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mDraw\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m rdMolDraw2D\n\u001b[1;32m     22\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mDraw\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mMolDrawing\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m DrawingOptions\n\u001b[1;32m     23\u001b[0m \u001b[38;5;28;01mfrom\u001b[39;00m \u001b[38;5;21;01mrdkit\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mChem\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mDraw\u001b[39;00m\u001b[38;5;21;01m.\u001b[39;00m\u001b[38;5;21;01mMolDrawing\u001b[39;00m \u001b[38;5;28;01mimport\u001b[39;00m MolDrawing\n\n\u001b[0;31mImportError\u001b[0m: libXrender.so.1: cannot open shared object file: No such file or directory\n\n\nJupyter notebooks executed with 1 errors.\n\n"
+        }
+      ],
+      "instruction": "Package versions belong ONLY to their named interpreter. Installed versions are not proof that a failing test executed them. Inventory is a separate pre-test snapshot; prefer failure-time dependency_distribution_evidence and repair_effect when a runner recreated its environment. An unchanged tox/nox snapshot does not establish that a main-venv pin tested the hypothesis. A rollback does not erase these observations; a successful install is not evidence of API compatibility."
+    },
+    "attempted_python": "3.11.18",
+    "repair_effect": {
+      "checks": [
+        {
+          "python": "/opt/tools/pip/bin/python",
+          "name": "pip",
+          "requirement": "pip==26.0.1",
+          "step": "bootstrap-pip",
+          "origin": "retained_step",
+          "install_python": "/opt/tools/pip/bin/python",
+          "is_install_environment": true,
+          "is_failing_environment": false,
+          "before": "26.0.1",
+          "after": "26.0.1",
+          "version_source": "recorded_inventory",
+          "before_version_source": "recorded_inventory",
+          "changed": false,
+          "constraint_satisfied": true,
+          "status": "constraint_observed"
+        }
+      ],
+      "total_checks": 1,
+      "truncated": false,
+      "native_dependency_repairs": {},
+      "dependency_lifecycle": [],
+      "policy_effects": [],
+      "resolver_effects": [],
+      "dependency_combinations": [],
+      "full_regression": {
+        "status": "incomplete",
+        "original_scope_preserved": true,
+        "collection_matches_run": true,
+        "new_behavior_ids": [
+          "behavior:a9aa6f91dd112dbe"
+        ],
+        "remaining_behavior_ids": [],
+        "test_transitions": {
+          "verified": false,
+          "proof": "insufficient_per_test_outcome_evidence",
+          "resolved_tests": [],
+          "newly_failing_tests": [],
+          "remaining_failing_tests": [],
+          "instruction": "Resolved tests passed in this candidate; new failures are separate obligations. A partially successful combination is not globally disproven. Preserve its verified gains while repairing the new or remaining failures, then repeat the original full suite."
+        },
+        "counts": {
+          "collected": 1,
+          "completed": 1,
+          "passed": 0,
+          "failed": 1,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "hypothesis_outcomes": [],
+      "uninspected_steps": [
+        "controller-pyzmq-poll"
+      ],
+      "uninspected_step_count": 1,
+      "instruction": "These compare explicit requested constraints with recorded versions, not test causality. Only failure-distribution evidence describes a failure-time version; recorded_inventory is a separate pre-test snapshot. A missing constraint is not proof that the compatibility hypothesis was tested; inspect later reinstalls and isolated resolvers. Conflicting versions remain unknown. constraint_observed does not prove compatibility. retained_constraint_regressed means a previously observed bound in an unchanged step no longer matches the resulting environment; inspect later installs before rejecting the hypothesis. Constraint files, markers, environment updates and unknown shell forms need separate evidence."
+    },
+    "verified_repair_provenance": {
+      "plan_sha256": "641b692b77ac85852c15faa6f6602a2b4412d885ce8f5f66e4d725f12801169e",
+      "newly_verified": [],
+      "regressed_targets": []
+    },
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-25a06b74295e4c96bd6dafef07a37482",
+        "kind": "validation",
+        "name": "candidate-02-validation",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-basf/jobs/job-1/logs/evidence/evidence-25a06b74295e4c96bd6dafef07a37482.txt",
+        "sha256": "4cb2707cab28c2adf6b95b8dd50604447f7d2d3113266fa287c9decc71ceecb7",
+        "bytes": 624937,
+        "original_bytes": 624937,
+        "truncated": false,
+        "candidate": "641b692b77ac85852c15faa6f6602a2b4412d885ce8f5f66e4d725f12801169e",
+        "stage": "verification"
+      },
+      {
+        "artifact_id": "evidence-278473c0ed9e4be7b3f39166a1af60c3",
+        "kind": "feedback",
+        "name": "candidate-02-feedback",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-basf/jobs/job-1/logs/evidence/evidence-278473c0ed9e4be7b3f39166a1af60c3.txt",
+        "sha256": "8648b0e175153066de3f3e67693d0b6cd5e0f68323efaaaee1c8a553d3f08cc7",
+        "bytes": 796311,
+        "original_bytes": 796311,
+        "truncated": false,
+        "candidate": "641b692b77ac85852c15faa6f6602a2b4412d885ce8f5f66e4d725f12801169e",
+        "stage": "verification"
+      }
+    ],
+    "partial_progress": true,
+    "test_scope_check": {
+      "ok": true,
+      "reasons": [],
+      "outcome_comparison": "not_comparable",
+      "corrected_fixture_count": 0,
+      "baseline_selection_sha256": "d6fb08d0448421cdace096a0e2f16875663f514e6688de053642648f86f07d6c",
+      "candidate_selection_sha256": "d6fb08d0448421cdace096a0e2f16875663f514e6688de053642648f86f07d6c"
+    },
+    "branch_continuation": {
+      "allowed": false,
+      "depth": 0,
+      "best_checkpoint_retained": false,
+      "guarded_test_ids": [],
+      "test_transitions": {
+        "verified": false,
+        "proof": "insufficient_per_test_outcome_evidence",
+        "resolved_tests": [],
+        "newly_failing_tests": [],
+        "remaining_failing_tests": [],
+        "instruction": "Resolved tests passed in this candidate; new failures are separate obligations. A partially successful combination is not globally disproven. Preserve its verified gains while repairing the new or remaining failures, then repeat the original full suite."
+      },
+      "reason": "best_candidate_promoted",
+      "budget": "At most two consecutive non-best continuations; existing repair/time budgets remain unchanged.",
+      "failure_regression": {
+        "regressed": false,
+        "proof": "not_established",
+        "newly_failing_nodeids": []
+      }
+    },
+    "historical_only": false
+  }
+}
