@@ -1,0 +1,1074 @@
+{
+  "plan": {
+    "python_version": "3.12",
+    "manager": "pip",
+    "rationale": "Prefer repository lockfiles, Python constraints and CI evidence; resolve project dependencies together and isolate provisioning tools.",
+    "tool_versions": {
+      "pip": "25.1.1",
+      "uv": "0.6.17",
+      "poetry": "2.1.2",
+      "pdm": "2.24.0",
+      "pipenv": "2024.4.1",
+      "hatch": "1.14.0",
+      "micromamba": "2.10.0",
+      "pytest": "8.3.5",
+      "tox": "4.25.0",
+      "nox": "2025.2.9",
+      "pipx": "1.7.1"
+    },
+    "environment_mode": "phase_scoped_v2",
+    "env": {
+      "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SHELL": "/bin/bash",
+      "VIRTUAL_ENV": "/opt/venv"
+    },
+    "steps": [
+      {
+        "id": "prepare-build-wheels",
+        "command": "mkdir -p /opt/env-agent-wheels",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "configure-debian-https",
+        "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-artifact-tools",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "prepare-native-build-prerequisites",
+        "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "bootstrap-pip",
+        "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+        "cwd": ".",
+        "env": {
+          "VIRTUAL_ENV": ""
+        }
+      },
+      {
+        "id": "create-project-env",
+        "command": "/usr/local/bin/python -m venv /opt/venv",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "recipe-node18-download-tools",
+        "command": "apt-get update && apt-get install -y --no-install-recommends curl xz-utils",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "recipe-node18-download",
+        "command": "mkdir -p /tmp/node18 && cd /tmp/node18 && curl -fsSLO https://nodejs.org/dist/v18.20.8/node-v18.20.8-linux-x64.tar.xz && curl -fsSLO https://nodejs.org/dist/v18.20.8/SHASUMS256.txt && grep -E '^[0-9a-f]{64}  node-v18[.]20[.]8-linux-x64[.]tar[.]xz$' SHASUMS256.txt > node.sha256",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "recipe-node18-verify",
+        "command": "cd /tmp/node18 && sha256sum -c node.sha256",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "recipe-node18-install",
+        "command": "install -d /opt/node-v18.20.8 /usr/local/bin && tar -xJf /tmp/node18/node-v18.20.8-linux-x64.tar.xz --strip-components=1 -C /opt/node-v18.20.8 && ln -sfn /opt/node-v18.20.8/bin/node /usr/local/bin/node && ln -sfn /opt/node-v18.20.8/bin/npm /usr/local/bin/npm && ln -sfn /opt/node-v18.20.8/bin/npx /usr/local/bin/npx",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "recipe-check-6356b68a3f81cf46-0",
+        "command": "/usr/local/bin/python -c 'import subprocess; actual=subprocess.check_output([\"node\",\"-p\",\"process.versions.node\"],text=True).strip(); expected=['\"'\"'18'\"'\"', '\"'\"'20'\"'\"', '\"'\"'8'\"'\"']; source='\"'\"'unmodeled_action:actions/setup-node@v4#step-3'\"'\"'; assert actual.split(\".\")[:len(expected)] == expected, (source,actual,expected)'",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:3"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-01",
+        "command": "npm install -g yarn",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "NETBOX_CONFIGURATION": "netbox.configuration_testing"
+        },
+        "provides": [
+          "ci-step:4"
+        ]
+      },
+      {
+        "id": "recipe-node18-yarn-cache-prepare",
+        "command": "cache_dir=\"$(yarn cache dir)\" && mkdir -p \"$cache_dir\"",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:5"
+        ]
+      },
+      {
+        "id": "recipe-check-e1296b141e5f15e8-0",
+        "command": "/usr/local/bin/python -c 'import subprocess; actual=subprocess.check_output([\"node\",\"-p\",\"process.versions.node\"],text=True).strip(); expected=['\"'\"'18'\"'\"', '\"'\"'20'\"'\"', '\"'\"'8'\"'\"']; source='\"'\"'unmodeled_action:actions/setup-node@v4#step-5'\"'\"'; assert actual.split(\".\")[:len(expected)] == expected, (source,actual,expected)'",
+        "cwd": ".",
+        "env": {},
+        "provides": [
+          "ci-step:5"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-02",
+        "command": "yarn --cwd netbox/project-static",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "NETBOX_CONFIGURATION": "netbox.configuration_testing"
+        },
+        "provides": [
+          "ci-step:6"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-03",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "NETBOX_CONFIGURATION": "netbox.configuration_testing"
+        },
+        "provides": [
+          "ci-step:7"
+        ]
+      },
+      {
+        "id": "ci-test-prereq-04",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pycodestyle coverage tblib",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "NETBOX_CONFIGURATION": "netbox.configuration_testing"
+        },
+        "provides": [
+          "ci-step:7"
+        ]
+      },
+      {
+        "id": "install-project",
+        "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -r requirements.txt",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "ci-test-prereq-05",
+        "command": "mkdocs build",
+        "cwd": ".",
+        "env": {
+          "CI": "true",
+          "GITHUB_ACTIONS": "true",
+          "NETBOX_CONFIGURATION": "netbox.configuration_testing"
+        },
+        "provides": [
+          "ci-step:8"
+        ]
+      },
+      {
+        "id": "controller-verify-python",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '12']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nPY",
+        "cwd": ".",
+        "env": {}
+      },
+      {
+        "id": "controller-ensure-pytest",
+        "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+        "cwd": ".",
+        "env": {}
+      }
+    ],
+    "test": {
+      "python": "/opt/venv/bin/python",
+      "cwd": ".",
+      "roots": [],
+      "imports": [],
+      "setup": [
+        {
+          "id": "ci-runtime-01",
+          "command": "python netbox/manage.py collectstatic --no-input",
+          "cwd": ".",
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true",
+            "NETBOX_CONFIGURATION": "netbox.configuration_testing"
+          },
+          "provides": [
+            "ci-step:9"
+          ]
+        },
+        {
+          "id": "ci-runtime-02",
+          "command": "python netbox/manage.py makemigrations --check",
+          "cwd": ".",
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true",
+            "NETBOX_CONFIGURATION": "netbox.configuration_testing"
+          },
+          "provides": [
+            "ci-step:10"
+          ]
+        },
+        {
+          "id": "ci-runtime-03",
+          "command": "pycodestyle --ignore=W504,E501 --exclude=node_modules netbox/",
+          "cwd": ".",
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true",
+            "NETBOX_CONFIGURATION": "netbox.configuration_testing"
+          },
+          "provides": [
+            "ci-step:11"
+          ]
+        },
+        {
+          "id": "ci-runtime-04",
+          "command": "yarn --cwd netbox/project-static validate",
+          "cwd": ".",
+          "env": {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true",
+            "NETBOX_CONFIGURATION": "netbox.configuration_testing"
+          },
+          "provides": [
+            "ci-step:12"
+          ]
+        }
+      ],
+      "runner": "command",
+      "command": "bash -eo pipefail -c '# repo-env-ci-sequence-v1: [\"step-14-test-1\"]\n# repo-env-ci-prerequisites-v1: [13]\nexport GITHUB_WORKSPACE=\"$(cd -- . && pwd)\"\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport NETBOX_CONFIGURATION=netbox.configuration_testing\nexport CI=true\nexport GITHUB_ACTIONS=true\nscripts/verify-bundles.sh\n)\nif [ -n \"${REPO_ENV_CI_PREREQUISITES:-}\" ]; then printf \"%s\\n\" 13 >> \"$REPO_ENV_CI_PREREQUISITES\"; fi\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport NETBOX_CONFIGURATION=netbox.configuration_testing\nexport CI=true\nexport GITHUB_ACTIONS=true\nREPO_ENV_CI_STAGE=step-14-test-1 coverage run --source=\"netbox/\" netbox/manage.py test netbox/ --parallel\n)\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport NETBOX_CONFIGURATION=netbox.configuration_testing\nexport CI=true\nexport GITHUB_ACTIONS=true\ncoverage report --skip-covered --omit '\"'\"'*/migrations/*,*/tests/*'\"'\"'\n)'",
+      "per_test_timeout": 300,
+      "env": {},
+      "service_network": "forwarded",
+      "services": [
+        {
+          "name": "redis",
+          "image": "redis",
+          "env": {},
+          "command": [],
+          "ready": [],
+          "timeout": 600,
+          "readiness": {
+            "type": "tcp",
+            "ports": [
+              6379
+            ],
+            "mode": "any",
+            "source": ".:ports",
+            "confidence": "inferred"
+          },
+          "init": [],
+          "aliases": [
+            "redis"
+          ],
+          "volumes": [],
+          "ports": [
+            {
+              "listen": 6379,
+              "target": 6379
+            }
+          ],
+          "files": []
+        },
+        {
+          "name": "postgres",
+          "image": "postgres",
+          "env": {
+            "POSTGRES_PASSWORD": "[REDACTED]",
+            "POSTGRES_USER": "netbox"
+          },
+          "command": [],
+          "ready": [
+            "/bin/sh",
+            "-c",
+            "pg_isready"
+          ],
+          "timeout": 600,
+          "readiness": {
+            "type": "exec",
+            "argv": [
+              "/bin/sh",
+              "-c",
+              "pg_isready"
+            ],
+            "source": ".:healthcheck",
+            "confidence": "healthcheck"
+          },
+          "init": [],
+          "aliases": [
+            "postgres"
+          ],
+          "volumes": [],
+          "ports": [
+            {
+              "listen": 5432,
+              "target": 5432
+            }
+          ],
+          "files": []
+        }
+      ]
+    },
+    "warnings": [
+      "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+      "Using repository test entry .github/workflows/ci.yml: bash -eo pipefail -c '# repo-env-ci-sequence-v1: [\"step-14-test-1\"]\n# repo-env-ci-prerequisites-v1: [13]\nexport GITHUB_WORKSPACE=\"$(cd -- . && pwd)\"\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport NETBOX_CONFIGURATION=netbox.configuration_testing\nexport CI=true\nexport GITHUB_ACTIONS=true\nscripts/verify-bundles.sh\n)\nif [ -n \"${REPO_ENV_CI_PREREQUISITES:-}\" ]; then printf \"%s\\n\" 13 >> \"$REPO_ENV_CI_PREREQUISITES\"; fi\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport NETBOX_CONFIGURATION=netbox.configuration_testing\nexport CI=true\nexport GITHUB_ACTIONS=true\nREPO_ENV_CI_STAGE=step-14-test-1 coverage run --source=\"netbox/\" netbox/manage.py test netbox/ --parallel\n)\n(\ncd -- \"$GITHUB_WORKSPACE\"/.\nexport NETBOX_CONFIGURATION=netbox.configuration_testing\nexport CI=true\nexport GITHUB_ACTIONS=true\ncoverage report --skip-covered --omit '\"'\"'*/migrations/*,*/tests/*'\"'\"'\n)'"
+    ]
+  },
+  "feedback": {
+    "stage": "provisioning",
+    "mode": "checkpointed_exploration",
+    "failed_step": "recipe-node18-yarn-cache-prepare",
+    "failed_step_index": 12,
+    "completed_steps": 12,
+    "reused_steps": 0,
+    "returncode": 127,
+    "command_returncode": 127,
+    "integrity": {
+      "kind": "integrity",
+      "ok": true,
+      "checked": 1678,
+      "changed": [],
+      "schema_version": 3,
+      "git_metadata_protected": true,
+      "symlink_policy": "preserve-no-follow-v1",
+      "added": [],
+      "ci_generated_files": {
+        "status": "recorded",
+        "step": 12,
+        "added": [],
+        "updated_locks": [],
+        "source": null
+      },
+      "probe_provenance": {
+        "runtime_id": "14001cfeb3bc48068ee683738b443b11",
+        "version": "0.21.404",
+        "source": "execution/runtime_probe.py",
+        "sha256": "41d75bc9075d56ff3e65e00ef37e2bbdabf68a0273154b2b08df090cb9a69a07",
+        "bytes": 1226327,
+        "origin": "package_import_snapshot"
+      }
+    },
+    "discarded_preparation": null,
+    "timed_out": false,
+    "cancelled": false,
+    "log_tail": "/bin/bash: line 1: yarn: command not found\n",
+    "failure_detail": "/bin/bash: line 1: yarn: command not found",
+    "build_context": {},
+    "log_path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/run.log",
+    "output_truncated": false,
+    "log_truncated": false,
+    "diagnostic_artifacts": [
+      {
+        "artifact_id": "evidence-4e0f57e1706649cf9902cbc9430ab760",
+        "kind": "command_output",
+        "name": "builder-01-explore-step-13-recipe-node18-yarn-cache-prepare",
+        "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-4e0f57e1706649cf9902cbc9430ab760.txt",
+        "sha256": "69c24648d7cf76516587b2f218f90486769236ee4b97b76fb47fc6b0bb94481a",
+        "bytes": 43,
+        "original_bytes": 43,
+        "truncated": false,
+        "command_log_part": 1,
+        "command_log_parts": 1,
+        "source_output_truncated": false
+      }
+    ],
+    "failed_command": {
+      "id": "recipe-node18-yarn-cache-prepare",
+      "command": "cache_dir=\"$(yarn cache dir)\" && mkdir -p \"$cache_dir\"",
+      "cwd": ".",
+      "env": {},
+      "provides": [
+        "ci-step:5"
+      ]
+    },
+    "bootstrap_phase": null,
+    "execution_environment": {
+      "base_image": "python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+      "platform": "linux/amd64",
+      "provisioning_dns": [
+        "192.168.5.1"
+      ],
+      "provisioning_policy": {
+        "user": "0:0",
+        "exploration_no_new_privileges": true,
+        "scope": "bootstrap_installation_and_constructed_image",
+        "owner": "controller"
+      },
+      "installation_cache": {
+        "volume": null,
+        "volumes": {
+          "pip": "repo-env-agent-install-9e41e2bd9455b6ae8ec32bbdbf09b4e6-pip-http-v2",
+          "apt": "repo-env-agent-install-9e41e2bd9455b6ae8ec32bbdbf09b4e6-apt"
+        },
+        "reused": true,
+        "layout": "download_directories_v3",
+        "policy": "shared",
+        "contents": "installer_downloads"
+      },
+      "os_release": {
+        "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+        "VERSION_ID": "12",
+        "VERSION_CODENAME": "bookworm",
+        "ID": "debian"
+      },
+      "inventories": [
+        {
+          "python": "/opt/venv/bin/python",
+          "source": "main_interpreter_fallback",
+          "fallback": true,
+          "roles": [
+            "project_fallback"
+          ],
+          "ownership_status": "interpreter_verified",
+          "available": true,
+          "probe": {
+            "returncode": 0,
+            "timed_out": false,
+            "cancelled": false,
+            "timeout_reason": null,
+            "output_truncated": false,
+            "log_truncated": false,
+            "duration_seconds": 0.225,
+            "evidence_artifact": {
+              "artifact_id": "evidence-fe7d48d9c28e4ebc91f69239d4f67ae1",
+              "kind": "package_inventory_probe",
+              "name": "builder-01-explore-failed-package-inventory-1",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-fe7d48d9c28e4ebc91f69239d4f67ae1.txt",
+              "sha256": "8af664e9c058b5218472d95bad08693656d85e6093d38709c615c99c386d3900",
+              "bytes": 700,
+              "original_bytes": 700,
+              "truncated": false
+            },
+            "packages_complete": true,
+            "metadata_errors": []
+          },
+          "inventory": {
+            "python": {
+              "version": "3.12.16",
+              "executable": "/opt/venv/bin/python",
+              "prefix": "/opt/venv",
+              "base_prefix": "/usr/local",
+              "paths": {
+                "purelib": "/opt/venv/lib/python3.12/site-packages",
+                "platlib": "/opt/venv/lib/python3.12/site-packages",
+                "scripts": "/opt/venv/bin"
+              }
+            },
+            "observation_scope": "post_failure_inventory_not_failed_process_environment",
+            "packages": [
+              {
+                "name": "pip",
+                "version": "25.0.1",
+                "requires_dist": [],
+                "homepage": "",
+                "project_urls": [
+                  "Homepage, https://pip.pypa.io/",
+                  "Documentation, https://pip.pypa.io",
+                  "Source, https://github.com/pypa/pip",
+                  "Changelog, https://pip.pypa.io/en/stable/news/"
+                ]
+              }
+            ],
+            "packages_complete": true,
+            "errors": [],
+            "metadata_provider": "importlib.metadata"
+          }
+        }
+      ],
+      "dependency_syntax": [],
+      "inventory": {
+        "python": {
+          "version": "3.12.16",
+          "executable": "/opt/venv/bin/python",
+          "prefix": "/opt/venv",
+          "base_prefix": "/usr/local",
+          "paths": {
+            "purelib": "/opt/venv/lib/python3.12/site-packages",
+            "platlib": "/opt/venv/lib/python3.12/site-packages",
+            "scripts": "/opt/venv/bin"
+          }
+        },
+        "observation_scope": "post_failure_inventory_not_failed_process_environment",
+        "packages": [
+          {
+            "name": "pip",
+            "version": "25.0.1",
+            "requires_dist": [],
+            "homepage": "",
+            "project_urls": [
+              "Homepage, https://pip.pypa.io/",
+              "Documentation, https://pip.pypa.io",
+              "Source, https://github.com/pypa/pip",
+              "Changelog, https://pip.pypa.io/en/stable/news/"
+            ]
+          }
+        ],
+        "packages_complete": true,
+        "errors": [],
+        "metadata_provider": "importlib.metadata"
+      },
+      "inventory_owner": {
+        "python": "/opt/venv/bin/python",
+        "source": "main_interpreter_fallback",
+        "fallback": true,
+        "roles": [
+          "project_fallback"
+        ],
+        "ownership_status": "interpreter_verified",
+        "available": true,
+        "probe": {
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "timeout_reason": null,
+          "output_truncated": false,
+          "log_truncated": false,
+          "duration_seconds": 0.225,
+          "evidence_artifact": {
+            "artifact_id": "evidence-fe7d48d9c28e4ebc91f69239d4f67ae1",
+            "kind": "package_inventory_probe",
+            "name": "builder-01-explore-failed-package-inventory-1",
+            "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-fe7d48d9c28e4ebc91f69239d4f67ae1.txt",
+            "sha256": "8af664e9c058b5218472d95bad08693656d85e6093d38709c615c99c386d3900",
+            "bytes": 700,
+            "original_bytes": 700,
+            "truncated": false
+          },
+          "packages_complete": true,
+          "metadata_errors": []
+        }
+      },
+      "installation_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+      "installation_steps": [
+        {
+          "origin_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+          "step_prefix_sha256": "282633fa303db1f313da312d98380277441a31d015944e7d95fe113d13a96c42",
+          "step_index": 0,
+          "step": {
+            "id": "prepare-build-wheels",
+            "command": "mkdir -p /opt/env-agent-wheels",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-01-prepare-build-wheels",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.11,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-64a4e7967a784dba81283581c66d25df",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-01-prepare-build-wheels",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-64a4e7967a784dba81283581c66d25df.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+          "step_prefix_sha256": "008eb6304e9e117130b9c3ead619ef77c41cc676898d5b13a58bc2dc0ae671c8",
+          "step_index": 1,
+          "step": {
+            "id": "configure-debian-https",
+            "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-02-configure-debian-https",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.225,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-ea8a5045db2342b7b3c7eb9de225eb72",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-02-configure-debian-https",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-ea8a5045db2342b7b3c7eb9de225eb72.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+          "step_prefix_sha256": "fe835bffeaf82211e27fb3f7175f75b52090e8d58f6f2e6436abfcd9122e6789",
+          "step_index": 2,
+          "step": {
+            "id": "controller-artifact-tools",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends git))",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-03-controller-artifact-tools",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 17.279,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-6276afeb3c0f470688b2a314e6a73666",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-03-controller-artifact-tools",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-6276afeb3c0f470688b2a314e6a73666.txt",
+              "sha256": "b4f325fb8d0ee7a8fe7a3c7a62d4a71956a1cc6e863590102ce8c78f0a90576e",
+              "bytes": 11902,
+              "original_bytes": 11902,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+          "step_prefix_sha256": "f8fe58014596b9a723981cae9118131408216d355847b053f81ee25777c484bd",
+          "step_index": 3,
+          "step": {
+            "id": "prepare-native-build-prerequisites",
+            "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-04-prepare-native-build-prerequisites",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 37.366,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-30dc57a73863407f86478ce633f7e2a4",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-04-prepare-native-build-prerequisites",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-30dc57a73863407f86478ce633f7e2a4.txt",
+              "sha256": "729ed03e547e1438a549a3d5901606e6ed207593e4c75da39677d1b737c99487",
+              "bytes": 26247,
+              "original_bytes": 26247,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+          "step_prefix_sha256": "660fa7764e41c7104d4119c20c2e26a6706ca60e0ed82a147fbec5753094662f",
+          "step_index": 4,
+          "step": {
+            "id": "bootstrap-pip",
+            "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==25.1.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+            "cwd": ".",
+            "env": {
+              "VIRTUAL_ENV": ""
+            }
+          },
+          "command_name": "builder-01-explore-step-05-bootstrap-pip",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 8.656,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-57230d62bb8d4d039db798339bce8dfb",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-05-bootstrap-pip",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-57230d62bb8d4d039db798339bce8dfb.txt",
+              "sha256": "708a5d8b70707fed02c8fe0ac3a4b08ab635bdc9f5b11c19d74b12a6673baa9b",
+              "bytes": 540,
+              "original_bytes": 540,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+          "step_prefix_sha256": "efd4518d38962de328d8177eefd4fa3b5fece508cb6cbd3f706c47b67087edeb",
+          "step_index": 5,
+          "step": {
+            "id": "create-project-env",
+            "command": "/usr/local/bin/python -m venv /opt/venv",
+            "cwd": ".",
+            "env": {}
+          },
+          "command_name": "builder-01-explore-step-06-create-project-env",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 3.161,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-715fd700bada4ab497ce3514ea3138b5",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-06-create-project-env",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-715fd700bada4ab497ce3514ea3138b5.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+          "step_prefix_sha256": "32ec884f0c7a345482449e074814d8a1536611342137bbc7cb3419f52f234910",
+          "step_index": 6,
+          "step": {
+            "id": "recipe-node18-download-tools",
+            "command": "apt-get update && apt-get install -y --no-install-recommends curl xz-utils",
+            "cwd": ".",
+            "env": {},
+            "provides": [
+              "ci-step:3"
+            ]
+          },
+          "command_name": "builder-01-explore-step-07-recipe-node18-download-tools",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 5.835,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-5dbe5897c1464b9980a9cbb02d838720",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-07-recipe-node18-download-tools",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-5dbe5897c1464b9980a9cbb02d838720.txt",
+              "sha256": "3dfd752fad76a6cfbd9953b6b456643f912d46d6bf5bece849224d34176a6a44",
+              "bytes": 2010,
+              "original_bytes": 2010,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+          "step_prefix_sha256": "89acd0c9764ac58796dc6e80183b0c1c5b64c87ed8269fc98eff0603c96f3081",
+          "step_index": 7,
+          "step": {
+            "id": "recipe-node18-download",
+            "command": "mkdir -p /tmp/node18 && cd /tmp/node18 && curl -fsSLO https://nodejs.org/dist/v18.20.8/node-v18.20.8-linux-x64.tar.xz && curl -fsSLO https://nodejs.org/dist/v18.20.8/SHASUMS256.txt && grep -E '^[0-9a-f]{64}  node-v18[.]20[.]8-linux-x64[.]tar[.]xz$' SHASUMS256.txt > node.sha256",
+            "cwd": ".",
+            "env": {},
+            "provides": [
+              "ci-step:3"
+            ]
+          },
+          "command_name": "builder-01-explore-step-08-recipe-node18-download",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 2.336,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-8dd6b343fe7a46ef9ab3ccbdb58c86bb",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-08-recipe-node18-download",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-8dd6b343fe7a46ef9ab3ccbdb58c86bb.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+          "step_prefix_sha256": "77fc82a6555948d13ce0b20d58441a7dd63772de5502c33b36255f73c2358a6f",
+          "step_index": 8,
+          "step": {
+            "id": "recipe-node18-verify",
+            "command": "cd /tmp/node18 && sha256sum -c node.sha256",
+            "cwd": ".",
+            "env": {},
+            "provides": [
+              "ci-step:3"
+            ]
+          },
+          "command_name": "builder-01-explore-step-09-recipe-node18-verify",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.329,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-78c855a028bb4009be9d345d46984000",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-09-recipe-node18-verify",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-78c855a028bb4009be9d345d46984000.txt",
+              "sha256": "6e9a9c59916d0f6069598c36e415d6004d7ade8659136ce0912a779864993924",
+              "bytes": 35,
+              "original_bytes": 35,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+          "step_prefix_sha256": "ae3ca44e4d71067be3d6c8d783ce1c3a931f70e99304d83f0eeb6edfe535db2a",
+          "step_index": 9,
+          "step": {
+            "id": "recipe-node18-install",
+            "command": "install -d /opt/node-v18.20.8 /usr/local/bin && tar -xJf /tmp/node18/node-v18.20.8-linux-x64.tar.xz --strip-components=1 -C /opt/node-v18.20.8 && ln -sfn /opt/node-v18.20.8/bin/node /usr/local/bin/node && ln -sfn /opt/node-v18.20.8/bin/npm /usr/local/bin/npm && ln -sfn /opt/node-v18.20.8/bin/npx /usr/local/bin/npx",
+            "cwd": ".",
+            "env": {},
+            "provides": [
+              "ci-step:3"
+            ]
+          },
+          "command_name": "builder-01-explore-step-10-recipe-node18-install",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 2.709,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-92a1c44ccfe349608ee6cc47562bf92b",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-10-recipe-node18-install",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-92a1c44ccfe349608ee6cc47562bf92b.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+          "step_prefix_sha256": "c18082c8c6a446f111dd31c22c095cf6593560b97c968fda5c84c145acc5e2b2",
+          "step_index": 10,
+          "step": {
+            "id": "recipe-check-6356b68a3f81cf46-0",
+            "command": "/usr/local/bin/python -c 'import subprocess; actual=subprocess.check_output([\"node\",\"-p\",\"process.versions.node\"],text=True).strip(); expected=['\"'\"'18'\"'\"', '\"'\"'20'\"'\"', '\"'\"'8'\"'\"']; source='\"'\"'unmodeled_action:actions/setup-node@v4#step-3'\"'\"'; assert actual.split(\".\")[:len(expected)] == expected, (source,actual,expected)'",
+            "cwd": ".",
+            "env": {},
+            "provides": [
+              "ci-step:3"
+            ]
+          },
+          "command_name": "builder-01-explore-step-11-recipe-check-6356b68a3f81cf46-0",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 1.099,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-0ea4eec66cfb43cb97abb830ec974d9f",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-11-recipe-check-6356b68a3f81cf46-0",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-0ea4eec66cfb43cb97abb830ec974d9f.txt",
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "bytes": 0,
+              "original_bytes": 0,
+              "truncated": false,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+          "step_prefix_sha256": "87ccd6bfd02c0a72613fea4149d9a99fb77fbc1496351e827456b056e14b55f8",
+          "step_index": 11,
+          "step": {
+            "id": "ci-test-prereq-01",
+            "command": "npm install -g yarn",
+            "cwd": ".",
+            "env": {
+              "CI": "true",
+              "GITHUB_ACTIONS": "true",
+              "NETBOX_CONFIGURATION": "netbox.configuration_testing"
+            },
+            "provides": [
+              "ci-step:4"
+            ]
+          },
+          "command_name": "builder-01-explore-step-12-ci-test-prereq-01",
+          "returncode": 0,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 4.239,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-0283fcf038d5488884bb77f46b653b3b",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-12-ci-test-prereq-01",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-0283fcf038d5488884bb77f46b653b3b.txt",
+              "sha256": "84b3615a2b55669c4069410770606e7290261ae70a9db72789bff656c372ce48",
+              "bytes": 23,
+              "original_bytes": 23,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        },
+        {
+          "origin_candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+          "step_prefix_sha256": "d51123cec3f73a7a728b4fae3fd03cbb004276fea370844be3df18e8a2a0e0f0",
+          "step_index": 12,
+          "step": {
+            "id": "recipe-node18-yarn-cache-prepare",
+            "command": "cache_dir=\"$(yarn cache dir)\" && mkdir -p \"$cache_dir\"",
+            "cwd": ".",
+            "env": {},
+            "provides": [
+              "ci-step:5"
+            ]
+          },
+          "command_name": "builder-01-explore-step-13-recipe-node18-yarn-cache-prepare",
+          "returncode": 127,
+          "timed_out": false,
+          "cancelled": false,
+          "duration_seconds": 0.187,
+          "evidence_artifacts": [
+            {
+              "artifact_id": "evidence-4e0f57e1706649cf9902cbc9430ab760",
+              "kind": "command_output",
+              "name": "builder-01-explore-step-13-recipe-node18-yarn-cache-prepare",
+              "path": "/Users/bin/Desktop/auto-env-agent-evaluate/runs/test-netbox-community/logs/evidence/evidence-4e0f57e1706649cf9902cbc9430ab760.txt",
+              "sha256": "69c24648d7cf76516587b2f218f90486769236ee4b97b76fb47fc6b0bb94481a",
+              "bytes": 43,
+              "original_bytes": 43,
+              "truncated": false,
+              "command_log_part": 1,
+              "command_log_parts": 1,
+              "source_output_truncated": false
+            }
+          ],
+          "output_truncated": false,
+          "log_truncated": false,
+          "scope": "preparation_command_not_runtime_import"
+        }
+      ],
+      "preparation_checkpoint": {
+        "image": "repo-env-agent:checkpoint-d8c9be36c017",
+        "completed_steps": 12,
+        "candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397",
+        "scope": "successful_preparation_prefix"
+      }
+    },
+    "critic": {
+      "category": "missing_command",
+      "retryable": true,
+      "diagnosis": "required executable is absent in the failed step",
+      "suggested_action": "install the missing tool before the failed step; preserve dependency versions and requested extras",
+      "evidence": "/bin/bash: line 1: yarn: command not found",
+      "source": "deterministic_critic",
+      "component": "environment",
+      "confidence": "evidence_matched",
+      "recovery_route": "repair_environment"
+    },
+    "transport_history": [],
+    "transport_evidence": {
+      "failed_packages": [],
+      "interruptions": [],
+      "incomplete_reads": [],
+      "incomplete_reads_scope": "Single HTTP response body; a resumed range is not the full artifact size.",
+      "detail": "/bin/bash: line 1: yarn: command not found",
+      "proxy_failure": false,
+      "apt_state_incomplete": false
+    },
+    "last_activity": null,
+    "timeout_reason": null,
+    "transport_repair_requested": null,
+    "transport_retries_exhausted": false,
+    "exploration_runs": 1,
+    "repair_routing": {
+      "allowed": true,
+      "owner": "builder",
+      "reason": "diagnose_environment_with_llm"
+    },
+    "candidate_plan_sha256": "74c41f33190f385919e8994f5378f3bb7f0e14a44201050bb4a0c4b1ba58f397"
+  },
+  "execution_index": 1
+}
