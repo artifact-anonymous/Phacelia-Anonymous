@@ -1,0 +1,151 @@
+{
+  "python_version": "3.10.14",
+  "manager": "pip",
+  "rationale": "The existing plan preserves the selected Python 3.10.14, installs the project and pytest-cov before the unchanged CI pytest command, and leaves services empty appropriately. The shared fixture only adds a pytest option (`tests/conftest.py`: “Enable a command line flag for running tests decorated with @longrun”); the pretrained-model tests use dummy model implementations, and their OpenAI/Gemini API calls are commented out (`tests/test_pretrained_model_interface.py`: “Uncomment this to test manually” and “NOTE: Uncomment below lines for actual test”). No service lifecycle or required external service is evidenced for this selected test workflow.",
+  "tool_versions": {
+    "pip": "26.0.1",
+    "uv": "0.6.17",
+    "poetry": "2.1.2",
+    "pdm": "2.24.0",
+    "pipenv": "2024.4.1",
+    "hatch": "1.14.0",
+    "micromamba": "2.10.0",
+    "pytest": "8.3.5",
+    "tox": "4.25.0",
+    "nox": "2025.2.9",
+    "pipx": "1.7.1"
+  },
+  "environment_mode": "phase_scoped_v2",
+  "env": {
+    "PATH": "/opt/venv/bin:/opt/env-agent-tools/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "SHELL": "/bin/bash",
+    "VIRTUAL_ENV": "/opt/venv"
+  },
+  "steps": [
+    {
+      "id": "prepare-build-wheel-directory",
+      "command": "mkdir -p /opt/env-agent-wheels",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "configure-debian-https",
+      "command": "/usr/local/bin/python -I -S - <<'REA_DEBIAN_HTTPS'\ndef configure_debian_https(apt_root):\n    import os\n    import re\n    import shutil\n    import tempfile\n    from pathlib import Path\n\n    root = Path(apt_root)\n    sources = root / 'sources.list.d'\n    mirror = re.compile(r'(?<!\\S)http://((?:deb|security)\\.debian\\.org)(?=/|\\s|$)', re.I)\n    paths = [root / 'sources.list']\n    if not sources.is_symlink():\n        paths.extend(sorted(sources.glob('*.list')))\n        paths.extend(sorted(sources.glob('*.sources')))\n    for path in paths:\n        if path.is_symlink() or not path.is_file():\n            continue\n        original = path.read_bytes()\n        # APT source keywords and URLs are ASCII; preserve all other bytes.\n        lines = original.decode('latin-1').splitlines(keepends=True)\n        in_uris = False\n        for index, line in enumerate(lines):\n            active, marker, comment = line.partition('#')\n            if path.suffix == '.sources':\n                if not active.strip() and marker:\n                    continue\n                if not active[:1].isspace() or not active.strip():\n                    in_uris = active.lower().startswith('uris:')\n                if in_uris:\n                    prefix, colon, value = active.partition(':') if not active[:1].isspace() else ('', '', active)\n                    lines[index] = prefix + colon + mirror.sub(r'https://\\1', value) + marker + comment\n            elif re.match(r'^\\s*deb(?:-src)?\\s', active):\n                lines[index] = mirror.sub(r'https://\\1', active) + marker + comment\n        updated = ''.join(lines).encode('latin-1')\n        if updated != original:\n            # Repeated or interrupted provisioning must never leave a partial source file.\n            temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)\n            try:\n                with temp:\n                    temp.write(updated)\n                shutil.copymode(path, temp.name)\n                os.replace(temp.name, path)\n            finally:\n                if os.path.exists(temp.name):\n                    os.unlink(temp.name)\n\nconfigure_debian_https('/etc/apt')\nREA_DEBIAN_HTTPS",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-native-build-prerequisites",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends build-essential patch pkg-config && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends build-essential patch pkg-config))",
+      "cwd": ".",
+      "env": {
+        "REA_FROZEN_APT_ARCHIVES": "edc67f2b60bb1d27ada47ab4cd62c0a8792a75a8bc7a9e76c3c40a41d22d3524"
+      }
+    },
+    {
+      "id": "bootstrap-pip",
+      "command": "/usr/local/bin/python -m venv /opt/tools/pip && /opt/tools/pip/bin/python -m pip install --no-input pip==26.0.1 && install -d /opt/env-agent-tools/bin && ln -sf /opt/tools/pip/bin/pip /opt/env-agent-tools/bin/pip",
+      "cwd": ".",
+      "env": {
+        "VIRTUAL_ENV": ""
+      }
+    },
+    {
+      "id": "create-project-env",
+      "command": "/usr/local/bin/python -m venv /opt/venv",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-vcs-tools",
+      "command": "mkdir -p /opt/env-agent-cache/apt/archives/partial && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update) || (sleep 2 && rm -rf /var/lib/apt/lists/partial/* && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update)) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends && apt-get --simulate install -y --no-install-recommends ca-certificates git && ((apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates git) || (sleep 2 && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true -o APT::Update::Error-Mode=any update && (dpkg --configure -a || apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-remove --no-install-recommends) && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::http::Pipeline-Depth=0 -o Acquire::https::Pipeline-Depth=0 -o Acquire::http::No-Cache=true -o Dir::Cache::archives=/opt/env-agent-cache/apt/archives -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends ca-certificates git))",
+      "cwd": ".",
+      "env": {
+        "REA_FROZEN_APT_ARCHIVES": "a22c3e7babf4befcc70e702b295ed01c0d829fa0069a2995659055a33647b6be"
+      },
+      "provides": [
+        "vcs-package:ca-certificates",
+        "vcs-package:git"
+      ]
+    },
+    {
+      "id": "ci-test-prereq-01",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install -e .",
+      "cwd": ".",
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "PIP_PREFER_BINARY": "1",
+        "PIP_UPLOADED_PRIOR_TO": "2024-06-20T14:35:05Z"
+      },
+      "requires": [
+        "vcs-package:ca-certificates",
+        "vcs-package:git"
+      ],
+      "provides": [
+        "ci-step:3"
+      ]
+    },
+    {
+      "id": "ci-test-prereq-02",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install pytest-cov==2.12.1 --constraint /opt/env-agent-inputs/constraints-5e9e782492abe769.txt",
+      "cwd": ".",
+      "env": {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true"
+      },
+      "provides": [
+        "ci-step:3"
+      ]
+    },
+    {
+      "id": "controller-verify-python",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nfrom pip._vendor.packaging.specifiers import SpecifierSet\nversion = subprocess.check_output(['/opt/venv/bin/python', '-c',\n    'import platform; print(platform.python_version())'], text=True).strip()\nif version.split('.')[:2] != ['3', '10']: raise RuntimeError(('Python version changed', version))\nconstraints = ['']\nif not any(version in SpecifierSet(spec) for spec in constraints): raise RuntimeError(('requires-python violated', version))\nif version != '3.10.14': raise RuntimeError(('Python patch version changed', version))\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "controller-ensure-pytest",
+      "command": "/usr/local/bin/python - <<'PY'\nimport subprocess\nimport sys\nprobe = \"\"\"\nfrom importlib.util import find_spec\nif find_spec('pytest') is None:\n    raise SystemExit(42)\n\"\"\"\nresult = subprocess.run(['/opt/venv/bin/python', '-c', probe])\nif result.returncode == 42:\n    raise SystemExit(subprocess.call(['/opt/tools/pip/bin/python', '-m', 'pip', '--python', '/opt/venv/bin/python', 'install', 'pytest==8.3.5']))\nraise SystemExit(result.returncode)\nPY",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "prepare-build-wheels",
+      "command": "mkdir -p /opt/env-agent-wheels && cp -a /opt/env-agent-inputs/wheels/. /opt/env-agent-wheels/ # frozen-wheel-recipe:e16f78aac3fdca847907444a97304f8f0eefd387b918a9c294faeb7592af7148",
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "id": "restore-frozen-index-4b0c20f8ec08d176",
+      "command": "/opt/tools/pip/bin/python -m pip --python /opt/venv/bin/python install --no-input --no-deps annotated-types===0.7.0 anyio===4.4.0 astroid===2.11.7 attrs===23.2.0 cachetools===5.3.3 certifi===2024.6.2 charset-normalizer===3.3.2 cloudpickle===3.0.0 cmake===3.29.5.1 contourpy===1.2.1 coverage===7.16.2 cycler===0.12.1 dill===0.3.5.1 distro===1.9.0 exceptiongroup===1.2.1 filelock===3.15.3 fonttools===4.53.0 google-ai-generativelanguage===0.6.5 google-api-core===2.19.1rc0 google-api-python-client===2.134.0 google-auth===2.30.0 google-auth-httplib2===0.2.0 google-generativeai===0.7.0 googleapis-common-protos===1.63.2rc0 graphlib-backport===1.1.0 grpcio===1.65.0rc1 grpcio-status===1.63.0rc1 gym===0.26.2 gym-notices===0.0.8 h11===0.14.0 httpcore===1.0.5 httplib2===0.22.0 httpx===0.27.0 idna===3.7 imagehash===4.3.1 imageio===2.22.2 imageio-ffmpeg===0.5.1 iniconfig===2.0.0 isort===5.13.2 jinja2===3.1.4 joblib===1.4.2 kiwisolver===1.4.5 lark===1.1.9 lazy-object-proxy===1.10.0 lisdf===0.1.1 lit===18.1.7 markupsafe===2.1.5 matplotlib===3.6.2 mccabe===0.7.0 mpmath===1.3.0 multiprocess===0.70.13 mypy===1.8.0 mypy-extensions===1.0.0 networkx===3.3 numpy===1.23.5 nvidia-cublas-cu11===11.10.3.66 nvidia-cuda-cupti-cu11===11.7.101 nvidia-cuda-nvrtc-cu11===11.7.99 nvidia-cuda-runtime-cu11===11.7.99 nvidia-cudnn-cu11===8.5.0.96 nvidia-cufft-cu11===10.9.0.58 nvidia-curand-cu11===10.2.10.91 nvidia-cusolver-cu11===11.4.0.1 nvidia-cusparse-cu11===11.7.4.91 nvidia-nccl-cu11===2.14.3 nvidia-nvtx-cu11===11.7.91 openai===1.19.0 packaging===24.1 pandas===1.5.1 pathos===0.2.9 pillow===10.3.0 pip===23.0.1 platformdirs===4.2.2 pluggy===1.5.0 pox===0.3.4 ppft===1.7.6.8 proto-plus===1.24.0 protobuf===4.25.3 py===1.11.0 pyasn1===0.6.0 pyasn1-modules===0.4.0 pybullet===3.2.6 pydantic===2.7.4 pydantic-core===2.18.4 pylint===2.14.5 pyparsing===3.1.2 pyperplan===2.1 pytest===7.1.3 pytest-cov===2.12.1 python-dateutil===2.9.0.post0 pytz===2024.1 pywavelets===1.6.0 pyyaml===6.0 requests===2.32.3 rsa===4.9 scikit-learn===1.1.2 scipy===1.9.3 seaborn===0.12.1 setuptools===65.5.0 six===1.16.0 slack-bolt===1.19.0 slack-sdk===3.29.0 sniffio===1.3.1 sympy===1.12.1 tabulate===0.9.0 tenacity===8.4.1 threadpoolctl===3.5.0 toml===0.10.2 tomli===2.0.1 tomlkit===0.12.5 torch===2.0.1 tqdm===4.66.4 triton===2.0.0 types-pyyaml===6.0.12.20240311 typing-extensions===4.12.2 uritemplate===4.1.1 urllib3===2.2.2 wheel===0.43.0 wrapt===1.16.0 && /opt/tools/pip/bin/python -m pip --python /opt/tools/pip/bin/python install --no-input --no-deps pip===26.0.1 setuptools===65.5.0",
+      "cwd": ".",
+      "env": {
+        "PIP_CONSTRAINT": "",
+        "PIP_EDITABLE": "",
+        "PIP_REQUIREMENT": ""
+      }
+    }
+  ],
+  "test": {
+    "python": "/opt/venv/bin/python",
+    "cwd": ".",
+    "roots": [
+      "tests"
+    ],
+    "imports": [],
+    "runner": "command",
+    "command": "pytest -s tests/ --cov-config=.coveragerc --cov=predicators/ --cov=tests/ --cov-fail-under=100 --cov-report=term-missing:skip-covered",
+    "per_test_timeout": 300,
+    "env": {
+      "CI": "true",
+      "GITHUB_ACTIONS": "true",
+      "PYTHONHASHSEED": "0"
+    },
+    "services": []
+  },
+  "warnings": [
+    "Tool versions are selected from exact repository/CI pins when available, otherwise from target-Python compatibility defaults; runtime execution remains authoritative.",
+    "Using repository test entry .github/workflows/predicators.yml: pytest -s tests/ --cov-config=.coveragerc --cov=predicators/ --cov=tests/ --cov-fail-under=100 --cov-report=term-missing:skip-covered"
+  ]
+}
