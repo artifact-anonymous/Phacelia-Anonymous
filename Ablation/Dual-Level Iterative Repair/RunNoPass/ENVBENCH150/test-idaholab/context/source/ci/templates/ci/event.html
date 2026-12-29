@@ -1,0 +1,166 @@
+{% extends "ci/base.html" %}
+{% comment %}
+  Copyright 2016 Battelle Energy Alliance, LLC
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+{% endcomment %}
+{% load static %}
+{% load humanize %}
+{% block title %}Civet: {{event}}{% endblock %}
+{% block content %}
+<ol class="breadcrumb">
+  <li>{{ event.base.branch.repository.user }}</li>
+  <li><a href="{% url "ci:view_repo" event.base.branch.repository.pk %}">{{ event.base.branch.repository.name }}</a></li>
+  <li><a href="{% url "ci:view_branch" event.base.branch.pk %}">{{ event.base.branch.name }}</a></li>
+  {% if event.pull_request %}
+    <li><a href="{% url "ci:view_pr" event.pull_request.pk %}">Pull request #{{ event.pull_request.number }}</a></li>
+  {% endif %}
+  <li>Event</li>
+</ol>
+<div class="center">
+  <h3>
+    {% if event.pull_request %}
+      <a href="{{event.pull_request.url}}">
+        {{event.pull_request}} <i class="{{event.pull_request.repository.user.server.icon_class}}"></i>
+      </a>
+    {% else %}
+      {{event}}
+    {% endif %}
+  </h3>
+</div>
+<div class="row result_{{event.status_slug}}" id="event_status">
+  <div class="col-sm-1">Complete</div>
+  <div class="col-sm-5">
+    <span id="event_complete" class="glyphicon {% if event.complete %}glyphicon-ok{% else %}glyphicon-remove{%endif%}"></span>
+  </div>
+</div>
+<div class="row">
+  <div class="col-sm-1">Base</div>
+  <div class="col-sm-5"><a href="{{event.base.commit_html_url}}">{{event.base}} <i class="{{event.base.server.icon_class}}"></i></a></div>
+</div>
+<div class="row">
+  <div class="col-sm-1">Head</div>
+  <div class="col-sm-5"><a href="{{event.head.commit_html_url}}">{{event.head}} <i class="{{event.head.server.icon_class}}"></i></a></div>
+</div>
+<div class="row">
+  <div class="col-sm-1">Last modified</div>
+  <div class="col-sm-5" id="event_last_modified">{{event.last_modified |naturaltime}}</div>
+</div>
+<div class="row">
+  <div class="col-sm-1">Created</div>
+  <div class="col-sm-5" id="event_created">{{event.created|naturaltime}}</div>
+</div>
+{% if allowed_to_cancel and not event.complete %}
+  <div class="row">
+    <div class="col-sm-12">
+      <a class="btn btn-warning" role="button" data-toggle="collapse" href="#cancelForm" aria-expanded="false" aria-controls="cancelForm">
+         <span class="caret"></span> Cancel all jobs
+      </a>
+      <div class="collapse" id="cancelForm">
+        <div class="well">
+          <form action={% url "ci:cancel_event" event.pk %} method="post" id="cancel_form">
+            {% csrf_token %}
+            <div class="form-group">
+              <label for="cancelComment">Comment</label>
+              <input class="form-control" id="cancelComment" type="text" name="comment" placeholder="(Optional) Short additional message">
+            </div>
+            {% if event.pull_request %}
+              <div class="checkbox">
+                <label>
+                  <input name="post_to_pr" type="checkbox" checked="true">Post comment to PR
+                </label>
+              </div>
+            {% endif %}
+            <button type="submit" class="btn btn-default">Submit</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+{% endif %}
+{% if allowed_to_cancel %}
+  <div class="row">
+    <div class="col-sm-12">
+      <a class="btn btn-primary" role="button" data-toggle="collapse" href="#invalidateForm" aria-expanded="false" aria-controls="invalidateForm">
+         <span class="caret"></span> Invalidate all jobs
+      </a>
+      <div class="collapse" id="invalidateForm">
+        <div class="well">
+          <form action={% url "ci:invalidate_event" event.pk %} method="post" role="form" id="invalidate_form">
+            {% csrf_token %}
+            <div class="form-group">
+              <label for="invalidateComment">Comment</label>
+              <input class="form-control" id="invalidateComment" type="text" name="comment" placeholder="(Optional) Short additional message">
+            </div>
+            {% if event.pull_request %}
+              <div class="checkbox">
+                <label>
+                  <input name="post_to_pr" type="checkbox" checked="true">Post comment to PR
+                </label>
+              </div>
+            {% endif %}
+            <div class="checkbox">
+              <label class="form-group">
+                <input type="checkbox" name="same_client"> Run on same clients
+              </label>
+            </div>
+            <button type="submit" class="btn btn-default">Submit</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+{% endif %}
+{% if has_unactivated and allowed_to_cancel %}
+  <div class="row">
+    <div class="col-sm-12">
+      <form class="center" action={% url "ci:activate_event" event.pk %} method="post" role="form" id="activate_form">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-default">Activate all jobs</button>
+      </form>
+    </div>
+  </div>
+{% endif %}
+
+<div class="center"><h3>Jobs</h3></div>
+{% include "ci/event_table.html" with events=events events_url=1 %}
+{% endblock %}
+
+{% block end_scripts %}
+{{ block.super }}
+<script type="text/javascript" src="{% static "ci/js/update.js" %}"></script>
+<script type="text/javascript">
+function updateEvent()
+{
+  $.ajax({
+    url: "{% url "ci:ajax:event_update" event.pk %}",
+    datatype: 'json',
+    success: function(contents) {
+      updateEventPage(contents);
+    },
+    error: function(xhr, textStatus, errorThrown) {
+      // alert('Problem with server, no more auto updates');
+      //clearInterval(window.status_interval_id);
+    }
+  });
+}
+
+
+window.status_interval_id = 0;
+$(document).ready(function() {
+  if( window.status_interval_id == 0 ){
+    window.status_interval_id = setInterval(updateEvent, {{update_interval}});
+  }
+});
+</script>
+{% endblock end_scripts %}
