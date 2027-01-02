@@ -1,0 +1,297 @@
+fut = <Task cancelled name='Task-553' coro=<PlaywrightBrowserController.new_page() done, defined at /workspace/src/crawlee/browsers/_playwright_browser_controller.py:112>>
+timeout = 15.0
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout <= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+>                   return fut.result()
+
+/usr/local/lib/python3.11/asyncio/tasks.py:500: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/crawlee/browsers/_playwright_browser_controller.py:133: in new_page
+    self._browser_context = await self._create_browser_context(
+src/crawlee/browsers/_playwright_browser_controller.py:238: in _create_browser_context
+    return await self._browser.new_context(**browser_new_context_options)
+src/crawlee/browsers/_playwright_browser.py:67: in new_context
+    self._context = await self._browser_type.launch_persistent_context(
+/opt/venv/lib/python3.11/site-packages/playwright/async_api/_generated.py:14695: in launch_persistent_context
+    await self._impl_obj.launch_persistent_context(
+/opt/venv/lib/python3.11/site-packages/playwright/_impl/_browser_type.py:159: in launch_persistent_context
+    from_channel(await self._channel.send("launchPersistentContext", params)),
+/opt/venv/lib/python3.11/site-packages/playwright/_impl/_connection.py:61: in send
+    return await self._connection.wrap_api_call(
+/opt/venv/lib/python3.11/site-packages/playwright/_impl/_connection.py:526: in wrap_api_call
+    return await cb()
+/opt/venv/lib/python3.11/site-packages/playwright/_impl/_connection.py:92: in _inner_send
+    done, _ = await asyncio.wait(
+/usr/local/lib/python3.11/asyncio/tasks.py:428: in wait
+    return await _wait(fs, timeout, return_when, loop)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+fs = {<Future pending>, <Future cancelled>}, timeout = None
+return_when = 'FIRST_COMPLETED'
+loop = <_UnixSelectorEventLoop running=False closed=False debug=False>
+
+    async def _wait(fs, timeout, return_when, loop):
+        """Internal helper for wait().
+    
+        The fs argument must be a collection of Futures.
+        """
+        assert fs, 'Set of Futures is empty.'
+        waiter = loop.create_future()
+        timeout_handle = None
+        if timeout is not None:
+            timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        counter = len(fs)
+    
+        def _on_completion(f):
+            nonlocal counter
+            counter -= 1
+            if (counter <= 0 or
+                return_when == FIRST_COMPLETED or
+                return_when == FIRST_EXCEPTION and (not f.cancelled() and
+                                                    f.exception() is not None)):
+                if timeout_handle is not None:
+                    timeout_handle.cancel()
+                if not waiter.done():
+                    waiter.set_result(None)
+    
+        for f in fs:
+            f.add_done_callback(_on_completion)
+    
+        try:
+>           await waiter
+E           asyncio.exceptions.CancelledError
+
+/usr/local/lib/python3.11/asyncio/tasks.py:535: CancelledError
+
+The above exception was the direct cause of the following exception:
+
+self = <crawlee.browsers._browser_pool.BrowserPool object at 0x7fffac093e10>
+page_id = 'IcmgPMTv'
+plugin = <crawlee.browsers._playwright_browser_plugin.PlaywrightBrowserPlugin object at 0x7fffac093c50>
+proxy_info = None
+
+    async def _get_new_page(
+        self,
+        page_id: str,
+        plugin: BrowserPlugin,
+        proxy_info: ProxyInfo | None,
+    ) -> CrawleePage:
+        """Initialize a new browser page using the specified plugin.
+    
+        Select a browser with available capacity or launch a new one if needed. Create a new page in the selected
+        browser with the provided proxy settings.
+        """
+        timeout = self._operation_timeout.total_seconds()
+        browser_controller = self._pick_browser_with_free_capacity(plugin)
+    
+        try:
+            if not browser_controller:
+                browser_controller = await asyncio.wait_for(self._launch_new_browser(plugin), timeout)
+>           page = await asyncio.wait_for(
+                browser_controller.new_page(
+                    browser_new_context_options=plugin.browser_new_context_options,
+                    proxy_info=proxy_info,
+                ),
+                timeout,
+            )
+
+src/crawlee/browsers/_browser_pool.py:296: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+fut = <Task cancelled name='Task-553' coro=<PlaywrightBrowserController.new_page() done, defined at /workspace/src/crawlee/browsers/_playwright_browser_controller.py:112>>
+timeout = 15.0
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout <= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+                    return fut.result()
+                except exceptions.CancelledError as exc:
+>                   raise exceptions.TimeoutError() from exc
+E                   TimeoutError
+
+/usr/local/lib/python3.11/asyncio/tasks.py:502: TimeoutError
+
+The above exception was the direct cause of the following exception:
+
+server_url = URL('http://127.0.0.1:48937/')
+
+    async def test_new_page_with_each_plugin(server_url: URL) -> None:
+        plugin_chromium = PlaywrightBrowserPlugin(browser_type='chromium')
+        plugin_firefox = PlaywrightBrowserPlugin(browser_type='firefox')
+    
+        async with BrowserPool([plugin_chromium, plugin_firefox]) as browser_pool:
+>           pages = await browser_pool.new_page_with_each_plugin()
+
+tests/unit/browsers/test_browser_pool.py:70: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/crawlee/_utils/context.py:44: in async_wrapper
+    return await method(self, *args, **kwargs)
+src/crawlee/browsers/_browser_pool.py:277: in new_page_with_each_plugin
+    return await asyncio.gather(*pages_coroutines)
+src/crawlee/_utils/context.py:44: in async_wrapper
+    return await method(self, *args, **kwargs)
+src/crawlee/browsers/_browser_pool.py:263: in new_page
+    return await self._get_new_page(page_id, plugin, proxy_info)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <crawlee.browsers._browser_pool.BrowserPool object at 0x7fffac093e10>
+page_id = 'IcmgPMTv'
+plugin = <crawlee.browsers._playwright_browser_plugin.PlaywrightBrowserPlugin object at 0x7fffac093c50>
+proxy_info = None
+
+    async def _get_new_page(
+        self,
+        page_id: str,
+        plugin: BrowserPlugin,
+        proxy_info: ProxyInfo | None,
+    ) -> CrawleePage:
+        """Initialize a new browser page using the specified plugin.
+    
+        Select a browser with available capacity or launch a new one if needed. Create a new page in the selected
+        browser with the provided proxy settings.
+        """
+        timeout = self._operation_timeout.total_seconds()
+        browser_controller = self._pick_browser_with_free_capacity(plugin)
+    
+        try:
+            if not browser_controller:
+                browser_controller = await asyncio.wait_for(self._launch_new_browser(plugin), timeout)
+            page = await asyncio.wait_for(
+                browser_controller.new_page(
+                    browser_new_context_options=plugin.browser_new_context_options,
+                    proxy_info=proxy_info,
+                ),
+                timeout,
+            )
+        except asyncio.TimeoutError as exc:
+>           raise TimeoutError(f'Creating a new page with plugin {plugin} timed out.') from exc
+E           TimeoutError: Creating a new page with plugin <crawlee.browsers._playwright_browser_plugin.PlaywrightBrowserPlugin object at 0x7fffac093c50> timed out.
+
+src/crawlee/browsers/_browser_pool.py:304: TimeoutError
+
+--- Observed exception object graph ---
+{"schema_version": 1, "source": "observed_exception_object", "python": "/opt/venv/bin/python3", "root": "0", "nodes": [{"id": "0", "type": "builtins.TimeoutError", "message": "Creating a new page with plugin <crawlee.browsers._playwright_browser_plugin.PlaywrightBrowserPlugin object at 0x7fffac093c50> timed out.", "children": [], "traceback_tail_observed": true, "frames": [{"file": "/opt/venv/lib/python3.11/site-packages/pluggy/_result.py", "line": 100, "function": "get_result"}, {"file": "/opt/venv/lib/python3.11/site-packages/pluggy/_callers.py", "line": 167, "function": "_multicall"}, {"file": "/opt/venv/lib/python3.11/site-packages/_pytest/threadexception.py", "line": 92, "function": "pytest_runtest_call"}, {"file": "/opt/venv/lib/python3.11/site-packages/_pytest/threadexception.py", "line": 68, "function": "thread_exception_runtest_hook"}, {"file": "/opt/venv/lib/python3.11/site-packages/pluggy/_callers.py", "line": 167, "function": "_multicall"}, {"file": "/opt/venv/lib/python3.11/site-packages/_pytest/unraisableexception.py", "line": 95, "function": "pytest_runtest_call"}, {"file": "/opt/venv/lib/python3.11/site-packages/_pytest/unraisableexception.py", "line": 70, "function": "unraisable_exception_runtest_hook"}, {"file": "/opt/venv/lib/python3.11/site-packages/pluggy/_callers.py", "line": 167, "function": "_multicall"}, {"file": "/opt/venv/lib/python3.11/site-packages/_pytest/logging.py", "line": 846, "function": "pytest_runtest_call"}, {"file": "/opt/venv/lib/python3.11/site-packages/_pytest/logging.py", "line": 829, "function": "_runtest_for"}, {"file": "/opt/venv/lib/python3.11/site-packages/pluggy/_callers.py", "line": 167, "function": "_multicall"}, {"file": "/opt/venv/lib/python3.11/site-packages/_pytest/capture.py", "line": 898, "function": "pytest_runtest_call"}, {"file": "/opt/venv/lib/python3.11/site-packages/pluggy/_callers.py", "line": 167, "function": "_multicall"}, {"file": "/opt/venv/lib/python3.11/site-packages/_pytest/skipping.py", "line": 257, "function": "pytest_runtest_call"}, {"file": "/opt/venv/lib/python3.11/site-packages/pluggy/_callers.py", "line": 103, "function": "_multicall"}, {"file": "/opt/venv/lib/python3.11/site-packages/_pytest/runner.py", "line": 174, "function": "pytest_runtest_call"}, {"file": "/opt/venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py", "line": 533, "function": "runtest"}, {"file": "/opt/venv/lib/python3.11/site-packages/_pytest/python.py", "line": 1627, "function": "runtest"}, {"file": "/opt/venv/lib/python3.11/site-packages/pluggy/_hooks.py", "line": 513, "function": "__call__"}, {"file": "/opt/venv/lib/python3.11/site-packages/pluggy/_manager.py", "line": 120, "function": "_hookexec"}, {"file": "/opt/venv/lib/python3.11/site-packages/pluggy/_callers.py", "line": 182, "function": "_multicall"}, {"file": "/opt/venv/lib/python3.11/site-packages/pluggy/_result.py", "line": 100, "function": "get_result"}, {"file": "/opt/venv/lib/python3.11/site-packages/pluggy/_callers.py", "line": 103, "function": "_multicall"}, {"file": "/opt/venv/lib/python3.11/site-packages/_pytest/python.py", "line": 159, "function": "pytest_pyfunc_call"}, {"file": "/opt/venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py", "line": 1052, "function": "inner"}, {"file": "/usr/local/lib/python3.11/asyncio/base_events.py", "line": 654, "function": "run_until_complete"}, {"file": "/workspace/tests/unit/browsers/test_browser_pool.py", "line": 70, "function": "test_new_page_with_each_plugin"}, {"file": "/workspace/src/crawlee/_utils/context.py", "line": 44, "function": "async_wrapper"}, {"file": "/workspace/src/crawlee/browsers/_browser_pool.py", "line": 277, "function": "new_page_with_each_plugin"}, {"file": "/workspace/src/crawlee/_utils/context.py", "line": 44, "function": "async_wrapper"}, {"file": "/workspace/src/crawlee/browsers/_browser_pool.py", "line": 263, "function": "new_page"}, {"file": "/workspace/src/crawlee/browsers/_browser_pool.py", "line": 304, "function": "_get_new_page"}], "notes": [], "suppress_context": true, "cause": "1", "context": "1"}, {"id": "1", "type": "builtins.TimeoutError", "message": "", "children": [], "traceback_tail_observed": true, "frames": [{"file": "/workspace/src/crawlee/browsers/_browser_pool.py", "line": 296, "function": "_get_new_page"}, {"file": "/usr/local/lib/python3.11/asyncio/tasks.py", "line": 502, "function": "wait_for"}], "notes": [], "suppress_context": true, "cause": "2", "context": "2"}, {"id": "2", "type": "asyncio.exceptions.CancelledError", "message": "", "children": [], "traceback_tail_observed": true, "frames": [{"file": "/usr/local/lib/python3.11/asyncio/tasks.py", "line": 500, "function": "wait_for"}, {"file": "/workspace/src/crawlee/browsers/_playwright_browser_controller.py", "line": 133, "function": "new_page"}, {"file": "/workspace/src/crawlee/browsers/_playwright_browser_controller.py", "line": 238, "function": "_create_browser_context"}, {"file": "/workspace/src/crawlee/browsers/_playwright_browser.py", "line": 67, "function": "new_context"}, {"file": "/opt/venv/lib/python3.11/site-packages/playwright/async_api/_generated.py", "line": 14695, "function": "launch_persistent_context"}, {"file": "/opt/venv/lib/python3.11/site-packages/playwright/_impl/_browser_type.py", "line": 159, "function": "launch_persistent_context"}, {"file": "/opt/venv/lib/python3.11/site-packages/playwright/_impl/_connection.py", "line": 61, "function": "send"}, {"file": "/opt/venv/lib/python3.11/site-packages/playwright/_impl/_connection.py", "line": 526, "function": "wrap_api_call"}, {"file": "/opt/venv/lib/python3.11/site-packages/playwright/_impl/_connection.py", "line": 92, "function": "_inner_send"}, {"file": "/usr/local/lib/python3.11/asyncio/tasks.py", "line": 428, "function": "wait"}, {"file": "/usr/local/lib/python3.11/asyncio/tasks.py", "line": 535, "function": "_wait"}], "notes": [], "suppress_context": false}], "complete": false, "completeness_scope": "structured_exception_summary", "limitations": ["exception_frames_truncated"], "limits": {"nodes": 64, "depth": 16, "frames_per_node": 32, "text_characters": 65536, "argument_context_characters": 8192}, "reproduction": {"source": "stored_failure_frame_values", "records": [], "complete": true, "instruction": "Observed settings/seeds, not a guaranteed reproducer. Notes may contain a failing example or reproduce_failure blob. External state and timing can still vary. Absent values are unknown; no settings, random state or example database were changed."}}
